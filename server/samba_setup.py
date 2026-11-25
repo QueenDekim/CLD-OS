@@ -82,6 +82,7 @@ def run(identifier):
     secret = values.pop('password')
     if values['mode'] == 'primary':
         from samba.auth import system_session
+        from samba.dsdb import DS_DOMAIN_FUNCTION_2008_R2
         from samba.provision import provision
 
         logging.basicConfig(level=logging.INFO)
@@ -89,7 +90,8 @@ def run(identifier):
                   domain=values['netbios'].upper(), hostname=values['hostname'] or None,
                   sitename=values['site'] or None, adminpass=secret, dns_backend=values['backend'],
                   dns_forwarder=values['forwarder'], use_rfc2307=values['rfc2307'],
-                  serverrole='active directory domain controller', skip_sysvolacl=False)
+                  serverrole='active directory domain controller', dom_for_fun_level=DS_DOMAIN_FUNCTION_2008_R2,
+                  skip_sysvolacl=False)
     else:
         command = ['samba-tool', 'domain', 'join', values['realm'],
                    'DC' if values['mode'] == 'replica' else 'RODC', f'--targetdir={instance}',
