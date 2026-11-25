@@ -157,6 +157,9 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .native-pointer-lock { position: absolute; top: 5px; right: 5px; pointer-events: none; }
 .native-pointer-lock button { pointer-events: auto; }
 .native-pointer-lock span { display: block; padding: 3px 7px; background: var(--r95-color-material); box-shadow: var(--r95-shadow-out); }
+.native-debug { position: absolute; right: 5px; bottom: 5px; padding: 3px 7px; pointer-events: none;
+  background: var(--r95-color-material); color: var(--r95-color-materialText); box-shadow: var(--r95-shadow-out);
+  font-variant-numeric: tabular-nums; }
 .power p { margin: 7px 0; }
 .power button { align-self: flex-end; }
 .desktop .shell-taskbar { z-index: 100000; }
@@ -209,7 +212,7 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 :root[data-theme='dark'] { color-scheme: dark; }
 .settings-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); gap: 7px; padding: 4px; }
 .settings-pane > [role='tabpanel'] { padding: 4px; }
-.settings-gpu { padding: 7px; }
+.settings-gpu { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; padding: 7px; }
 .settings-pane fieldset { min-width: 0; margin: 0; padding: 4px 9px 7px; }
 .settings-pane fieldset label { display: inline-flex; align-items: center; gap: 6px; min-height: 18px;
   margin: 2px 15px 5px 0; vertical-align: middle; }

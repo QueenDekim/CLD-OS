@@ -136,6 +136,8 @@ export function SettingsPane({ home, instance }: { home: string; instance?: stri
       <Tab title={t('Стриминг')}><Frame className="settings-gpu">
         <Checkbox label={t('GPU-ускорение стриминга')} checked={graphics?.enabled ?? false} disabled={!graphics?.available || changingGraphics}
           onChange={event => void configureGraphics(event.currentTarget.checked)}/>
+        <Checkbox label={t('Отладка стриминга')} checked={preferences.streamDebug}
+          onChange={event => update({ streamDebug: event.currentTarget.checked })}/>
       </Frame></Tab>
       <Tab title={t('О программе')}><Frame className="settings-about">
         <Winhlp324001 variant="48x48_4" width={128} height={128} className="settings-about-logo" aria-hidden="true"/>

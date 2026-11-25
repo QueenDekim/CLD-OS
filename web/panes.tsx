@@ -256,9 +256,11 @@ export function TerminalPane({ id, account }: { id: string; account: string }) {
   </section>;
 }
 
-export function NativePane({ window, active, visible, onGeometry }: { window: NativeWindow; active: boolean; visible: boolean;
-  onGeometry: (size: NativeSize) => void }) {
-  const { t } = useUi();
+export function NativePane({ window, active, visible, onGeometry, onFocusWindow, onReleaseFocus }: {
+  window: NativeWindow; active: boolean; visible: boolean; onGeometry: (size: NativeSize) => void;
+  onFocusWindow: () => void; onReleaseFocus: () => void;
+}) {
+  const { t, preferences } = useUi();
   const canvas = useRef<HTMLCanvasElement>(null);
   const wire = useRef<WebSocket>();
   const foreground = useRef(active);
@@ -270,6 +272,10 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
   const queued = useRef<{ at: number; data: { action: string; button?: number } }[]>([]);
   const [status, setStatus] = useState('Подключение к окну…');
   const [popups, setPopups] = useState<PopupSurface[]>([]);
+  const debug = useRef(false);
+  const paintedFrames = useRef(0);
+  const [frameRate, setFrameRate] = useState(0);
+  const [debugCursor, setDebugCursor] = useState<{ x: number; y: number } | null>(null);
   function send<T extends { action: string; button?: number }>(data: T) {
     if (wire.current?.readyState === WebSocket.OPEN) wire.current.send(JSON.stringify(data));
     else if (visible && data.action === 'paste') {
@@ -282,6 +288,12 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
     active: active && visible, requested: !!window.pointerGrab,
     onAcquire: () => { clearPointer(); send({ action: 'focus' }); },
     onRelease: () => { clearPointer(); send({ action: 'capture-end' }); },
+    onShortcutExit: () => {
+      foreground.current = false;
+      clearPointer();
+      send({ action: 'capture-end' });
+      onReleaseFocus();
+    },
     onMove: (dx, dy) => send({ action: 'relative-pointer', dx, dy }),
   });
 
@@ -350,6 +362,7 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
       connection.onopen = () => {
         lastMessage = performance.now();
         send({ action: 'priority', active: foreground.current });
+        if (debug.current) send({ action: 'debug', enabled: true });
         for (const entry of queued.current.splice(0)) {
           if (performance.now() - entry.at < 1750) connection.send(JSON.stringify(entry.data));
         }
@@ -361,6 +374,10 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
           const message = JSON.parse(data);
           if (message.popups) setPopups(message.popups);
           else if (message.error) setStatus(message.error);
+          else if (debug.current && 'cursor' in message) {
+            const cursor = message.cursor;
+            setDebugCursor(current => current?.x === cursor?.x && current?.y === cursor?.y ? current : cursor);
+          }
           return;
         }
         const sequence = ++received;
@@ -379,6 +396,7 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
         queued.current = [];
         lock.release();
         setPopups([]);
+        setDebugCursor(null);
         setStatus('Восстановление подключения…');
         retry = setTimeout(connect, 700);
       };
@@ -396,9 +414,10 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
             try {
               const target = canvas.current;
               if (!target || !current() || generation !== epoch) continue;
+              const context = target.getContext('2d');
               if (patch) {
                 const header = new DataView(data);
-                target.getContext('2d')?.drawImage(frame, header.getUint16(4), header.getUint16(6));
+                context?.drawImage(frame, header.getUint16(4), header.getUint16(6));
               } else {
                 const header = new DataView(data);
                 const width = frame instanceof ImageBitmap ? frame.width : header.getUint16(4);
@@ -408,8 +427,9 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
                   target.height = height;
                   geometry.current({ width, height });
                 }
-                target.getContext('2d')?.drawImage(frame, 0, 0, width, height, 0, 0, width, height);
+                context?.drawImage(frame, 0, 0, width, height, 0, 0, width, height);
               }
+              if (context && debug.current) paintedFrames.current++;
               acknowledge(sequence);
               failures = 0;
               setStatus('');
@@ -446,6 +466,23 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
   }, [window.id, visible]);
 
   useEffect(() => {
+    debug.current = visible && preferences.streamDebug;
+    send({ action: 'debug', enabled: debug.current });
+    setFrameRate(0);
+    setDebugCursor(null);
+    paintedFrames.current = 0;
+    if (!debug.current) return;
+    let measured = performance.now();
+    const timer = setInterval(() => {
+      const now = performance.now();
+      setFrameRate(Math.round(paintedFrames.current * 1000 / (now - measured)));
+      paintedFrames.current = 0;
+      measured = now;
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [preferences.streamDebug, visible]);
+
+  useEffect(() => {
     foreground.current = active;
     send({ action: 'priority', active });
     if (!active) { send({ action: 'dismiss' }); send({ action: 'blur' }); }
@@ -479,7 +516,7 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
   }
   return <div className="native-surface fill">
     <canvas ref={canvas} className={Cursor.Auto} aria-label={window.title} tabIndex={0} onContextMenu={event => event.preventDefault()}
-      onFocus={() => send({ action: 'focus' })} onBlur={() => {
+      onFocus={() => { onFocusWindow(); send({ action: 'focus' }); }} onBlur={() => {
         if (document.pointerLockElement === canvas.current) lock.release();
         else send({ action: 'blur' });
       }}
@@ -490,7 +527,7 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
         send({ ...clickPosition(event.clientX, event.clientY), button: event.button + 1, down: true });
         if (event.button === 0) lock.gesture();
       }} onPointerMove={event => {
-        if (!active || document.pointerLockElement === canvas.current || lock.paused()) return;
+        if (!foreground.current || document.pointerLockElement === canvas.current || lock.paused()) return;
         pointer.current = position(event.clientX, event.clientY);
         const emit = () => {
           if (pointer.current) send({ action: 'pointer', ...pointer.current });
@@ -507,6 +544,7 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
       onPointerCancel={() => { if (document.pointerLockElement !== canvas.current) send({ action: 'blur' }); }}
       onLostPointerCapture={event => { if (event.buttons && document.pointerLockElement !== canvas.current) send({ action: 'blur' }); }}
       onWheel={event => {
+        if (!foreground.current) return;
         const point = clickPosition(event.clientX, event.clientY); const button = event.deltaY < 0 ? 4 : 5;
         send({ ...point, button, down: true }); send({ ...point, button, down: false });
       }} onKeyDown={event => {
@@ -523,6 +561,9 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
       onCopy={event => { if (navigator.clipboard) { event.preventDefault(); copy(); } }}
       onPaste={event => { event.preventDefault(); paste(event.clipboardData.getData('text/plain')); }}/>
     {status && <div className="native-status" role="status">{t(status)}</div>}
+    {visible && preferences.streamDebug && <Frame className="native-debug" aria-label={t('Отладка стриминга')}>
+      {frameRate} FPS · X {debugCursor?.x ?? '—'} · Y {debugCursor?.y ?? '—'}
+    </Frame>}
     {active && !status && (lock.locked || window.pointerGrab) && <Frame className="native-pointer-lock">
       {lock.locked ? <span role="status">{t('Освободить мышь: Ctrl+Alt+M')}</span> :
         <Button onClick={lock.request} title={lock.denied ? t('Браузер не разрешил захват мыши') : undefined}>{t('Захватить мышь')}</Button>}

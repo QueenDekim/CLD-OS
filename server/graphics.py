@@ -271,6 +271,13 @@ class Graphics:
         version, contents, pending = self.frames.poll(xid, known, patches, video, foreground)
         return version, contents, menus, pending
 
+    def cursor_position(self, xid):
+        with suppress(error.BadWindow, KeyError):
+            pointer = self.windows[xid].query_pointer()
+            if pointer.same_screen:
+                return {'x': pointer.win_x, 'y': pointer.win_y}
+        return None
+
     def tray(self):
         if not self.connection:
             return {'icons': [], 'popups': []}

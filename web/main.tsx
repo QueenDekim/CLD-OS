@@ -28,6 +28,7 @@ import type { ShortcutTarget } from './desktop-shortcuts';
 import { ContextMenu } from './context-menu';
 import type { MenuState } from './context-menu';
 import { WebSessionFrame } from './workspace-state';
+import { escapeKeyboard } from './pointer-lock';
 import './style.css';
 
 const shortcuts = {
@@ -303,7 +304,9 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
     }
     return initial;
   });
-  const top = windows.reduce<DesktopWindow | undefined>((front, item) => !item.hidden && (!front || item.z > front.z) ? item : front, undefined);
+  const [blurredWindow, setBlurredWindow] = useState<string>();
+  const front = windows.reduce<DesktopWindow | undefined>((current, item) => !item.hidden && (!current || item.z > current.z) ? item : current, undefined);
+  const top = front?.id === blurredWindow ? undefined : front;
 
   useLayoutEffect(() => {
     const pending = Object.entries(savedSession).filter(([, { app }]) =>
@@ -497,6 +500,7 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
   }
 
   function focus(id: string) {
+    setBlurredWindow(undefined);
     let target = windows.find(item => item.id === id);
     const visited = new Set<number>();
     while (target?.native && !visited.has(target.native.id)) {
@@ -708,6 +712,14 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
         ] }, 'divider',
         ...(['files', 'apps', 'settings'] as const).map(key => ({ label: shortcuts[key][0],
           icon: <Icon name={shortcuts[key][1]} size={16}/>, action: () => void open(key) })),
+        ...(document.fullscreenEnabled && escapeKeyboard() ? [{
+          label: document.fullscreenElement ? 'Выйти из полноэкранного режима' : 'Полноэкранный режим',
+          icon: <Icon name="computer" size={16}/>,
+          action: () => {
+            const change = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+            void change.catch(error => notify(errorText(error)));
+          },
+        }] : []),
         'divider', { label: 'Обновить', icon: <Icon name="refresh" size={16}/>, action: refreshApps },
       ] });
     }}>
@@ -748,7 +760,8 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
         title={t(item.title)} home={user.home} visible={!item.hidden} playback={item.playback}
         onPlayback={file => useMediaFile(item, file)} onUnsupported={useSystemPlayer}/>}
       {item.url && item.runtime && !item.store && <WebSessionFrame instance={item.runtime} url={item.url} title={item.title}/>}
-      {item.native && <NativePane window={item.native} active={item.id === top?.id} visible={!item.hidden} onGeometry={size => {
+      {item.native && <NativePane window={item.native} active={item.id === top?.id} visible={!item.hidden}
+        onFocusWindow={() => focus(item.id)} onReleaseFocus={() => setBlurredWindow(item.id)} onGeometry={size => {
         setWindows(current => {
           const old = current.find(win => win.id === item.id)?.frameSize;
           if (old?.width === size.width && old.height === size.height) return current;

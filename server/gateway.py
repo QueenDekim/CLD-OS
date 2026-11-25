@@ -456,6 +456,7 @@ async def stream(request):
     ws = web.WebSocketResponse(heartbeat=20, max_msg_size=300000, compress=operation == 'terminal')
     wake = asyncio.Event()
     priority = False
+    debug = False
     patches = operation == 'frame' and request.query.get('patch') == '1'
     video = operation == 'frame' and request.query.get('video') == '1'
     acknowledgements = operation == 'frame' and request.query.get('ack') == '1'
@@ -480,6 +481,7 @@ async def stream(request):
         popups = []
         loop = asyncio.get_running_loop()
         last_frame = -float('inf')
+        cursor_sample = -float('inf')
         heartbeat = loop.time()
         while not ws.closed and not session.writer.is_closing():
             if sound_reader is not None:
@@ -516,7 +518,13 @@ async def stream(request):
                       'video': video and priority, 'foreground': priority}
             if operation == 'terminal':
                 sample['offset'] = terminal_offset
+            if debug and frame_start - cursor_sample >= .1:
+                cursor_sample = frame_start
+                sample['debugPointer'] = True
             data = await asyncio.shield(session.call(sample))
+            if sample.pop('debugPointer', False) and debug:
+                async with asyncio.timeout(frame_timeout):
+                    await ws.send_json({'cursor': data.get('cursor')})
             if operation == 'frame' and priority:
                 while data.get('pending') and loop.time() - frame_start < .010:
                     await asyncio.sleep(.002)
@@ -559,7 +567,7 @@ async def stream(request):
                     wake.clear()
 
     async def inputs():
-        nonlocal priority, keyframe, bytes_in_flight, pending_motion
+        nonlocal priority, keyframe, bytes_in_flight, pending_motion, debug
         async for message in ws:
             if message.type == WSMsgType.TEXT and operation != 'audio':
                 try:
@@ -581,6 +589,9 @@ async def stream(request):
                     if operation == 'frame' and action == 'priority':
                         priority = payload.get('active') is True
                         wake.set()
+                        continue
+                    if operation == 'frame' and action == 'debug':
+                        debug = payload.get('enabled') is True
                         continue
                     allowed = ('write', 'resize') if operation == 'terminal' else (
                         'pointer', 'relative-pointer', 'capture-end', 'key', 'focus', 'blur', 'resize', 'paste', 'dismiss')

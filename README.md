@@ -32,13 +32,15 @@ Native applications use their existing X11 windows, including compatible Qt, GTK
 
 Native windows open at their measured geometry. Resizable windows can be resized to fit the browser, and fixed-size windows are scaled proportionally when needed. A taskbar context-menu action resets a window's size and position. The desktop displays native dialogs and popup menus, mirrors host minimize requests, and presents XEmbed and StatusNotifier tray icons.
 
-The focused window captures the pointer when the application requests confinement and the browser permits pointer lock. Click **Capture mouse** if the browser requires a gesture. Press **Ctrl+Alt+M** to release capture or toggle it while the application canvas has focus. Native input supports Russian keyboard input and text clipboard integration.
+The focused window captures the pointer when the application requests confinement and the browser permits pointer lock. Click **Capture mouse** if the browser requires a gesture. **Ctrl+Alt+M** releases the pointer and clears focus so capture can resume when you return to the window. On browsers with Keyboard Lock, choose **Full screen** from the desktop context menu to send short **Esc** presses to the application during capture. The browser retains its emergency escape gesture. Native input supports Russian keyboard input and text clipboard integration.
 
 The speaker button connects the browser to the workspace's PulseAudio stream. The browser receives Opus when supported and PCM otherwise. CLD/OS stops forwarding audio from identified applications after their last window closes.
 
 ### Streaming
 
 The foreground window streams at up to 30 frames per second. The optional MangoHud package also caps compatible OpenGL and Vulkan applications at 30 FPS. Capture and encoding run separately from input. The stream can send changed regions, bound the frame backlog using acknowledgements, and recover from stalled decoding or connections.
+
+Enable **Streaming debug overlay** in **WebGUI Settings → Streaming** to see each native stream's painted frame rate and X11 cursor coordinates in pixels relative to the application window.
 
 The package depends on FFmpeg. For supported foreground streams, H.264 uses NVENC or VA-API when **WebGUI Settings → Streaming → GPU acceleration for streaming** is enabled, and uses `libx264` for software encoding. The GPU option defaults to enabled when a working hardware encoder is detected. JPEG and changed-region updates cover cases where video encoding or WebCodecs decoding is unavailable and small or localized updates suit still-frame capture.
 

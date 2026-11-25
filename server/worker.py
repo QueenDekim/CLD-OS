@@ -654,9 +654,13 @@ class Session:
                     self.graphics.frames.executor.submit(self.graphics.frames.stop_encoder, int(data['id']))
                 return None
             encoder = self.stream_settings.encoder() if data.get('video') is True else None
+            xid = int(data['id'])
             version, contents, popups, pending = self.graphics.frame(
-                int(data['id']), data.get('known'), data.get('patches', False), encoder, data.get('foreground') is True)
-            return {'version': version, 'data': encode(contents) if contents is not None else None, 'popups': popups, 'pending': pending}
+                xid, data.get('known'), data.get('patches', False), encoder, data.get('foreground') is True)
+            frame = {'version': version, 'data': encode(contents) if contents is not None else None, 'popups': popups, 'pending': pending}
+            if data.get('debugPointer') is True:
+                frame['cursor'] = self.graphics.cursor_position(xid)
+            return frame
         if operation == 'window':
             xid = int(data['id'])
             value = self.graphics.control(xid, action, data)

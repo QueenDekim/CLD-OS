@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 
+type KeyboardLock = { lock(keys: string[]): Promise<void>; unlock(): void };
+
+export function escapeKeyboard() {
+  const keyboard = (navigator as Navigator & { keyboard?: KeyboardLock }).keyboard;
+  return keyboard && typeof keyboard.lock === 'function' && typeof keyboard.unlock === 'function' ? keyboard : undefined;
+}
+
 export function useNativePointerLock(canvas: RefObject<HTMLCanvasElement>, options: {
-  active: boolean; requested: boolean; onAcquire: () => void; onRelease: () => void;
+  active: boolean; requested: boolean; onAcquire: () => void; onRelease: () => void; onShortcutExit: () => void;
   onMove: (dx: number, dy: number) => void;
 }) {
   const [locked, setLocked] = useState(false);
@@ -11,6 +18,7 @@ export function useNativePointerLock(canvas: RefObject<HTMLCanvasElement>, optio
   const engaged = useRef(false);
   const blocked = useRef(false);
   const asking = useRef(false);
+  const lockedKeyboard = useRef<KeyboardLock>();
   const current = useRef(options);
   current.current = options;
 
@@ -18,6 +26,7 @@ export function useNativePointerLock(canvas: RefObject<HTMLCanvasElement>, optio
     const target = canvas.current;
     if (!target || !current.current.active || asking.current || document.pointerLockElement) return;
     if (!target.requestPointerLock) { setDenied(true); return; }
+    blocked.current = false;
     mode.current = source;
     asking.current = true;
     setDenied(false);
@@ -26,23 +35,39 @@ export function useNativePointerLock(canvas: RefObject<HTMLCanvasElement>, optio
     catch { failed(); }
   }, [canvas]);
 
+  const unlockEscape = useCallback(() => {
+    lockedKeyboard.current?.unlock();
+    lockedKeyboard.current = undefined;
+  }, []);
   const release = useCallback(() => {
+    unlockEscape();
     if (canvas.current && document.pointerLockElement === canvas.current) document.exitPointerLock();
-  }, [canvas]);
+  }, [canvas, unlockEscape]);
 
   useEffect(() => {
+    function syncEscape() {
+      if (!document.fullscreenElement) { unlockEscape(); return; }
+      if (!canvas.current || document.pointerLockElement !== canvas.current || lockedKeyboard.current) return;
+      const keyboard = escapeKeyboard();
+      if (keyboard) {
+        lockedKeyboard.current = keyboard;
+        void keyboard.lock(['Escape']).catch(() => { if (lockedKeyboard.current === keyboard) unlockEscape(); });
+      }
+    }
     function change() {
       const owns = !!canvas.current && document.pointerLockElement === canvas.current;
       if (owns) {
         asking.current = false;
         engaged.current = true;
         setLocked(true);
-        if (!current.current.active || (mode.current === 'app' && !current.current.requested)) { release(); return; }
+        if (blocked.current || !current.current.active || (mode.current === 'app' && !current.current.requested)) { release(); return; }
         setDenied(false);
         canvas.current?.focus({ preventScroll: true });
+        syncEscape();
         current.current.onAcquire();
       } else if (engaged.current) {
         engaged.current = false;
+        unlockEscape();
         blocked.current = current.current.active && current.current.requested && !document.hidden;
         setLocked(false);
         current.current.onRelease();
@@ -60,11 +85,16 @@ export function useNativePointerLock(canvas: RefObject<HTMLCanvasElement>, optio
       event.preventDefault();
       event.stopPropagation();
       if (event.type !== 'keydown' || event.repeat) return;
-      if (document.pointerLockElement === canvas.current) release();
-      else lock('manual');
+      if (document.pointerLockElement === canvas.current) {
+        blocked.current = true;
+        current.current.onShortcutExit();
+        release();
+        canvas.current.blur();
+      } else lock('manual');
     }
     document.addEventListener('pointerlockchange', change);
     document.addEventListener('pointerlockerror', failed);
+    document.addEventListener('fullscreenchange', syncEscape);
     document.addEventListener('mousemove', move);
     document.addEventListener('keydown', toggle, true);
     document.addEventListener('keyup', toggle, true);
@@ -73,11 +103,12 @@ export function useNativePointerLock(canvas: RefObject<HTMLCanvasElement>, optio
       release();
       document.removeEventListener('pointerlockchange', change);
       document.removeEventListener('pointerlockerror', failed);
+      document.removeEventListener('fullscreenchange', syncEscape);
       document.removeEventListener('mousemove', move);
       document.removeEventListener('keydown', toggle, true);
       document.removeEventListener('keyup', toggle, true);
     };
-  }, [canvas, lock, release]);
+  }, [canvas, lock, release, unlockEscape]);
 
   useEffect(() => {
     if (!options.active || !options.requested) {
@@ -85,8 +116,8 @@ export function useNativePointerLock(canvas: RefObject<HTMLCanvasElement>, optio
       setDenied(false);
     }
     if (!options.active || (!options.requested && mode.current === 'app')) { release(); return; }
-    if (options.requested && !blocked.current && !denied && navigator.userActivation?.isActive) lock('app');
-  }, [denied, lock, options.active, options.requested, release]);
+    if (options.requested && !blocked.current && !document.hidden && document.hasFocus()) lock('app');
+  }, [lock, options.active, options.requested, release]);
 
   function gesture() {
     blocked.current = false;

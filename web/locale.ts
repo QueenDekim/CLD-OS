@@ -100,6 +100,8 @@ const en: Record<string, string> = {
   'Неизвестный тип файла': 'Unknown file type',
   'Приложение не зарегистрировано для этого типа файла': 'The application is not registered for this file type',
   'Не удалось сохранить ассоциацию': 'Could not save the association',
+  'Полноэкранный режим': 'Full screen', 'Выйти из полноэкранного режима': 'Exit full screen',
+  'Отладка стриминга': 'Streaming debug overlay',
 };
 
 export function translate(language: 'ru' | 'en', text: string): string {

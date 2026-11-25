@@ -6,10 +6,11 @@ import { darkTheme } from './theme';
 export type Preferences = {
   language: 'ru' | 'en'; theme: 'light' | 'dark'; text: number; icons: number;
   wallpaper: 'default' | 'teal' | 'navy' | 'custom'; picture: string; wallpaperId?: string; explorer: 'icons' | 'details';
+  streamDebug: boolean;
 };
 
 export const defaults: Preferences = {
-  language: 'ru', theme: 'light', text: 100, icons: 100, wallpaper: 'default', picture: '', explorer: 'icons',
+  language: 'ru', theme: 'light', text: 100, icons: 100, wallpaper: 'default', picture: '', explorer: 'icons', streamDebug: false,
 };
 const Ui = createContext({ preferences: defaults, t: (text: string) => text, update: (_values: Partial<Preferences>): boolean => true });
 export const useUi = () => useContext(Ui);
