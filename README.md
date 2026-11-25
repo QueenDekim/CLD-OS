@@ -44,7 +44,7 @@ The package depends on FFmpeg. For supported foreground streams, H.264 uses NVEN
 
 ## Desktop tools
 
-Explorer provides a directory tree and persistent icon or details view. It supports multi-selection, file operations under the Linux account's permissions, and opening files through the account's MIME associations. **Upload file** shows a progress dialog and sends the file in 1 MiB chunks. Explorer uploads have no fixed total-size limit. Explorer's download action supports individual files up to 4 MiB.
+Explorer provides a directory tree and persistent icon or details view. It supports multi-selection, file operations under the Linux account's permissions, and opening files through the account's MIME associations. If the default image handler fails at launch, CLD/OS tries another registered handler. **Upload file** shows a progress dialog and sends the file in 1 MiB chunks. Explorer uploads have no fixed total-size limit. Explorer's download action supports individual files up to 4 MiB.
 
 Create shortcuts to apps, files, or folders by dragging to the desktop or using the relevant context menu. Shortcuts and entries in **Programs** open with a double-click. Drag selected desktop icons together and drop them onto the grid. **Delete** prompts for confirmation. Accessible mounts under `/media`, `/run/media`, and `/mnt` appear on the desktop.
 

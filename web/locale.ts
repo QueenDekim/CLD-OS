@@ -93,6 +93,8 @@ const en: Record<string, string> = {
   'Недопустимый пароль': 'Invalid password', 'Новый пароль должен отличаться от текущего': 'Choose a password different from the current one',
   'Повторите попытку через несколько секунд': 'Try again in a few seconds',
   'Не удалось изменить пароль. Проверьте текущий пароль и требования Linux к новому.': 'Password change failed. Check the current password and the Linux password policy.',
+  'Приложение завершилось при запуске': 'The application exited during startup',
+  'Приложение не открыло окно за отведённое время': 'The application did not open a window in time',
 };
 
 export function translate(language: 'ru' | 'en', text: string): string {

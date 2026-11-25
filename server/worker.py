@@ -92,6 +92,7 @@ class Session:
         self.commands = []
         self.applications = {}
         self.launches = {}
+        self.launch_children = {}
         self.sudo_launches = {}
         self.closing_windows = {}
         self.terminal_history = {}
@@ -144,6 +145,7 @@ class Session:
                 self.audio.start()
 
     def launch(self, data):
+        fallback = None
         if data.get('path') is not None:
             path = file_path(data)
             target = Gio.File.new_for_path(str(path))
@@ -157,6 +159,12 @@ class Session:
             if not app:
                 raise ValueError('Для этого типа файла нет приложения')
             files = [target]
+            info = target.query_info('standard::content-type', Gio.FileQueryInfoFlags.NONE, None)
+            if (mime := info.get_content_type()) and mime.startswith('image/'):
+                fallback = next((candidate for candidate in Gio.AppInfo.get_recommended_for_type(mime)
+                                 if isinstance(candidate, Gio.DesktopAppInfo) and not candidate.equal(app)
+                                 and not candidate.get_boolean('Terminal')
+                                 and (candidate.supports_files() or candidate.supports_uris())), None)
         else:
             self.apps()
             app = self.applications[data['id']]
@@ -165,6 +173,17 @@ class Session:
             if files or not isinstance(app, Gio.DesktopAppInfo) or app.get_boolean('Terminal'):
                 raise ValueError('Запуск через sudo доступен для графических программ')
             return self.launch_with_sudo(app, data)
+        self.start_app(app, files, data.get('launchId'), fallback)
+
+    def start_app(self, app, files, launch_id, fallback=None):
+        try:
+            self.spawn_app(app, files, launch_id, fallback)
+        except (GLib.Error, RuntimeError):
+            if not fallback:
+                raise
+            self.spawn_app(fallback, files, launch_id, None)
+
+    def spawn_app(self, app, files, launch_id, fallback):
         self.display()
         context = Gio.AppLaunchContext()
         for key in ('DISPLAY', 'XAUTHORITY', 'XDG_SESSION_TYPE', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS',
@@ -173,17 +192,34 @@ class Session:
             context.setenv(key, os.environ[key])
         for key, value in self.frame_pacing.items():
             context.setenv(key, value)
-        launch_id = data.get('launchId')
         if not valid_launch_id(launch_id) or not isinstance(app, Gio.DesktopAppInfo):
             if not app.launch(files, context):
                 raise RuntimeError('Приложение не запустилось')
             return
         context.setenv('CLD_LAUNCH_ID', launch_id)
         pids = []
+        def on_spawn(_app, pid, *_):
+            pids.append(pid)
+            self.launch_children[pid] = launch_id
+
         if not app.launch_uris_as_manager([file.get_uri() for file in files], context,
-                GLib.SpawnFlags.SEARCH_PATH, None, None, lambda _app, pid, *_: pids.append(pid), None):
+                GLib.SpawnFlags.SEARCH_PATH | GLib.SpawnFlags.DO_NOT_REAP_CHILD, None, None, on_spawn, None):
             raise RuntimeError('Приложение не запустилось')
         self.track_launch(launch_id, app, pids)
+        self.launches[launch_id].update(files=files, fallback=fallback, exits={})
+
+    def reap_launch_children(self):
+        for pid, identifier in list(self.launch_children.items()):
+            try:
+                finished, status = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                self.launch_children.pop(pid)
+                continue
+            if finished:
+                self.launch_children.pop(pid)
+                record = self.launches.get(identifier)
+                if record and pid in record['pids']:
+                    record['exits'][pid] = os.waitstatus_to_exitcode(status)
 
     def track_launch(self, identifier, app, pids):
         if not valid_launch_id(identifier):
@@ -200,6 +236,7 @@ class Session:
         }
 
     def launch_updates(self, windows):
+        self.reap_launch_children()
         for identifier, (process, errors) in list(self.sudo_launches.items()):
             record = self.launches.get(identifier)
             status = process.poll()
@@ -210,8 +247,6 @@ class Session:
                 if status and record:
                     reason = os.pread(errors.fileno(), 2048, 0).decode(errors='replace').strip()
                     record['error'] = reason or f'sudo: {status}'
-        cutoff = time.monotonic() - 120
-        self.launches = {key: item for key, item in self.launches.items() if item['since'] >= cutoff}
         if self.launches:
             matched = {item['window'] for item in self.launches.values() if 'window' in item}
             associate_launches(self.launches.values(), windows, self.graphics.active_window())
@@ -224,6 +259,20 @@ class Session:
                                 self.graphics.control(xid, 'restore', {})
                                 window['minimized'] = False
                             break
+            for item in list(self.launches.values()):
+                if 'window' in item or 'error' in item:
+                    continue
+                exits = item.get('exits', {})
+                if exits and len(exits) == len(item['pids']) and all(exits.values()):
+                    if fallback := item.get('fallback'):
+                        try:
+                            self.start_app(fallback, item['files'], item['id'])
+                            continue
+                        except (GLib.Error, RuntimeError, OSError):
+                            pass
+                    item['error'] = 'Приложение завершилось при запуске'
+                elif time.monotonic() - item['since'] >= (30 if item.get('files') else 120):
+                    item['error'] = 'Приложение не открыло окно за отведённое время'
         return [{key: item[key] for key in ('id', 'title', 'error', 'window') if key in item} for item in self.launches.values()]
 
     def launch_with_sudo(self, app, data):
@@ -692,6 +741,10 @@ class Session:
                     process.terminate()
         for _, output in self.sudo_launches.values():
             output.close()
+        self.reap_launch_children()
+        for pid in self.launch_children:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGTERM)
         self.graphics.close()
         if self.dbus:
             if self.notifier:
@@ -731,7 +784,8 @@ if __name__ == '__main__':
                               'admin': administrator(os.getuid())}})
                 while True:
                     terminal_fds = {fd: identifier for identifier, (_, fd) in session.terminals.items()}
-                    ready, _, _ = select.select([requests, *terminal_fds], [], [])
+                    ready, _, _ = select.select([requests, *terminal_fds], [], [], .5 if session.launch_children else None)
+                    session.reap_launch_children()
                     for fd in ready:
                         if fd != requests:
                             session.drain_terminal(terminal_fds[fd], fd)
