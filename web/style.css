@@ -61,6 +61,9 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .dialog-backdrop .desktop-dialog { position: relative; top: auto; left: auto; width: min(390px, 100%); min-width: 0; max-height: 100%; }
 .desktop-dialog > .draggable { flex-shrink: 0; min-width: 0; }
 .desktop-dialog-content { flex: 1; min-height: 0; min-width: 0; overflow: auto; }
+.desktop-error > :nth-child(2) { min-height: 0; min-width: 0; overflow: auto; justify-content: flex-start;
+  align-items: flex-start; overflow-wrap: anywhere; white-space: pre-wrap; }
+.desktop-error > :nth-child(2) > :first-child, .desktop-error > :last-child { flex-shrink: 0; }
 .dialog-backdrop .desktop-dialog:has(.picker-explorer) { width: min(760px, 100%); height: min(548px, 100%); }
 .dialog-backdrop .desktop-dialog:has(.program-shortcut-picker) { width: min(665px, calc(100vw - 24px)); }
 .program-shortcut-picker { display: flex; height: min(430px, calc(100dvh - 90px)); }
