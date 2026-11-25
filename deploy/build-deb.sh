@@ -31,7 +31,7 @@ install -m 0755 deploy/postinst deploy/prerm "$stage/DEBIAN/"
 printf '%s\n' /etc/cld-os/cld-os.env /etc/pam.d/cld-os > "$stage/DEBIAN/conffiles"
 printf '%s\n' 'Package: cld-os' "Version: $version" "Architecture: $arch" \
     'Maintainer: CLD/OS' 'Section: x11' 'Priority: optional' \
-    'Depends: adduser, openssl, passwd, systemd, python3 (>= 3.11), python3-aiohttp, python3-gi, gir1.2-glib-2.0, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, librsvg2-common, python3-pil, python3-xlib, libpam0g, libx11-6, dbus-bin, xvfb, openbox, xclip, xterm, iproute2, procps, util-linux, xfonts-base, x11-xkb-utils, pulseaudio, pulseaudio-utils, libopus0, qt5-gtk-platformtheme, fontconfig, python3-fonttools, python3-fontforge, xdg-desktop-portal' \
-    'Recommends: sudo, packagekit, ffmpeg, libgl1-mesa-dri, mangohud, qt5-xdgdesktopportal-platformtheme, qt6-xdgdesktopportal-platformtheme, xdg-desktop-portal-gtk' \
+    'Depends: adduser, openssl, passwd, systemd, python3 (>= 3.11), python3-aiohttp, python3-gi, gir1.2-glib-2.0, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, librsvg2-common, python3-pil, python3-xlib, libpam0g, libx11-6, dbus-bin, xvfb, openbox, xclip, xterm, iproute2, procps, util-linux, xfonts-base, x11-xkb-utils, pulseaudio, pulseaudio-utils, libopus0, ffmpeg, qt5-gtk-platformtheme, fontconfig, python3-fonttools, python3-fontforge, xdg-desktop-portal' \
+    'Recommends: sudo, packagekit, libgl1-mesa-dri, mangohud, qt5-xdgdesktopportal-platformtheme, qt6-xdgdesktopportal-platformtheme, xdg-desktop-portal-gtk' \
     'Description: Web desktop for Linux using real Unix accounts and per-window graphics' > "$stage/DEBIAN/control"
 dpkg-deb --root-owner-group --build "$stage" "build/cld-os_${version}_${arch}.deb"

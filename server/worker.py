@@ -43,6 +43,7 @@ from desktop_shortcuts import desktop_shortcuts
 from window_positions import window_positions
 from wallpapers import wallpapers
 from workspace_state import WorkspaceState
+from launch_windows import aliases as launch_aliases, associate as associate_launches
 from Xlib.error import DisplayError, XError
 
 gi.require_version('Gio', '2.0')
@@ -195,6 +196,7 @@ class Session:
             if not app.launch(files, context):
                 raise RuntimeError('Приложение не запустилось')
             return
+        context.setenv('CLD_LAUNCH_ID', launch_id)
         pids = []
         if not app.launch_uris_as_manager([file.get_uri() for file in files], context,
                 GLib.SpawnFlags.SEARCH_PATH, None, None, lambda _app, pid, *_: pids.append(pid), None):
@@ -206,12 +208,12 @@ class Session:
             return
         if len(self.launches) >= 64:
             self.launches.pop(next(iter(self.launches)))
-        keys = [app.get_id(), app.get_executable()]
+        keys = [app.get_id(), app.get_executable(), app.get_display_name()]
         if isinstance(app, Gio.DesktopAppInfo):
             keys.append(app.get_startup_wm_class())
         self.launches[identifier] = {
-            'id': identifier, 'title': app.get_display_name(), 'app': app.get_id(), 'pids': pids,
-            'classes': [Path(value).name.lower().removesuffix('.desktop') for value in keys if value],
+            'id': identifier, 'title': app.get_display_name(), 'pids': pids,
+            'names': launch_aliases(keys),
             'existing': list(self.graphics.windows), 'since': time.monotonic(),
         }
 
@@ -228,7 +230,19 @@ class Session:
                     record['error'] = reason or f'sudo: {status}'
         cutoff = time.monotonic() - 120
         self.launches = {key: item for key, item in self.launches.items() if item['since'] >= cutoff}
-        return list(self.launches.values())
+        if self.launches:
+            matched = {item['window'] for item in self.launches.values() if 'window' in item}
+            associate_launches(self.launches.values(), windows, self.graphics.active_window())
+            for item in self.launches.values():
+                xid = item.get('window')
+                if xid is not None and xid not in matched:
+                    for window in windows:
+                        if window['id'] == xid and window['minimized']:
+                            with contextlib.suppress(XError):
+                                self.graphics.control(xid, 'restore', {})
+                                window['minimized'] = False
+                            break
+        return [{key: item[key] for key in ('id', 'title', 'error', 'window') if key in item} for item in self.launches.values()]
 
     def launch_with_sudo(self, app, data):
         password = data.get('password')
@@ -604,7 +618,8 @@ class Session:
                     self.graphics.frames.executor.submit(self.graphics.frames.stop_encoder, int(data['id']))
                 return None
             encoder = self.stream_settings.encoder() if data.get('video') is True else None
-            version, contents, popups, pending = self.graphics.frame(int(data['id']), data.get('known'), data.get('patches', False), encoder)
+            version, contents, popups, pending = self.graphics.frame(
+                int(data['id']), data.get('known'), data.get('patches', False), encoder, data.get('foreground') is True)
             return {'version': version, 'data': encode(contents) if contents is not None else None, 'popups': popups, 'pending': pending}
         if operation == 'window':
             xid = int(data['id'])

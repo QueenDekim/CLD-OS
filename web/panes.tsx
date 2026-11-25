@@ -288,35 +288,75 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
   useEffect(() => {
     if (!visible) return;
     setStatus('Подключение к окну…');
-    const pending: { data: ArrayBuffer; sequence: number }[] = [];
-    let received = 0;
-    let acknowledged = 0;
-    let needsFrame = true;
-    let epoch = 0;
-    let decoding = false;
     let disposed = false;
     let retry: ReturnType<typeof setTimeout>;
     let videoAllowed = typeof VideoDecoder === 'function';
-    const video = new StreamVideo();
-    const isPatch = (data: ArrayBuffer) => data.byteLength >= 8 && new DataView(data).getUint32(0) === 0x434c4431;
-    function reset() {
-      pending.length = 0;
-      needsFrame = true;
-      epoch++;
+    let stopConnection: (() => void) | undefined;
+    const isPatch = (data: ArrayBuffer) => data.byteLength > 8 && new DataView(data).getUint32(0) === 0x434c4431;
+    function decode(image: Promise<ImageBitmap | VideoFrame>) {
+      return new Promise<ImageBitmap | VideoFrame>((resolve, reject) => {
+        let timedOut = false;
+        const timer = setTimeout(() => { timedOut = true; reject(new Error('Декодирование кадра не завершилось')); }, 2500);
+        void image.then(frame => {
+          clearTimeout(timer);
+          if (timedOut) frame.close();
+          else resolve(frame);
+        }, error => {
+          clearTimeout(timer);
+          reject(error);
+        });
+      });
     }
     function connect() {
-      reset();
-      received = acknowledged = 0;
-      const connection = stream('frame', window.id, { patch: '1', ack: '1', video: videoAllowed ? '1' : '0' });
+      const connection = stream('frame', window.id, { patch: '1', ack: '1', heartbeat: '1', video: videoAllowed ? '1' : '0' });
+      const pending: { data: ArrayBuffer; sequence: number }[] = [];
+      const video = new StreamVideo();
+      let received = 0;
+      let acknowledged = 0;
+      let needsFrame = true;
+      let epoch = 0;
+      let decoding = false;
+      let failures = 0;
+      let lastMessage = performance.now();
+      const current = () => !disposed && wire.current === connection && connection.readyState === WebSocket.OPEN;
       wire.current = connection;
+      const watchdog = setInterval(() => {
+        if (!document.hidden && performance.now() - lastMessage > 13000) connection.close();
+      }, 1000);
+      stopConnection = () => { clearInterval(watchdog); video.close(); connection.close(); };
+
+      function acknowledge(sequence: number) {
+        if (current() && sequence > acknowledged) {
+          acknowledged = sequence;
+          connection.send(JSON.stringify({ action: 'ack', sequence }));
+        }
+      }
+      function requestFrame() {
+        pending.length = 0;
+        needsFrame = true;
+        epoch++;
+        acknowledge(received);
+        if (current()) connection.send(JSON.stringify({ action: 'keyframe' }));
+      }
+      const resume = () => {
+        if (!document.hidden && current()) {
+          lastMessage = performance.now();
+          requestFrame();
+        }
+      };
+      document.addEventListener('visibilitychange', resume);
+      const stop = stopConnection;
+      stopConnection = () => { document.removeEventListener('visibilitychange', resume); stop(); };
       connection.onopen = () => {
-        setStatus('');
+        lastMessage = performance.now();
         send({ action: 'priority', active: foreground.current });
         for (const entry of queued.current.splice(0)) {
           if (performance.now() - entry.at < 1750) connection.send(JSON.stringify(entry.data));
         }
       };
       connection.onmessage = ({ data }) => {
+        if (!current()) return;
+        lastMessage = performance.now();
         if (typeof data === 'string') {
           const message = JSON.parse(data);
           if (message.popups) setPopups(message.popups);
@@ -327,71 +367,67 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
         if (!isPatch(data)) { pending.length = 0; needsFrame = false; }
         else if (needsFrame) { acknowledge(sequence); return; }
         if (pending.length >= 5) {
-          reset();
-          acknowledge(sequence);
-          connection.send(JSON.stringify({ action: 'keyframe' }));
+          requestFrame();
           return;
         }
         pending.push({ data, sequence });
         if (!decoding) void paint();
       };
       connection.onclose = () => {
-        if (disposed) return;
+        if (disposed || wire.current !== connection) return;
+        stopConnection?.();
         queued.current = [];
         lock.release();
         setPopups([]);
         setStatus('Восстановление подключения…');
         retry = setTimeout(connect, 700);
       };
-    }
-    function acknowledge(sequence: number) {
-      if (sequence > acknowledged) {
-        acknowledged = sequence;
-        send({ action: 'ack', sequence });
-      }
-    }
-    async function paint() {
-      decoding = true;
-      let encodedVideo = false;
-      try {
-        while (pending.length && !disposed) {
+      async function paint() {
+        decoding = true;
+        while (pending.length && current()) {
           const { data, sequence } = pending.shift()!;
           const generation = epoch;
           const patch = isPatch(data);
-          encodedVideo = isVideoPacket(data);
+          const encodedVideo = isVideoPacket(data);
           const kind = patch && new DataView(data).getUint8(8) === 0x89 ? 'image/png' : 'image/jpeg';
-          const image = encodedVideo ? await video.decode(data) : await createImageBitmap(new Blob([patch ? data.slice(8) : data], { type: kind }));
-          const target = canvas.current;
-          if (target && !disposed && generation === epoch) {
-            if (patch) {
-              const header = new DataView(data);
-              target.getContext('2d')?.drawImage(image, header.getUint16(4), header.getUint16(6));
-            } else {
-              const width = image instanceof ImageBitmap ? image.width : new DataView(data).getUint16(4);
-              const height = image instanceof ImageBitmap ? image.height : new DataView(data).getUint16(6);
-              if (target.width !== width || target.height !== height) {
-                target.width = width;
-                target.height = height;
-                geometry.current({ width, height });
+          try {
+            const frame = await decode(encodedVideo ? video.decode(data) :
+              createImageBitmap(new Blob([patch ? data.slice(8) : data], { type: kind })));
+            try {
+              const target = canvas.current;
+              if (!target || !current() || generation !== epoch) continue;
+              if (patch) {
+                const header = new DataView(data);
+                target.getContext('2d')?.drawImage(frame, header.getUint16(4), header.getUint16(6));
+              } else {
+                const header = new DataView(data);
+                const width = frame instanceof ImageBitmap ? frame.width : header.getUint16(4);
+                const height = frame instanceof ImageBitmap ? frame.height : header.getUint16(6);
+                if (target.width !== width || target.height !== height) {
+                  target.width = width;
+                  target.height = height;
+                  geometry.current({ width, height });
+                }
+                target.getContext('2d')?.drawImage(frame, 0, 0, width, height, 0, 0, width, height);
               }
-              target.getContext('2d')?.drawImage(image, 0, 0, width, height, 0, 0, width, height);
+              acknowledge(sequence);
+              failures = 0;
+              setStatus('');
+            } finally { frame.close(); }
+          } catch {
+            if (current()) {
+              if (encodedVideo) videoAllowed = false;
+              if (encodedVideo || ++failures >= 2) connection.close();
+              else requestFrame();
             }
-            acknowledge(sequence);
           }
-          image.close();
         }
-      } catch (error) {
-        if (!disposed) {
-          reset();
-          if (encodedVideo) { videoAllowed = false; video.close(); wire.current?.close(); }
-          else { acknowledge(received); send({ action: 'keyframe' }); setStatus(errorText(error)); }
-        }
+        decoding = false;
       }
-      finally { decoding = false; }
     }
     connect();
     const release = () => { clearPointer(); queued.current = []; send({ action: 'blur' }); };
-    const hidden = () => { if (document.hidden) release(); };
+    const hidden = () => { if (document.hidden) { release(); lock.release(); } };
     const releasePointer = (event: globalThis.PointerEvent) => {
       const element = canvas.current;
       if (!foreground.current || !element || element.contains(event.target as Node)) return;
@@ -401,8 +437,7 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
     addEventListener('pointerup', releasePointer, true);
     document.addEventListener('visibilitychange', hidden);
     return () => {
-      disposed = true; clearTimeout(retry); wire.current?.close();
-      video.close();
+      disposed = true; clearTimeout(retry); stopConnection?.();
       clearPointer(); queued.current = []; setPopups([]);
       removeEventListener('blur', release);
       removeEventListener('pointerup', releasePointer, true);
@@ -453,7 +488,7 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
         event.currentTarget.focus();
         if (document.pointerLockElement !== canvas.current) event.currentTarget.setPointerCapture(event.pointerId);
         send({ ...clickPosition(event.clientX, event.clientY), button: event.button + 1, down: true });
-        if (event.button === 0) lock.gesture(true);
+        if (event.button === 0) lock.gesture();
       }} onPointerMove={event => {
         if (!active || document.pointerLockElement === canvas.current || lock.paused()) return;
         pointer.current = position(event.clientX, event.clientY);
@@ -475,7 +510,6 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
         const point = clickPosition(event.clientX, event.clientY); const button = event.deltaY < 0 ? 4 : 5;
         send({ ...point, button, down: true }); send({ ...point, button, down: false });
       }} onKeyDown={event => {
-        if (!event.repeat) lock.gesture();
         if ((event.ctrlKey || event.metaKey) && event.code === 'KeyV') {
           return;
         }
@@ -489,8 +523,8 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
       onCopy={event => { if (navigator.clipboard) { event.preventDefault(); copy(); } }}
       onPaste={event => { event.preventDefault(); paste(event.clipboardData.getData('text/plain')); }}/>
     {status && <div className="native-status" role="status">{t(status)}</div>}
-    {active && !status && (lock.locked || window.pointerGrab || lock.denied) && <Frame className="native-pointer-lock">
-      {lock.locked ? <span role="status">{t('Освободить мышь: Ctrl+Alt+M или Esc')}</span> :
+    {active && !status && (lock.locked || window.pointerGrab) && <Frame className="native-pointer-lock">
+      {lock.locked ? <span role="status">{t('Освободить мышь: Ctrl+Alt+M')}</span> :
         <Button onClick={lock.request} title={lock.denied ? t('Браузер не разрешил захват мыши') : undefined}>{t('Захватить мышь')}</Button>}
     </Frame>}
     {active && visible && view && <NativeOverlay popups={popups} origin={{ x: view.left, y: view.top }} scale={view.scale}

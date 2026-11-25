@@ -11,7 +11,7 @@ function avcCodec(bytes: Uint8Array) {
 export class StreamVideo {
   private decoder?: VideoDecoder;
   private codec?: string;
-  private frame?: VideoFrame;
+  private pending?: { resolve: (frame: VideoFrame) => void; reject: (error: Error) => void };
   private timestamp = 0;
 
   async decode(data: ArrayBuffer) {
@@ -20,21 +20,36 @@ export class StreamVideo {
     if (!this.decoder || this.codec !== codec) {
       this.close();
       this.codec = codec;
-      this.decoder = new VideoDecoder({ output: frame => { this.frame?.close(); this.frame = frame; }, error: () => {} });
+      this.decoder = new VideoDecoder({
+        output: frame => {
+          const pending = this.pending;
+          this.pending = undefined;
+          if (pending) pending.resolve(frame);
+          else frame.close();
+        },
+        error: error => {
+          this.pending?.reject(error);
+          this.pending = undefined;
+        },
+      });
       this.decoder.configure({ codec, optimizeForLatency: true });
     }
-    this.decoder.decode(new EncodedVideoChunk({ type: 'key', timestamp: this.timestamp++ * 33333, data: payload }));
-    await this.decoder.flush();
-    const frame = this.frame;
-    this.frame = undefined;
-    if (!frame) throw new Error('H.264 frame missing');
-    return frame;
+    const decoder = this.decoder;
+    return new Promise<VideoFrame>((resolve, reject) => {
+      this.pending = { resolve, reject };
+      try {
+        decoder.decode(new EncodedVideoChunk({ type: 'key', timestamp: this.timestamp++ * 33333, data: payload }));
+      } catch (error) {
+        this.pending = undefined;
+        reject(error);
+      }
+    });
   }
 
   close() {
     if (this.decoder?.state !== 'closed') this.decoder?.close();
     this.decoder = undefined;
-    this.frame?.close();
-    this.frame = undefined;
+    this.pending?.reject(new Error('H.264 decoder closed'));
+    this.pending = undefined;
   }
 }

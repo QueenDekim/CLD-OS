@@ -18,7 +18,7 @@ import { version as sourceVersion } from '../package.json';
 
 const version = import.meta.env.VITE_CLD_VERSION || sourceVersion;
 const wallpapers = [['default', 'Стандартные'], ['teal', 'Бирюзовые'], ['navy', 'Синие']] as const;
-type Graphics = { available: boolean; enabled: boolean };
+type Graphics = { available: boolean; enabled: boolean; reason?: string };
 
 async function wallpaperPicture(file: File) {
   const image = await createImageBitmap(file);
@@ -134,10 +134,11 @@ export function SettingsPane({ home, instance }: { home: string; instance?: stri
       </Frame></Tab>
       <Tab title={t('Стриминг')}><Frame className="settings-gpu">
         <Tooltip tabIndex={-1} text={t(graphics?.available ? 'Кодирование изображения на GPU хоста'
-          : graphics ? 'Аппаратный кодировщик GPU недоступен' : 'Загрузка…')}>
+          : graphics ? graphics.reason ?? 'Аппаратный кодировщик GPU недоступен' : 'Загрузка…')}>
           <Checkbox label={t('GPU-ускорение стриминга')} checked={graphics?.enabled ?? false} disabled={!graphics?.available || changingGraphics}
             onChange={event => void configureGraphics(event.currentTarget.checked)}/>
         </Tooltip>
+        {graphics?.reason && <span>{t(graphics.reason)}</span>}
       </Frame></Tab>
       <Tab title={t('О программе')}><Frame className="settings-about">
         <strong><a href="https://github.com/QueenDekim/CLD-OS/tree/main" target="_blank" rel="noreferrer">CLD/OS {version}</a></strong>

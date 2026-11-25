@@ -80,7 +80,8 @@ class Graphics:
                 '_NET_CLIENT_LIST', '_NET_WM_NAME', 'UTF8_STRING', '_NET_ACTIVE_WINDOW',
                 '_NET_CLOSE_WINDOW', '_NET_MOVERESIZE_WINDOW', '_NET_WM_STATE', '_NET_WM_STATE_MAXIMIZED_HORZ',
                 '_NET_WM_STATE_MAXIMIZED_VERT', '_NET_WM_STATE_FULLSCREEN', '_NET_WM_ALLOWED_ACTIONS',
-                '_NET_WM_ACTION_RESIZE', '_NET_WM_STATE_HIDDEN', '_NET_WM_ICON', '_NET_WM_STATE_MODAL', '_NET_WM_PID')}
+                '_NET_WM_ACTION_RESIZE', '_NET_WM_STATE_HIDDEN', '_NET_WM_ICON', '_NET_WM_STATE_MODAL', '_NET_WM_PID',
+                '_NET_WM_WINDOW_TYPE', '_NET_WM_WINDOW_TYPE_DIALOG')}
             config = Path(__file__).with_name('openbox.xml')
             self.processes.append(subprocess.Popen(['openbox', '--config-file', str(config)],
                                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL))
@@ -125,6 +126,7 @@ class Graphics:
                     ancestor = parent
                     decorations.add(parent.id)
                 state = window.get_full_property(self.atoms['_NET_WM_STATE'], Xatom.ATOM)
+                types = window.get_full_property(self.atoms['_NET_WM_WINDOW_TYPE'], Xatom.ATOM)
                 self.sync_minimization(window, state)
                 parent = window.get_wm_transient_for()
                 if xid not in self.windows:
@@ -146,6 +148,7 @@ class Graphics:
                             'height': geometry.height, 'minimizeSerial': self.minimize.get(xid, 0),
                             'minimized': xid in self.web_minimized, 'transientFor': parent.id if parent else None,
                             'modal': bool(state and self.atoms['_NET_WM_STATE_MODAL'] in state.value),
+                            'dialog': bool(parent or (types and self.atoms['_NET_WM_WINDOW_TYPE_DIALOG'] in types.value)),
                             'icon': self.app_icons[xid], 'wmClass': wm_class, 'pid': self.app_pids.get(xid), **limits})
         if self.focused is not None and self.focused not in current:
             self.release_input()
@@ -163,7 +166,7 @@ class Graphics:
                             break
                         target = target.query_tree().parent
         for record in records:
-            record['pointerGrab'] = record['id'] in grabbed
+            record['pointerGrab'] = record['id'] in grabbed and not (record['dialog'] or record['modal'] or record['minimized'])
         self.decoration_ids = decorations | current.keys()
         self.restoring.intersection_update(clients.value if clients else [])
         self.iconic.intersection_update(current)
@@ -175,6 +178,13 @@ class Graphics:
         self.position_requests = {xid: position for xid, position in self.position_requests.items() if xid in current}
         self.connection.flush()
         return records
+
+    def active_window(self):
+        if self.connection:
+            active = self.root.get_full_property(self.atoms['_NET_ACTIVE_WINDOW'], Xatom.WINDOW)
+            if active and len(active.value):
+                return int(active.value[0])
+        return None
 
     def keep_on_screen(self, window, geometry, position):
         screen = self.connection.screen()
@@ -254,11 +264,11 @@ class Graphics:
             'maxHeight': max(min_height, min(1120, max_height)) if resizable else geometry.height,
         }
 
-    def frame(self, xid, known=None, patches=False, video=None):
+    def frame(self, xid, known=None, patches=False, video=None, foreground=False):
         window = self.windows[xid]
         self.surfaces.drain()
         menus = self.surfaces.popup_list(xid, self.decoration_ids, window) if self.surfaces.owner == xid and self.surfaces.mapped else []
-        version, contents, pending = self.frames.poll(xid, known, patches, video)
+        version, contents, pending = self.frames.poll(xid, known, patches, video, foreground)
         return version, contents, menus, pending
 
     def tray(self):
@@ -324,6 +334,8 @@ class Graphics:
             return
         if kind == 'restore':
             self.web_minimized.discard(xid)
+            if window.get_attributes().map_state != X.IsViewable:
+                window.map()
             self.message(window, '_NET_ACTIVE_WINDOW', [2, X.CurrentTime, 0, 0, 0])
             return
         if kind == 'dismiss':
@@ -351,7 +363,13 @@ class Graphics:
             if self.focused in self.windows:
                 self.control(self.focused, 'blur', {})
             self.message(window, '_NET_ACTIVE_WINDOW', [2, X.CurrentTime, 0, 0, 0])
-            window.set_input_focus(X.RevertToParent, X.CurrentTime)
+            if window.get_attributes().map_state != X.IsViewable:
+                return
+            failed = error.CatchError(error.BadWindow, error.BadMatch)
+            window.set_input_focus(X.RevertToParent, X.CurrentTime, onerror=failed)
+            self.connection.sync()
+            if failed.get_error():
+                return
             self.focused = xid
         self.surfaces.owner = xid
         if kind in ('pointer', 'relative-pointer'):
@@ -425,6 +443,8 @@ class Graphics:
             if data.get('capture'):
                 self.control(xid, 'blur', {})
                 self.control(xid, 'focus', {})
+                if self.focused != xid:
+                    return ''
                 self.chord('c')
                 time.sleep(0.06)
             return subprocess.run(['xclip', '-selection', 'clipboard', '-o'], stdout=subprocess.PIPE,

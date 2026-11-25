@@ -1,4 +1,4 @@
-"""Hardware H.264 encoding for native window streams."""
+"""H.264 encoding for native window streams."""
 
 from dataclasses import dataclass
 import os
@@ -19,6 +19,9 @@ class EncoderConfig:
 
 NVENC = EncoderConfig((), ('-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p', '-c:v', 'h264_nvenc',
                           '-preset', 'p1', '-tune', 'ull', '-rc', 'constqp', '-qp', '24', '-zerolatency', '1', '-delay', '0'))
+SOFTWARE = EncoderConfig((), ('-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p', '-c:v', 'libx264',
+                             '-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', '24', '-threads', '2',
+                             '-x264-params', 'repeat-headers=1'))
 
 
 def candidates():
@@ -33,6 +36,7 @@ def candidates():
 class VideoEncoder:
     def __init__(self, config, size):
         self.size = size
+        self.config = config
         self.buffer = b''
         self.records, sender = os.pipe()
         try:
@@ -52,10 +56,10 @@ class VideoEncoder:
     @staticmethod
     def read(descriptor, length, deadline):
         if not select.select([descriptor], [], [], max(0, deadline - time.monotonic()))[0]:
-            raise TimeoutError('GPU encoder did not produce a frame')
+            raise TimeoutError('H.264 encoder did not produce a frame')
         block = os.read(descriptor, length)
         if not block:
-            raise OSError('GPU encoder exited')
+            raise OSError('H.264 encoder exited')
         return block
 
     def encode(self, raw, timeout=.75):
@@ -64,7 +68,7 @@ class VideoEncoder:
         target = self.process.stdin.fileno()
         while data:
             if not select.select([], [target], [], max(0, deadline - time.monotonic()))[1]:
-                raise TimeoutError('GPU encoder did not accept the frame')
+                raise TimeoutError('H.264 encoder did not accept the frame')
             data = data[os.write(target, data):]
         while True:
             while b'\n' not in self.buffer:
@@ -74,7 +78,7 @@ class VideoEncoder:
                 break
         length = int(record.split(b',')[4])
         if not 0 < length <= 4 * 1024 * 1024:
-            raise ValueError('GPU frame exceeds size limit')
+            raise ValueError('H.264 frame exceeds size limit')
         packet = bytearray()
         while len(packet) < length:
             packet.extend(self.read(self.process.stdout.fileno(), length - len(packet), deadline))
@@ -122,7 +126,13 @@ class StreamSettings:
                     self.enabled = source.read(8).strip() != 'off'
             except FileNotFoundError:
                 pass
-        return {'available': available, 'enabled': self.enabled}
+        state = {'available': available, 'enabled': self.enabled}
+        if not available:
+            cards = (path for path in Path('/sys/class/drm').glob('card*') if path.name[4:].isdigit())
+            drivers = {(card / 'device/driver').resolve().name for card in cards if (card / 'device/driver').is_symlink()}
+            if drivers == {'mgag200'}:
+                state['reason'] = 'Matrox G200 выводит изображение. Кодирование стрима выполняет процессор.'
+        return state
 
     def set(self, enabled):
         if type(enabled) is not bool or (enabled and self.detect() is None):
@@ -140,4 +150,4 @@ class StreamSettings:
     def encoder(self):
         if not self.checked:
             self.get()
-        return self.hardware if self.enabled else None
+        return self.hardware if self.enabled else SOFTWARE

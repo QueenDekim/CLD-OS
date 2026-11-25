@@ -2,7 +2,8 @@
   --default-wallpaper: linear-gradient(27deg, #172c43 2%, transparent 55%),
     repeating-linear-gradient(0deg, transparent 0 3px, #183b451b 3px 4px), linear-gradient(144deg, #397c78, #255868 55%, #1c384c); }
 * { box-sizing: border-box; }
-body { margin: 0; overflow: hidden; }
+body { margin: 0; overflow: hidden; user-select: none; }
+input, textarea, [contenteditable]:not([contenteditable='false']), .system-data pre, .terminal .xterm { user-select: text; }
 button, input { font-family: inherit; }
 [hidden] { display: none !important; }
 button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; outline-offset: -4px; }
@@ -22,7 +23,6 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .cld-input { min-width: 0; }
 .cld-input.full-width { flex: 1; width: 100%; }
 .desktop-icons { position: absolute; inset: 0 0 28px; }
-.desktop-icons, .explorer-grid, .explorer-details { user-select: none; }
 .selection-box { position: fixed; pointer-events: none; z-index: 2; border: 1px dotted #fff;
   outline: 1px dotted #000; background: transparent; box-shadow: none; }
 .desktop-icon { border: 1px solid transparent; background: transparent; color: #f4faf4; width: 94px; height: 80px;
@@ -204,7 +204,7 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 :root[data-theme='dark'] .caption-controls img, :root[data-theme='dark'] .desktop-dialog button[aria-label] img { filter: invert(1); }
 :root[data-theme='dark'] { color-scheme: dark; }
 .settings-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(205px, 100%), 1fr)); gap: 7px; padding: 4px; }
-.settings-gpu { min-height: 27px; display: flex; align-items: center; padding-inline: 7px; }
+.settings-gpu { min-height: 27px; display: flex; align-items: flex-start; flex-direction: column; gap: 6px; padding: 7px; }
 .settings-pane fieldset { min-width: 0; margin: 0; padding: 4px 9px 7px; }
 .settings-pane fieldset label { display: inline-flex; align-items: center; gap: 6px; min-height: 18px;
   margin: 2px 15px 5px 0; vertical-align: middle; }

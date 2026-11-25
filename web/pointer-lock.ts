@@ -11,7 +11,6 @@ export function useNativePointerLock(canvas: RefObject<HTMLCanvasElement>, optio
   const engaged = useRef(false);
   const blocked = useRef(false);
   const asking = useRef(false);
-  const lastGesture = useRef(-Infinity);
   const current = useRef(options);
   current.current = options;
 
@@ -38,12 +37,13 @@ export function useNativePointerLock(canvas: RefObject<HTMLCanvasElement>, optio
         asking.current = false;
         engaged.current = true;
         setLocked(true);
-        if (!current.current.active) { release(); return; }
+        if (!current.current.active || (mode.current === 'app' && !current.current.requested)) { release(); return; }
         setDenied(false);
+        canvas.current?.focus({ preventScroll: true });
         current.current.onAcquire();
       } else if (engaged.current) {
         engaged.current = false;
-        blocked.current = true;
+        blocked.current = current.current.active && current.current.requested && !document.hidden;
         setLocked(false);
         current.current.onRelease();
       }
@@ -80,20 +80,19 @@ export function useNativePointerLock(canvas: RefObject<HTMLCanvasElement>, optio
   }, [canvas, lock, release]);
 
   useEffect(() => {
-    if (!options.requested) blocked.current = false;
-    if (!options.active || (!options.requested && mode.current === 'app')) { release(); return; }
-    if (options.requested && !blocked.current && !denied && document.activeElement === canvas.current &&
-      performance.now() - lastGesture.current < 4500 && navigator.userActivation?.isActive) lock('app');
-  }, [canvas, denied, lock, options.active, options.requested, release]);
-
-  function gesture(clicked = false) {
-    lastGesture.current = performance.now();
-    if (clicked) {
+    if (!options.active || !options.requested) {
       blocked.current = false;
-      if (current.current.requested) lock('app');
+      setDenied(false);
     }
+    if (!options.active || (!options.requested && mode.current === 'app')) { release(); return; }
+    if (options.requested && !blocked.current && !denied && navigator.userActivation?.isActive) lock('app');
+  }, [denied, lock, options.active, options.requested, release]);
+
+  function gesture() {
+    blocked.current = false;
+    if (current.current.requested) lock('app');
   }
 
-  return { locked, denied, release, gesture, paused: () => blocked.current,
+  return { locked, denied, release, gesture, paused: () => blocked.current && current.current.requested,
     request: () => { canvas.current?.focus(); lock(current.current.requested ? 'app' : 'manual'); } };
 }

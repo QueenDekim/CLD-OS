@@ -41,7 +41,7 @@ type WindowPosition = { x: number; y: number };
 type WindowPositions = Record<string, WindowPosition>;
 type WindowLayout = { saved: WindowPositions; live: Record<string, { key: string; slot: number; position: WindowPosition }> };
 type MountedMedia = { path: string; name: string };
-type Launch = { id: string; title: string; app: string; pids: number[]; classes: string[]; existing: number[]; error?: string };
+type Launch = { id: string; title: string; window?: number; error?: string };
 type Closing = { title: string; started: number };
 type DesktopEvent = { windows: NativeWindow[]; choosers: Chooser[]; launches: Launch[]; closing?: [number, Closing][] };
 type DesktopWindow = {
@@ -413,9 +413,7 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
             void rpc('launch-status', { id: launch.id }).catch(() => {});
             continue;
           }
-          const candidates = nativeWindows.filter(native => !native.transientFor && !launchAssignments.has(native.id));
-          const match = candidates.find(native => !launch.existing.includes(native.id) && native.pid && launch.pids.includes(native.pid))
-            ?? candidates.find(native => !launch.existing.includes(native.id) && native.wmClass.some(name => launch.classes.includes(name.toLowerCase())));
+          const match = launch.window === undefined ? undefined : mapping.get(launch.window);
           if (!match) continue;
           launchAssignments.set(match.id, launch.id);
           consumed.add(launch.id);
@@ -432,8 +430,10 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
             }
             if (!win.native) return [win];
             const native = mapping.get(win.native.id);
-            return native && !requestedClose.current.has(native.id) ? [{ ...win, native, title: native.title,
-              hidden: win.hidden || native.minimizeSerial > win.native.minimizeSerial }] : [];
+            if (!native || requestedClose.current.has(native.id)) return [];
+            const start = current.find(item => item.id === `starting-${launchAssignments.get(native.id)}`);
+            return [{ ...win, native, title: native.title, z: start?.z ?? win.z,
+              hidden: start ? Boolean(start.hidden || native.minimized) : win.hidden || native.minimizeSerial > win.native.minimizeSerial }];
           });
           const seen = new Set(retained.map(win => win.native?.id));
           for (const native of nativeWindows) {

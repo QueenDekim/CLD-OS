@@ -13,7 +13,7 @@ import ssl
 import time
 from urllib.parse import urlsplit
 
-from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
+from aiohttp import ClientError, ClientSession, ClientTimeout, WSCloseCode, WSMsgType, web
 from web_library import media_type
 from pacing import FPS_LIMIT
 from uploads import UPLOAD_CHUNK, UPLOAD_ID
@@ -456,8 +456,11 @@ async def stream(request):
     patches = operation == 'frame' and request.query.get('patch') == '1'
     video = operation == 'frame' and request.query.get('video') == '1'
     acknowledgements = operation == 'frame' and request.query.get('ack') == '1'
+    keep_stream_alive = operation == 'frame' and request.query.get('heartbeat') == '1'
     in_flight = deque()
     bytes_in_flight = 0
+    frame_timeout = 7
+    close_code = WSCloseCode.OK
     sent = 0
     controls = asyncio.Queue(maxsize=64)
     pending_motion = None
@@ -469,11 +472,12 @@ async def stream(request):
     terminal_history = request.query.get('history') == '1'
 
     async def output():
-        nonlocal keyframe, sent, bytes_in_flight, terminal_offset
+        nonlocal keyframe, sent, bytes_in_flight, terminal_offset, close_code
         version = None
         popups = []
         loop = asyncio.get_running_loop()
         last_frame = -float('inf')
+        heartbeat = loop.time()
         while not ws.closed and not session.writer.is_closing():
             if sound_reader is not None:
                 try:
@@ -491,6 +495,13 @@ async def stream(request):
                 continue
             frame_start = loop.time()
             wake.clear()
+            if in_flight and frame_start - in_flight[0][2] >= frame_timeout:
+                close_code = WSCloseCode.TRY_AGAIN_LATER
+                break
+            if keep_stream_alive and frame_start - heartbeat >= 4:
+                async with asyncio.timeout(frame_timeout):
+                    await ws.send_json({'alive': True})
+                heartbeat = frame_start
             if acknowledgements and (bytes_in_flight >= 384 * 1024 or len(in_flight) >= 12):
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(wake.wait(), .25)
@@ -499,7 +510,7 @@ async def stream(request):
                 version = None
                 keyframe = False
             sample = {'operation': operation, 'action': 'read', 'id': identifier, 'known': version, 'patches': patches,
-                      'video': video and priority}
+                      'video': video and priority, 'foreground': priority}
             if operation == 'terminal':
                 sample['offset'] = terminal_offset
             data = await asyncio.shield(session.call(sample))
@@ -520,7 +531,8 @@ async def stream(request):
             else:
                 if data['popups'] != popups:
                     popups = data['popups']
-                    await ws.send_json({'popups': popups})
+                    async with asyncio.timeout(frame_timeout):
+                        await ws.send_json({'popups': popups})
                 version = data['version']
                 if data['data']:
                     delay = last_frame + 1 / FPS_LIMIT - loop.time()
@@ -530,9 +542,10 @@ async def stream(request):
                     if acknowledgements:
                         sent += 1
                         bytes_in_flight += len(frame)
-                        in_flight.append((sent, len(frame)))
+                        in_flight.append((sent, len(frame), loop.time()))
                     last_frame = loop.time()
-                    await ws.send_bytes(frame)
+                    async with asyncio.timeout(frame_timeout):
+                        await ws.send_bytes(frame)
                 while True:
                     interval = 1 / FPS_LIMIT if priority else 1 / (8 if acknowledgements else 15)
                     remaining = frame_start + interval - loop.time()
@@ -627,8 +640,9 @@ async def stream(request):
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
             if failure := task.exception():
-                with contextlib.suppress(ConnectionError):
-                    await ws.send_json({'error': getattr(failure, 'text', 'Поток недоступен')})
+                with contextlib.suppress(ConnectionError, TimeoutError):
+                    async with asyncio.timeout(2):
+                        await ws.send_json({'error': getattr(failure, 'text', 'Поток недоступен')})
         return ws
     finally:
         for task in tasks:
@@ -645,7 +659,12 @@ async def stream(request):
                 if video:
                     await asyncio.shield(session.call({'operation': 'frame', 'action': 'release', 'id': identifier}))
         session.streams.discard(slot)
-        await ws.close()
+        try:
+            async with asyncio.timeout(2):
+                await ws.close(code=close_code)
+        except TimeoutError:
+            if request.transport:
+                request.transport.close()
 
 
 async def events(request):
