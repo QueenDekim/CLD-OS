@@ -47,6 +47,7 @@ from Xlib.error import DisplayError, XError
 
 gi.require_version('Gio', '2.0')
 from gi.repository import Gio, GLib
+from associations import associations
 
 FILE_LIMIT = 4 * 1024 * 1024
 MESSAGE_LIMIT = 8 * 1024 * 1024
@@ -642,6 +643,8 @@ class Session:
             return wallpapers(self.home, action, data)
         if operation == 'profile':
             return self.account_profile.perform(action, data)
+        if operation == 'associations':
+            return associations(action, data)
         if operation == 'media':
             value = self.media.call(action, data)
             return encode(value) if isinstance(value, bytes) else value

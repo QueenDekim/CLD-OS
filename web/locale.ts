@@ -95,6 +95,11 @@ const en: Record<string, string> = {
   'Не удалось изменить пароль. Проверьте текущий пароль и требования Linux к новому.': 'Password change failed. Check the current password and the Linux password policy.',
   'Приложение завершилось при запуске': 'The application exited during startup',
   'Приложение не открыло окно за отведённое время': 'The application did not open a window in time',
+  'Редактор ассоциаций': 'File Associations',
+  'Приложения по умолчанию для типов файлов Linux': 'Default applications for Linux file types',
+  'Неизвестный тип файла': 'Unknown file type',
+  'Приложение не зарегистрировано для этого типа файла': 'The application is not registered for this file type',
+  'Не удалось сохранить ассоциацию': 'Could not save the association',
 };
 
 export function translate(language: 'ru' | 'en', text: string): string {

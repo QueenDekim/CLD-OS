@@ -56,7 +56,7 @@ In the terminal, open **Font…** from the context menu to select a font from th
 
 ## WebGUI app store
 
-The store in the Start menu installs web apps into the Linux account's library and displays available updates. The hosted catalog includes Media Player, Calculator, Notepad, Paint, Clock, and Character Map. Notepad and Paint can open and save host documents up to 4 MiB through Explorer. Paint saves PNG. Character Map can load host fonts.
+The store in the Start menu installs web apps into the Linux account's library and displays available updates. The hosted catalog includes Media Player, Calculator, Notepad, Paint, Clock, Character Map, and File Associations. Notepad and Paint can open and save host documents up to 4 MiB through Explorer. Paint saves PNG. Character Map can load host fonts. File Associations finds a file type by extension or MIME type and sets the Linux account's default application from its registered handlers.
 
 With Media Player installed, browser-supported audio and video files open in it by default. The player reads authorized files using HTTP range requests and starts playback when the browser allows autoplay. FFmpeg prepares seekable copies of fragmented MP4s by remuxing the audio and video tracks without transcoding them. Files the browser cannot play open through the host's MIME association.
 

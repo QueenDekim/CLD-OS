@@ -120,6 +120,14 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
     function receive(event: MessageEvent) {
       if (event.origin !== origin || event.source !== iframe.current?.contentWindow) return;
       if (event.data?.kind === 'cld:ready') { setReady(true); sendSettings(); }
+      if (appId === 'store:association-editor' && event.data?.kind === 'cld:associations') {
+        const { id, action, query, mime, desktopId } = event.data;
+        if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id) || !['search', 'get', 'set'].includes(action)) return;
+        const reply = (result: object) =>
+          iframe.current?.contentWindow?.postMessage({ kind: 'cld:associations-result', id, ...result }, origin);
+        void rpc('associations', { action, query, mime, desktopId }).then(value => reply({ value }),
+          error => reply({ error: t(errorText(error)) }));
+      }
       if (appId === 'store:character-map' && event.data?.kind === 'cld:fonts') {
         const reply = (data: object, transfers: Transferable[] = []) =>
           iframe.current?.contentWindow?.postMessage({ kind: 'cld:fonts-result', ...data }, origin, transfers);

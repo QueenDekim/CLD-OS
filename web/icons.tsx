@@ -41,6 +41,7 @@ import { Paste } from '@react95/icons/Paste';
 import { Shell3226 } from '@react95/icons/Shell3226';
 import { Progman1 } from '@react95/icons/Progman1';
 import { Refresh } from '@react95/icons/Refresh';
+import { Regedit } from '@react95/icons/Regedit';
 import { Settings } from '@react95/icons/Settings';
 import { Shell328 } from '@react95/icons/Shell328';
 import { Shortcut } from '@react95/icons/Shortcut';
@@ -60,7 +61,7 @@ const icons = {
   script: Bat, font: Font, shortcut: Shortcut, refresh: Refresh, copy: Copy, cut: Cut, paste: Paste, remove: FileDelete,
   rename: FilePencil, properties: FileSettings, upload: FileTransfer, download: Download, info: InfoBubble,
   processes: Taskman100, services: HardwareDiag, network: Network, disk: Shell328, user: User, groups: Keys, log: LogView,
-  calculator: Calculator, notepad: Notepad, paint: Mspaint, clock: Time, characters: Charmap1,
+  calculator: Calculator, notepad: Notepad, paint: Mspaint, clock: Time, characters: Charmap1, associations: Regedit,
   back: ArrowLeft, up: Back,
 };
 
@@ -83,7 +84,8 @@ export function fileIcon(name: string, directory = false): IconName {
 }
 
 const storeIcons = new Map<string, IconName>([['store:media-player', 'player'], ['store:calculator', 'calculator'],
-  ['store:notepad', 'notepad'], ['store:paint', 'paint'], ['store:clock', 'clock'], ['store:character-map', 'characters']]);
+  ['store:notepad', 'notepad'], ['store:paint', 'paint'], ['store:clock', 'clock'], ['store:character-map', 'characters'],
+  ['store:association-editor', 'associations']]);
 
 export function applicationIcon(app: Pick<InstalledApp, 'id' | 'terminal' | 'url'>): IconName {
   const storeIcon = storeIcons.get(app.id);

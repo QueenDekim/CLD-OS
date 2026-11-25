@@ -40,7 +40,7 @@ const appCategories = [
   ['Office', 'Офис'], ['Science', 'Наука'], ['Settings', 'Настройки'], ['System', 'Системные'], ['Utility', 'Стандартные программы'],
 ] as const;
 const groupsFor = (app: InstalledApp) => app.categories ?? ({
-  'store:media-player': ['AudioVideo'], 'store:paint': ['Graphics'],
+  'store:media-player': ['AudioVideo'], 'store:paint': ['Graphics'], 'store:association-editor': ['Settings'],
 }[app.id] ?? (app.store ? ['Utility'] : []));
 
 export function Applications({ apps, onLaunch, onRefresh, onShortcut, onSudo, chooseLabel, instance }: {
