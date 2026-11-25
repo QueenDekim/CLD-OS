@@ -1,4 +1,5 @@
-export type Identity = { username: string; home: string; host: string; workspace: string; os?: string; avatar?: string; admin?: boolean };
+export type AccountProfile = { displayName: string; avatar: string | null; customAvatar: boolean };
+export type Identity = { username: string; home: string; host: string; workspace: string; os?: string; admin?: boolean } & AccountProfile;
 export type InstalledApp = { id: string; name: string; description: string; terminal: boolean; url?: string; icon?: string; wmClass?: string;
   store?: boolean; version?: string; categories?: string[] };
 export type NativeSize = { width: number; height: number };

@@ -169,9 +169,10 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .start-os { writing-mode: vertical-rl; transform: rotate(180deg); font-weight: bold; letter-spacing: .06em;
   text-align: start; padding: 7px 5px; min-width: 26px; overflow: hidden; white-space: nowrap; }
 .start-menu-content { min-width: 0; overflow: auto; flex: 1; }
-.start-profile { display: flex; align-items: center; gap: 8px; padding: 4px 8px;
-  border-bottom: 1px solid var(--r95-color-borderDark); }
-.start-profile span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.start-profile { display: flex; align-items: center; justify-content: flex-start; width: 100%; gap: 8px; padding: 4px 8px;
+  border: 0; border-bottom: 1px solid var(--r95-color-borderDark); background: transparent; box-shadow: none;
+  color: var(--r95-color-materialText); text-align: left; }
+.start-profile-name { min-width: 0; max-width: min(215px, calc(100vw - 120px)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .desktop-start-list { box-shadow: none; }
 .taskbar-tray { position: fixed; bottom: 2px; z-index: 100001; display: flex; gap: 2px; min-width: 0; align-items: center;
   background-color: var(--r95-color-material); }
@@ -242,6 +243,11 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .settings-footer { display: flex; justify-content: space-between; align-items: center; gap: 5px; }
 .settings-footer button { margin-left: auto; flex-shrink: 0; }
 .settings-footer [role='status'] { overflow-wrap: anywhere; }
+.account-profile { display: flex; flex-direction: column; gap: 6px; }
+.profile-form, .profile-form > label, .profile-photo-controls { display: grid; gap: 6px; min-width: 0; }
+.profile-form > button { justify-self: end; }
+.profile-photo { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.avatar-drop { padding: 9px 5px; overflow-wrap: anywhere; }
 .service-pane { gap: 8px; }
 .service-states { display: flex; flex-wrap: wrap; gap: 6px 15px; }
 .service-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(225px, 100%), 1fr)); gap: 8px; }

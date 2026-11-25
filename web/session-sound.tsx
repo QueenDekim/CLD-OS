@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Sndvol32300 } from '@react95/icons/Sndvol32300';
+import { Systray220 } from '@react95/icons/Systray220';
+import { Systray221 } from '@react95/icons/Systray221';
 import { Button } from './design';
 import { errorText, stream } from './api';
 import { useUi } from './preferences';
@@ -107,6 +108,7 @@ export function SessionSound({ onError }: { onError: (text: string) => void }) {
   }
 
   const label = t(opening ? 'Подключение звука' : enabled ? 'Выключить звук' : 'Включить звук');
+  const SoundIcon = enabled ? Systray220 : Systray221;
   return <Button className="tray-icon sound-icon" title={label} aria-label={label} aria-pressed={enabled}
-    onClick={() => void toggle()}><Sndvol32300 width={19} height={19} aria-hidden="true"/></Button>;
+    onClick={() => void toggle()}><SoundIcon variant="16x16_4" aria-hidden="true"/></Button>;
 }

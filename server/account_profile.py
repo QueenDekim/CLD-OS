@@ -1,0 +1,157 @@
+"""Manage WebGUI appearance and change the current Linux account's password."""
+
+import base64
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import pwd
+import select
+import subprocess
+import tempfile
+import time
+
+from PIL import Image, ImageOps
+
+
+PNG_DATA_URL = 'data:image/png;base64,'
+PROFILE_LIMIT = 128 * 1024
+AVATAR_LIMIT = 4 * 1024 * 1024
+PASSWORD_ERROR = 'Не удалось изменить пароль. Проверьте текущий пароль и требования Linux к новому.'
+
+
+def thumbnail(source):
+    with Image.open(source) as image:
+        if image.width * image.height > 16_000_000:
+            raise ValueError('Слишком большое изображение')
+        picture = ImageOps.exif_transpose(image).convert('RGBA')
+        picture.thumbnail((128, 128), Image.Resampling.LANCZOS)
+        output = BytesIO()
+        picture.save(output, 'PNG')
+        return PNG_DATA_URL + base64.b64encode(output.getvalue()).decode('ascii')
+
+
+def read_password(data, field):
+    value = data.get(field)
+    if not isinstance(value, str) or any(character in value for character in ('\0', '\r', '\n')):
+        raise ValueError('Недопустимый пароль')
+    encoded = value.encode('utf-8')
+    if not 0 < len(encoded) <= 511:
+        raise ValueError('Недопустимый пароль')
+    return encoded
+
+
+def change_password(current, new):
+    # Run as the workspace user, so passwd enforces PAM and account policy.
+    # Send a secret only when the expected prompt is present.
+    prompts = ((b'Current password:', current), (b'New password:', new), (b'Retype new password:', new))
+    deadline = time.monotonic() + 14
+    with subprocess.Popen(['/usr/bin/passwd'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.PIPE, bufsize=0, env={**os.environ, 'LC_ALL': 'C'}) as process:
+        try:
+            output = b''
+            for prompt, response in prompts:
+                while prompt not in output:
+                    if len(output) > 4096 or not select.select([process.stderr], [], [], max(0, deadline - time.monotonic()))[0]:
+                        raise ValueError(PASSWORD_ERROR)
+                    chunk = os.read(process.stderr.fileno(), 1024)
+                    if not chunk:
+                        raise ValueError(PASSWORD_ERROR)
+                    output += chunk
+                output = output.split(prompt, 1)[1]
+                process.stdin.write(response + b'\n')
+            process.stdin.close()
+            if process.wait(timeout=max(0, deadline - time.monotonic())):
+                raise ValueError(PASSWORD_ERROR)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            if process.poll() is None:
+                process.kill()
+            raise ValueError(PASSWORD_ERROR) from error
+
+
+class AccountProfile:
+    def __init__(self, home):
+        self.home = Path(home)
+        self.username = os.environ['USER']
+        self.path = self.home / '.local/share/cld-os/profile.json'
+        self.next_password_attempt = 0
+
+    def read(self):
+        try:
+            with self.path.open('rb') as source:
+                record = json.loads(source.read(PROFILE_LIMIT))
+            return record if isinstance(record, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def host_avatar(self):
+        for source in (Path('/var/lib/AccountsService/icons') / self.username, self.home / '.face', self.home / '.face.icon'):
+            try:
+                if source.is_file():
+                    return thumbnail(source)
+            except (OSError, ValueError, Image.DecompressionBombError):
+                continue
+        return None
+
+    def get(self):
+        record = self.read()
+        default_name = pwd.getpwuid(os.getuid()).pw_gecos.split(',', 1)[0].strip() or self.username
+        name = record.get('displayName')
+        avatar = record.get('avatar')
+        custom = isinstance(avatar, str) and avatar.startswith(PNG_DATA_URL)
+        return {'displayName': name if isinstance(name, str) and name else default_name,
+                'avatar': avatar if custom else self.host_avatar(), 'customAvatar': custom}
+
+    def avatar(self, picture):
+        if picture is None:
+            return None
+        if not isinstance(picture, dict):
+            raise ValueError('Выберите изображение')
+        if isinstance(path := picture.get('path'), str):
+            source = Path(path)
+            if not source.is_absolute() or not source.is_file():
+                raise ValueError('Выберите изображение')
+        else:
+            image = picture.get('image')
+            if not isinstance(image, str) or len(image) > (AVATAR_LIMIT + 2) // 3 * 4:
+                raise ValueError('Выберите изображение до 4 МиБ')
+            source = BytesIO(base64.b64decode(image, validate=True))
+            if source.getbuffer().nbytes > AVATAR_LIMIT:
+                raise ValueError('Выберите изображение до 4 МиБ')
+        try:
+            return thumbnail(source)
+        except (OSError, Image.DecompressionBombError) as error:
+            raise ValueError('Не удалось открыть изображение') from error
+
+    def perform(self, action, data):
+        if action == 'get':
+            return self.get()
+        if action == 'save':
+            name = data.get('displayName')
+            if not isinstance(name, str) or len(name) > 80 or (name and not name.isprintable()):
+                raise ValueError('Недопустимое отображаемое имя')
+            record = self.read()
+            record['displayName'] = name.strip()
+            if 'picture' in data:
+                record['avatar'] = self.avatar(data['picture'])
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=self.path.parent, delete=False) as output:
+                temporary = Path(output.name)
+                try:
+                    json.dump(record, output, ensure_ascii=False)
+                    output.close()
+                    os.replace(temporary, self.path)
+                finally:
+                    temporary.unlink(missing_ok=True)
+            return self.get()
+        if action == 'password':
+            current = read_password(data, 'currentPassword')
+            new = read_password(data, 'newPassword')
+            if new == current:
+                raise ValueError('Новый пароль должен отличаться от текущего')
+            if time.monotonic() < self.next_password_attempt:
+                raise ValueError('Повторите попытку через несколько секунд')
+            self.next_password_attempt = time.monotonic() + 5
+            change_password(current, new)
+            return None
+        raise ValueError('Неизвестное действие с профилем')

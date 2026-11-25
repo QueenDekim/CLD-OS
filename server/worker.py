@@ -7,7 +7,6 @@ import fcntl
 import json
 import os
 from pathlib import Path
-from io import BytesIO
 import platform
 import pty
 import re
@@ -25,7 +24,7 @@ import termios
 import time
 
 import gi
-from PIL import Image
+from account_profile import AccountProfile
 from graphics import Graphics
 from gpu import StreamSettings
 from app_icons import AppIcons
@@ -76,24 +75,6 @@ def file_path(data, key='path'):
     return path
 
 
-def host_identity(home):
-    os_name = platform.freedesktop_os_release().get('PRETTY_NAME', 'Linux')
-    picture = None
-    for file in (Path('/var/lib/AccountsService/icons') / os.environ['USER'], Path(home) / '.face', Path(home) / '.face.icon'):
-        try:
-            with Image.open(file) as image:
-                if image.width * image.height > 16_000_000:
-                    continue
-                image.thumbnail((64, 64))
-                output = BytesIO()
-                image.convert('RGBA').save(output, format='PNG')
-                picture = 'data:image/png;base64,' + encode(output.getvalue())
-                break
-        except (OSError, ValueError, Image.DecompressionBombError):
-            continue
-    return {'os': os_name, 'avatar': picture}
-
-
 class Session:
     def __init__(self, directory):
         self.directory = directory
@@ -120,6 +101,7 @@ class Session:
         self.frame_pacing = application_pacing()
         self.exited_terminals = set()
         self.home = os.environ['HOME']
+        self.account_profile = AccountProfile(self.home)
         self.stream_settings = StreamSettings(self.home)
         self.icons = AppIcons(self.home)
         os.environ.update(XDG_RUNTIME_DIR=str(directory), XDG_CURRENT_DESKTOP='CLD', XDG_SESSION_DESKTOP='CLD')
@@ -609,6 +591,8 @@ class Session:
             return desktop_shortcuts(self.home, action, data)
         if operation == 'wallpapers':
             return wallpapers(self.home, action, data)
+        if operation == 'profile':
+            return self.account_profile.perform(action, data)
         if operation == 'media':
             value = self.media.call(action, data)
             return encode(value) if isinstance(value, bytes) else value
@@ -743,7 +727,7 @@ if __name__ == '__main__':
 
             try:
                 reply({'ok': {'username': os.environ['USER'], 'home': session.home, 'host': socket.gethostname(),
-                              **host_identity(session.home),
+                              'os': platform.freedesktop_os_release().get('PRETTY_NAME', 'Linux'),
                               'admin': administrator(os.getuid())}})
                 while True:
                     terminal_fds = {fd: identifier for identifier, (_, fd) in session.terminals.items()}

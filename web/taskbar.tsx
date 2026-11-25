@@ -5,7 +5,7 @@ import { Avatar } from '@react95/core/Avatar';
 import { Cursor } from '@react95/core/Cursor';
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { MouseEvent, ReactElement } from 'react';
-import { Frame } from './design';
+import { Button, Frame } from './design';
 import { NativeTray } from './native-overlays';
 import { SessionSound } from './session-sound';
 import { useUi } from './preferences';
@@ -16,9 +16,9 @@ export const taskbarHeight = 28;
 type Task = { id: string; title: string; icon: string; source?: string; image: ReactElement };
 type Start = { label: string; image: ReactElement; action: () => void };
 
-export function DesktopTaskbar({ user, tasks, active, shortcuts, restore, minimize, context, onError }: {
+export function DesktopTaskbar({ user, tasks, active, shortcuts, restore, minimize, context, editProfile, onError }: {
   user: Identity; tasks: Task[]; active?: string; shortcuts: Start[]; restore: (id: string) => void; minimize: (id: string) => void;
-  context: (id: string, x: number, y: number) => void;
+    context: (id: string, x: number, y: number) => void; editProfile: () => void;
   onError: (message: string) => void;
 }) {
   const { t } = useUi();
@@ -103,12 +103,12 @@ export function DesktopTaskbar({ user, tasks, active, shortcuts, restore, minimi
     <TaskBar ref={bar} className="shell-taskbar" list={<Frame className="desktop-start-menu" bgColor="$material" boxShadow="$out">
       <Frame className="start-os" bgColor="$headerBackground" color="$headerText">{user.os || 'Linux'}</Frame>
       <Frame className="start-menu-content">
-        <Frame className="start-profile" color="$materialText" onClick={(event: MouseEvent) => event.stopPropagation()}>
+        <Button className="start-profile" aria-label={t('Профиль пользователя')} onClick={editProfile}>
           <Avatar src={user.avatar || undefined} alt={user.username} width="34px" height="34px">
-            {user.avatar ? undefined : user.username.slice(0, 2).toUpperCase()}
+            {user.avatar ? undefined : (user.displayName || user.username).slice(0, 2).toUpperCase()}
           </Avatar>
-          <span>{user.username}</span>
-        </Frame>
+          <span className="start-profile-name">{user.displayName || user.username}</span>
+        </Button>
         <List className="desktop-start-list" aria-label={t('Пуск')}>
       {shortcuts.map(({ label, image, action }) => <List.Item key={label} className={Cursor.Pointer} icon={image} onClick={action}>
         {label}</List.Item>)}

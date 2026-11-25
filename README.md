@@ -16,6 +16,8 @@ Each Linux account has a server-side workspace. Reloading or closing a browser t
 
 Window positions and desktop shortcuts are saved with the Linux account. The shortcut grid, theme, language, scaling, and Explorer view are browser preferences. The broker requests a systemd-logind idle inhibitor while a workspace is active.
 
+Click the account name or avatar in **Start** to open the profile. CLD/OS uses the Linux account's name and avatar by default. A custom display name and avatar are saved to the account's WebGUI profile. The **Password** tab changes the Linux password using the host's password policy and requires the current password.
+
 ## Applications
 
 **Programs** discovers user and system freedesktop entries through GIO, including Flatpak and Snap launchers. It groups apps by their desktop-entry categories and uses their installed icons when available. Refresh the list after installing or removing host apps. Use **Start → Run** for executables without a launcher. The **Run with sudo** action follows the host's sudo policy.

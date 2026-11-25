@@ -8,6 +8,7 @@ import '@react95/core/GlobalStyle';
 import '@react95/core/themes/win95.css';
 import { ApiError, errorText, request, rpc, subscribe } from './api';
 import type { Identity, InstalledApp, NativeSize, NativeWindow } from './api';
+import { AccountProfileDialog } from './account-profile';
 import { Icon, applicationIcon, fileIcon } from './icons';
 import type { IconName } from './icons';
 import { Applications, NativePane, PowerPane, RunPane, SystemPane, TerminalPane } from './panes';
@@ -235,6 +236,9 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
 }) {
   const { t, update } = useUi();
   const account = `${user.host}:${user.username}`;
+  const [profile, setProfile] = useState({ displayName: user.displayName || user.username,
+    avatar: user.avatar ?? null, customAvatar: !!user.customAvatar });
+  const [editingProfile, setEditingProfile] = useState(false);
   const [shortcutPicker, setShortcutPicker] = useState<'program' | 'file' | 'folder'>();
   const [dialog, setDialog] = useState<DialogRequest>();
   const [problem, setProblem] = useState('');
@@ -760,7 +764,8 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
           onClick={() => forceClose(id, item.title)}><Icon name="remove" size={16}/></Button></Tooltip>
       </RetroFrame>)}
     </RetroFrame>}
-    <DesktopTaskbar user={user} active={top?.id} tasks={windows.map(item => ({ id: item.id, title: item.native ? item.title : t(item.title), icon: item.icon,
+    <DesktopTaskbar user={{ ...user, ...profile }} editProfile={() => setEditingProfile(true)} active={top?.id}
+      tasks={windows.map(item => ({ id: item.id, title: item.native ? item.title : t(item.title), icon: item.icon,
       source: artwork(item), image: <Icon name={item.icon} source={artwork(item)} size={16}/> }))}
       shortcuts={(['apps', 'store', 'files', 'terminal', 'system', 'settings', 'service', 'run', 'power'] as const)
         .filter(key => key !== 'service' || user.admin).map(key => ({
@@ -772,6 +777,8 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
         const item = windows.find(window => window.id === id); if (item) windowMenu(item, x, y);
       }} onError={notify}/>
     <ContextMenu menu={context} close={closeContext}/>
+    {editingProfile && <AccountProfileDialog username={user.username} home={user.home} profile={profile}
+      changed={setProfile} close={() => setEditingProfile(false)}/>}
     <DesktopDialog request={dialog} close={() => setDialog(undefined)}/>
     {problem && <ErrorAlert message={problem} close={() => setProblem('')}/>}
     {shortcutPicker === 'program' && <DesktopDialog close={() => setShortcutPicker(undefined)} request={{

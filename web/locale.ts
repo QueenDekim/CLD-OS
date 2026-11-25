@@ -82,6 +82,17 @@ const en: Record<string, string> = {
   'Сбросить положение и размер окна': 'Reset window position and size', 'Закрытие программы': 'Closing',
   'Принудительно закрыть': 'Force close', 'Принудительное закрытие': 'Force Close',
   'Принудительно закрыть программу? Несохранённые данные будут потеряны.': 'Force close the application? Unsaved changes will be lost.',
+  'Профиль пользователя': 'User profile', 'Профиль': 'Profile', 'Отображаемое имя': 'Display name',
+  'Аватар': 'Avatar', 'Восстановить системный аватар': 'Restore system avatar', 'Выбрать аватар': 'Choose avatar', 'Выбрать': 'Choose',
+  'Выберите PNG, JPEG или WebP до 4 МиБ': 'Choose a PNG, JPEG or WebP image up to 4 MiB',
+  'Выберите изображение до 4 МиБ': 'Choose an image up to 4 MiB', 'Не удалось открыть изображение': 'Could not open the image',
+  'Недопустимое отображаемое имя': 'Invalid display name',
+  'Профиль сохранён': 'Profile saved', 'Текущий пароль': 'Current password', 'Новый пароль': 'New password',
+  'Повторите новый пароль': 'Confirm new password', 'Изменить пароль': 'Change password', 'Пароль изменён': 'Password changed',
+  'Заполните поля пароля': 'Fill in the password fields', 'Новые пароли не совпадают': 'The new passwords do not match',
+  'Недопустимый пароль': 'Invalid password', 'Новый пароль должен отличаться от текущего': 'Choose a password different from the current one',
+  'Повторите попытку через несколько секунд': 'Try again in a few seconds',
+  'Не удалось изменить пароль. Проверьте текущий пароль и требования Linux к новому.': 'Password change failed. Check the current password and the Linux password policy.',
 };
 
 export function translate(language: 'ru' | 'en', text: string): string {

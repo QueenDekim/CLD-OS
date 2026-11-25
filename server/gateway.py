@@ -136,7 +136,8 @@ async def login(request):
 
     async with LOGIN_SLOTS:
         token, session = await attach({'username': name, 'password': password, 'token': request.cookies.get(COOKIE)})
-    response = web.json_response(session.user)
+    profile = await asyncio.shield(session.call({'operation': 'profile', 'action': 'get'}))
+    response = web.json_response({**session.user, **profile})
     set_session_cookie(response, token)
     return response
 
@@ -191,7 +192,9 @@ async def session_for(request):
 
 
 async def me(request):
-    response = web.json_response((await session_for(request)).user)
+    session = await session_for(request)
+    profile = await asyncio.shield(session.call({'operation': 'profile', 'action': 'get'}))
+    response = web.json_response({**session.user, **profile})
     set_session_cookie(response, request.cookies[COOKIE])
     return response
 
