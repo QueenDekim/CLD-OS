@@ -106,6 +106,9 @@ def run(identifier):
         with open(os.devnull, 'rb') as source:
             subprocess.run(command, stdin=source, env=env, check=True)
     config = instance / 'etc' / 'smb.conf'
+    # Samba's targetdir generates a cache path but older versions do not create it.
+    (instance / 'cache').mkdir(mode=0o755, exist_ok=True)
+    instance.chmod(0o755)
     subprocess.run(['testparm', '-s', str(config)], stdout=subprocess.DEVNULL, check=True, timeout=10)
     (directory / 'ready').touch(mode=0o600)
     print(f'Samba configuration prepared at {config}.')
@@ -147,7 +150,7 @@ def activate_prepared(identifier):
             atomic(directory / 'smb.conf.previous', original, 0o600)
         prior = [name for name in ('smbd', 'nmbd', 'winbind')
                  if subprocess.run(['systemctl', 'is-active', '--quiet', name]).returncode == 0]
-        for parent in (STAGING, directory, instance):
+        for parent in (STAGING, directory):
             parent.chmod(0o711)
         try:
             if prior:
