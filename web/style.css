@@ -123,6 +123,7 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .explorer-details .explorer-name > span { text-overflow: ellipsis; white-space: nowrap; }
 .explorer-status { display: flex; justify-content: space-between; gap: 6px; }
 .context-menu { position: fixed; z-index: 100040; max-width: min(260px, 100vw); min-width: 145px; margin: 0; }
+.context-menu ul { min-width: 145px; width: max-content; max-width: min(245px, calc(100vw - 4px)); }
 .context-menu [aria-disabled='true'] { color: #757575; cursor: default; }
 .resize-outline { position: fixed; z-index: 100001; pointer-events: none; border: 2px dashed #fff; outline: 1px solid #161616; }
 .native-popup { position: fixed; z-index: 100005; pointer-events: auto; box-shadow: 1px 1px 3px #0006; touch-action: none; }
@@ -163,10 +164,17 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
   background: var(--r95-color-material); color: var(--r95-color-materialText); box-shadow: var(--r95-shadow-out);
   font-variant-numeric: tabular-nums; }
 .toast.network-notice { bottom: 76px; display: flex; align-items: center; gap: 8px; pointer-events: none; }
-.monitor-widget { position: absolute; top: 10px; right: 10px; display: grid; gap: 4px; width: min(320px, 92vw); padding: 6px; z-index: 1; }
-.monitor-heading, .monitor-target { display: flex; gap: 3px; align-items: center; }
-.monitor-heading { justify-content: space-between; }
-.monitor-target input { min-width: 0; flex: 1; }
+.monitor-widgets { position: absolute; inset: 8px 8px 34px auto; z-index: 1; width: min(258px, calc(100vw - 16px));
+  display: flex; flex-direction: column; gap: 7px; overflow: auto; padding: 2px; pointer-events: none; }
+.monitor-widget { display: flex; flex: none; flex-direction: column; min-width: 0; padding: 3px; pointer-events: auto; }
+.monitor-heading { display: flex; min-height: 19px; justify-content: space-between; }
+.monitor-body { display: grid; gap: 4px; padding: 4px; }
+.monitor-chart { width: 100%; display: block; height: 46px; border: 1px inset var(--r95-color-material); }
+.monitor-values { display: flex; justify-content: space-between; gap: 5px; align-items: baseline; font-variant-numeric: tabular-nums; }
+.monitor-values output { font-weight: bold; overflow-wrap: anywhere; }
+.monitor-values span { white-space: nowrap; font-size: .86em; }
+.monitor-target { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; align-items: center; }
+.monitor-target input { min-width: 0; width: 100%; }
 .power p { margin: 7px 0; }
 .power button { align-self: flex-end; }
 .desktop .shell-taskbar { z-index: 100000; }

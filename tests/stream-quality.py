@@ -130,7 +130,8 @@ async def main():
             print(f'Adaptive bitrate dropped to {floor} kbps and recovered to {final_rate} kbps below the requested FPS.')
             await rpc('files', action='write', path=path.removesuffix('.py') + '.idle', content='MQ==')
             ticks = 0
-            wait_until = loop.time() + 3.5
+            idle_start = loop.time()
+            wait_until = idle_start + 3.5
             while loop.time() < wait_until:
                 async with asyncio.timeout(2.5):
                     message = await stream.receive()
@@ -142,8 +143,9 @@ async def main():
                     assert message.type == WSMsgType.BINARY, message.type
                     sequence += 1
                     await stream.send_json({'action': 'ack', 'sequence': sequence, 'painted': sequence})
-            assert 2 <= ticks <= 5, ticks
-            print('Static windows sent only small idle updates and did not reduce bitrate.')
+            idle_fps = ticks / (loop.time() - idle_start)
+            assert 26 <= idle_fps <= 30.5, idle_fps
+            print(f'Static window refreshed one pixel at {idle_fps:.2f} FPS with no bitrate reduction.')
 
 
 if __name__ == '__main__':

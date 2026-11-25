@@ -50,7 +50,7 @@ In **WebGUI Settings → Streaming**, set the cap for visible windows from 5 to 
 
 **Adaptive bitrate** uses frame acknowledgements and browser rendering progress to lower the encoding target when frames stay backed up. It gradually raises the target toward the configured rate after delivery recovers, including when the application renders below the cap. Actual frame rate depends on the application, encoder, and connection. Capture and encoding run separately from input, and the stream can send changed regions and recover from stalled decoding or connections.
 
-Enable **Streaming debug overlay** to see each native stream's painted frame rate, target bitrate, and X11 cursor coordinates in pixels relative to the application window. A static window uses a one-pixel idle update about once a second. Idle updates do not affect adaptive bitrate. A desktop notification reports degraded or interrupted connectivity based on repeated checks of the browser's connection to CLD/OS.
+Enable **Streaming debug overlay** to see each native stream's painted frame rate, target bitrate, and X11 cursor coordinates in pixels relative to the application window. The browser refreshes one pixel at each frame interval when the capture is unchanged. The overlay counts these refreshes and marks static windows as idle. Idle updates do not affect adaptive bitrate. A desktop notification reports degraded or interrupted connectivity based on repeated checks of the browser's connection to CLD/OS.
 
 In fullscreen mode, the Windows or Super key opens Start, and Alt+Tab switches windows when the browser and operating system deliver those keys to the page.
 
@@ -66,7 +66,7 @@ The XDG FileChooser portal opens the WebGUI Explorer for compatible file dialogs
 
 **WebGUI Settings** has tabs for the interface, wallpapers, streaming, and About. Choose English or Russian labels, light or dark themes, and text and icon scales. Upload PNG, JPEG, WebP or animated GIF wallpapers, or select an image on the host. Custom wallpapers are saved separately in the user's home directory and can be renamed or deleted from the wallpaper gallery. The Explorer context menu also offers **Set as wallpaper** for images.
 
-Enable **Server monitor** from the desktop context menu to show load, memory use, and an optional HTTP or ICMP check directly on the desktop. The ICMP check uses `iputils-ping`.
+Open **Desktop context menu → Widgets** to toggle separate charts for CPU, memory, root filesystem use, HTTP, and ICMP. Each probe has its own address, status, and latency history. Widgets start hidden and keep their individual visibility settings. The ICMP widget uses `iputils-ping`.
 
 In the terminal, open **Font…** from the context menu to select a font from the host's fontconfig catalog. The selected font is loaded on demand. The **My Server** window shows processes, services, packages, logs, networking, storage, and account information. System actions use the host's authorization policy.
 
@@ -76,11 +76,17 @@ The store in the Start menu installs web apps into the Linux account's library a
 
 With Media Player installed, browser-supported audio and video files open in it by default. The player reads authorized files using HTTP range requests and starts playback when the browser allows autoplay. FFmpeg prepares seekable copies of fragmented MP4s by remuxing the audio and video tracks without transcoding them. Files the browser cannot play open through the host's MIME association.
 
-The app store uses the English-language CLD/OS catalog at `https://cld-store.dekimdev.ru`. In addition to the standard desktop apps, it includes Internet Radio, Markdown Editor, Minesweeper, Card Games, Function Plotter, IRC Client, 3D Model Viewer, Binary Editor, and Host Administration. [Hosted catalog](https://cld-store.dekimdev.ru/v1/apps)
+The app store uses the English-language CLD/OS catalog at `https://cld-store.dekimdev.ru`. In addition to the standard desktop apps, it includes Internet Radio, Markdown Editor, Minesweeper, Card Games, Function Plotter, IRC Client, Web Shortcut Creator, 3D Model Viewer, Binary Editor, and DOOM. The DOOM player runs a user-supplied `.jsdos` bundle locally in the browser. [Hosted catalog](https://cld-store.dekimdev.ru/v1/apps)
 
 The IRC client connects to servers that offer secure IRCv3 WebSocket access. 3D Model Viewer supports GLB, glTF, OBJ, STL, PLY and FBX. Binary Editor opens and saves files up to 4 MiB through Explorer, with disassembly for executable formats supported by the host's `objdump` from `binutils`.
 
-Host Administration requires membership in `cld-os-admin`. It covers common web, SSH, FTP, SMB, SMTP and IMAP services, installed packages from APT, Snap and system Flatpak, Docker container lifecycle controls, and libvirt guests. It can define a QEMU guest from an existing QCOW2 disk, change CPU and memory settings, and remove guest definitions. It also shows disk usage and SMART reports, lists firewall rules, adds or removes port rules for UFW, firewalld and iptables, captures host packet headers, and finds APT-owned configuration files. The Samba DC tab can inspect a configured domain and enable or disable domain users.
+The administration apps install and open independently. They require membership in `cld-os-admin`.
+
+- **Samba Directory** prepares primary, writable replica, and read-only replica controllers. A separate activation step applies the prepared configuration. It also displays AD users, groups, organisational units, policy, replication, and FSMO roles.
+- **Mail Server** installs and controls Postfix and Dovecot and can set the outgoing mail domain from the Samba realm.
+- **Firewall Manager** lists rules and manages port rules for UFW, firewalld, nftables and iptables. For nftables, choose an existing family, table, and chain. The changes apply to the running ruleset.
+- **Package Manager** supports APT, Snap, system and per-user Flatpak, and the signed-in user's pipx environment.
+- **Server Services**, **Disk Monitor**, **Network Analyzer**, **Configuration Editor**, **Docker Manager**, and **QEMU Manager** cover service installation, storage and SMART, packet headers, package-owned configuration files, containers, and libvirt guests respectively.
 
 ## Verify
 

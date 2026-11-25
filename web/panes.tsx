@@ -44,6 +44,7 @@ const groupsFor = (app: InstalledApp) => app.categories ?? ({
   'store:association-editor': ['Settings'], 'store:host-administration': ['System'],
   'store:minesweeper': ['Game'], 'store:markdown-editor': ['Office'], 'store:function-plotter': ['Science'],
   'store:card-games': ['Game'], 'store:irc-client': ['Network'], 'store:model-viewer': ['Graphics'], 'store:binary-editor': ['Development'],
+  'store:doom': ['Game'],
 }[app.id] ?? (app.store ? ['Utility'] : []));
 
 export function Applications({ apps, onLaunch, onRefresh, onShortcut, onSudo, chooseLabel, instance }: {
@@ -386,7 +387,7 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
           else if (message.idle && !needsFrame && !decoding && canvas.current) {
             const target = canvas.current;
             target.getContext('2d')?.drawImage(target, 0, 0, 1, 1, 0, 0, 1, 1);
-            idleFrame.current = performance.now();
+            if (debug.current) idleFrame.current++;
           }
           else if (debug.current && 'cursor' in message) {
             const cursor = message.cursor;
@@ -507,10 +508,10 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
     let measured = performance.now();
     const timer = setInterval(() => {
       const now = performance.now();
-      const staticFrame = !paintedFrames.current && idleFrame.current > 0 && now - idleFrame.current < 2500;
+      const staticFrame = !paintedFrames.current && idleFrame.current > 0;
       setIdle(staticFrame);
-      setFrameRate(staticFrame ? 1 : Math.round(paintedFrames.current * 1000 / (now - measured)));
-      if (paintedFrames.current) idleFrame.current = 0;
+      setFrameRate(Math.round((paintedFrames.current + idleFrame.current) * 1000 / (now - measured)));
+      idleFrame.current = 0;
       paintedFrames.current = 0;
       measured = now;
     }, 1000);

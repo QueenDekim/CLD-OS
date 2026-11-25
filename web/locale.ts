@@ -111,6 +111,9 @@ const en: Record<string, string> = {
   'Укажите HTTPS-адрес веб-приложения': 'Enter the HTTPS address of the web app',
   'Мониторинг сервера': 'Server monitor', 'Тип проверки': 'Probe type', 'Адрес проверки': 'Probe address', 'Проверить': 'Probe',
   'Скрыть мониторинг': 'Hide monitor',
+  'Виджеты': 'Widgets', 'Виджеты рабочего стола': 'Desktop widgets', 'Загрузка процессора': 'CPU usage',
+  'Оперативная память': 'Memory usage', 'Использование диска': 'Disk usage', 'Мониторинг HTTP': 'HTTP monitor',
+  'Мониторинг ICMP': 'ICMP monitor', 'График задержки': 'Latency chart', 'График использования': 'Usage chart',
   'Доступен': 'Available', 'Недоступен': 'Unavailable', 'Не установлен пакет': 'Package is not installed',
   'Перетащите PNG, JPEG, WebP или GIF сюда': 'Drop PNG, JPEG, WebP or GIF files here',
 };

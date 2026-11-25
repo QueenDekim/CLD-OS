@@ -514,6 +514,15 @@ class Session:
             self.terminal_history[identifier] = (offset + excess, history)
 
     def system(self, action, data):
+        if action == 'metrics':
+            cpu = [int(number) for number in Path('/proc/stat').read_text().splitlines()[0].split()[1:9]]
+            memory = dict((parts[0].rstrip(':'), int(parts[1]))
+                          for line in Path('/proc/meminfo').read_text().splitlines()
+                          if len(parts := line.split()) >= 2)
+            disk = shutil.disk_usage('/')
+            return {'cpu': {'total': sum(cpu), 'idle': sum(cpu[3:5])},
+                    'memory': {'total': memory['MemTotal'] * 1024, 'used': (memory['MemTotal'] - memory['MemAvailable']) * 1024},
+                    'disk': {'total': disk.total, 'used': disk.used}}
         if action == 'info':
             return {'host': socket.gethostname(), 'os': platform.freedesktop_os_release().get('PRETTY_NAME', 'Linux'),
                     'kernel': os.uname().release, 'uptime': float(Path('/proc/uptime').read_text().split()[0]),

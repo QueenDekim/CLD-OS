@@ -10,15 +10,15 @@ export type Preferences = {
   wallpaper: 'default' | 'teal' | 'navy' | 'custom'; picture: string; wallpaperId?: string; explorer: 'icons' | 'details';
   streamDebug: boolean;
   streamQuality: StreamQuality;
-  monitor: boolean;
-  probeType: 'http' | 'icmp';
-  probeTarget: string;
+  widgets: { cpu: boolean; memory: boolean; disk: boolean; http: boolean; icmp: boolean };
+  probes: { http: string; icmp: string };
 };
 
 export const defaults: Preferences = {
   language: 'ru', theme: 'light', text: 100, icons: 100, wallpaper: 'default', picture: '', explorer: 'icons', streamDebug: false,
   streamQuality: { fps: 30, depth: 24, bitrate: 6000, adaptive: false },
-  monitor: false, probeType: 'http', probeTarget: '',
+  widgets: { cpu: false, memory: false, disk: false, http: false, icmp: false },
+  probes: { http: '', icmp: '' },
 };
 const Ui = createContext({ preferences: defaults, t: (text: string) => text, update: (_values: Partial<Preferences>): boolean => true });
 export const useUi = () => useContext(Ui);
@@ -27,6 +27,9 @@ function read(key: string): Preferences {
   try {
     const saved = JSON.parse(localStorage.getItem(key) || '{}');
     return { ...defaults, ...saved,
+      widgets: { ...defaults.widgets, ...saved.widgets },
+      probes: { ...defaults.probes, ...(typeof saved.probeTarget === 'string'
+        ? { [saved.probeType === 'icmp' ? 'icmp' : 'http']: saved.probeTarget } : {}), ...saved.probes },
       streamQuality: { ...defaults.streamQuality, ...saved.streamQuality },
       text: Math.max(85, Math.min(135, Number(saved.text) || 100)), icons: Math.max(70, Math.min(150, Number(saved.icons) || 100)) };
   } catch { return defaults; }

@@ -29,7 +29,8 @@ import { ContextMenu } from './context-menu';
 import type { MenuState } from './context-menu';
 import { WebSessionFrame } from './workspace-state';
 import { NetworkStatus } from './network-status';
-import { MonitorWidget } from './monitor-widget';
+import { MonitorWidgets, widgetTitles } from './monitor-widgets';
+import type { Widget } from './monitor-widgets';
 import { escapeKeyboard } from './pointer-lock';
 import './style.css';
 
@@ -736,8 +737,12 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
         ] }, 'divider',
         ...(['files', 'apps', 'settings'] as const).map(key => ({ label: shortcuts[key][0],
           icon: <Icon name={shortcuts[key][1]} size={16}/>, action: () => void open(key) })),
-        { label: preferences.monitor ? 'Скрыть мониторинг' : 'Мониторинг сервера', icon: <Icon name="processes" size={16}/>,
-          action: () => update({ monitor: !preferences.monitor }) },
+        { label: 'Виджеты', icon: <Icon name="processes" size={16}/>,
+          children: (Object.keys(widgetTitles) as Widget[]).map(kind => ({
+            label: widgetTitles[kind],
+            ...(preferences.widgets[kind] ? { icon: <Icon name="info" size={16}/> } : {}),
+            action: () => update({ widgets: { ...preferences.widgets, [kind]: !preferences.widgets[kind] } }),
+          })) },
         ...(document.fullscreenEnabled && escapeKeyboard() ? [{
           label: document.fullscreenElement ? 'Выйти из полноэкранного режима' : 'Полноэкранный режим',
           icon: <Icon name="computer" size={16}/>,
@@ -795,7 +800,7 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
         });
       }}/>}
     </Frame>)}
-    <MonitorWidget/>
+    <MonitorWidgets/>
     <NetworkStatus/>
     {notice && <RetroFrame className="toast" role="alert">{t(notice)}<Button square title={t('Закрыть уведомление')} onClick={() => notify('')}>×</Button></RetroFrame>}
     {!!closing.length && <RetroFrame className="closing-notices">

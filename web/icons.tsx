@@ -85,7 +85,10 @@ export function fileIcon(name: string, directory = false): IconName {
 
 const storeIcons = new Map<string, IconName>([['store:media-player', 'player'], ['store:calculator', 'calculator'],
   ['store:notepad', 'notepad'], ['store:paint', 'paint'], ['store:clock', 'clock'], ['store:character-map', 'characters'],
-  ['store:association-editor', 'associations']]);
+  ['store:association-editor', 'associations'], ['store:samba-dc', 'groups'], ['store:firewall-manager', 'settings'],
+  ['store:mail-server', 'network'], ['store:disk-monitor', 'disk'], ['store:server-services', 'services'],
+  ['store:package-manager', 'archive'], ['store:network-analyzer', 'network'], ['store:configuration-editor', 'properties'],
+  ['store:docker-manager', 'processes'], ['store:qemu-manager', 'computer'], ['store:web-shortcuts', 'shortcut']]);
 
 export function applicationIcon(app: Pick<InstalledApp, 'id' | 'terminal' | 'url'>): IconName {
   const storeIcon = storeIcons.get(app.id);

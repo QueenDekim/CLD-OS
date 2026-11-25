@@ -49,7 +49,7 @@ class Session:
     subscriptions: int = 0
     store_retry: float = 0
     store_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    next_probe: float = 0
+    next_probe: dict = field(default_factory=dict)
 
     async def call(self, data):
         async with self.lock:
@@ -239,9 +239,12 @@ async def rpc(request):
 
 async def network_probe(session, data):
     started = time.monotonic()
-    if started < session.next_probe:
+    action = data.get('action')
+    if action not in ('http', 'icmp'):
+        raise web.HTTPBadRequest(text='Некорректный адрес проверки')
+    if started < session.next_probe.get(action, 0):
         raise web.HTTPTooManyRequests(text='Подождите перед следующей проверкой')
-    session.next_probe = started + 4
+    session.next_probe[action] = started + 4
     target = data.get('target')
     if not isinstance(target, str) or not 0 < len(target) < 512 or any(c.isspace() for c in target):
         raise web.HTTPBadRequest(text='Некорректный адрес проверки')
@@ -290,7 +293,7 @@ async def applications(session):
             except ValueError:
                 continue
     if STORE:
-        result.extend(await installed_apps(session))
+        result.extend(app for app in await installed_apps(session) if app['id'] != 'store:host-administration')
     return sorted(result, key=lambda app: app['name'].casefold())
 
 
@@ -539,7 +542,6 @@ async def stream(request):
         debug_sample = None
         debug_sent = -float('inf')
         heartbeat = loop.time()
-        last_idle = heartbeat
         while not ws.closed and not session.writer.is_closing():
             if sound_reader is not None:
                 try:
@@ -614,23 +616,25 @@ async def stream(request):
                     async with asyncio.timeout(frame_timeout):
                         await ws.send_json({'popups': popups})
                 version = data['version']
-                if data.get('pending') or keyframe:
+                if keyframe:
                     continue
-                if data['data']:
+                idle = idle_updates and version is not None and not data['data']
+                if data['data'] or idle:
                     delay = last_frame + 1 / fps - loop.time()
                     if delay > 0:
                         await asyncio.sleep(delay)
+                    last_frame = loop.time()
+                if data['data']:
                     frame = base64.b64decode(data['data'])
                     if acknowledgements:
                         sent += 1
                         bytes_in_flight += len(frame)
                         in_flight.append((sent, len(frame), loop.time()))
-                    last_frame = loop.time()
                     quality.sent += 1
                     async with asyncio.timeout(frame_timeout):
                         await ws.send_bytes(frame)
-                elif idle_updates and version is not None and frame_start - max(last_frame, last_idle) >= 1:
-                    last_idle = heartbeat = frame_start
+                elif idle:
+                    heartbeat = last_frame
                     async with asyncio.timeout(frame_timeout):
                         await ws.send_json({'idle': True})
                 while True:

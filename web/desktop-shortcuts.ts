@@ -58,10 +58,12 @@ export function useDesktopShortcuts(account: string, onError: (message: string) 
     refresh();
     const timer = setInterval(refreshVisible, 12000);
     document.addEventListener('visibilitychange', refreshVisible);
+    window.addEventListener('cld-shortcuts-updated', refresh);
     return () => {
       active.current = false;
       clearInterval(timer);
       document.removeEventListener('visibilitychange', refreshVisible);
+      window.removeEventListener('cld-shortcuts-updated', refresh);
     };
   }, [enqueue, key, onError, readLegacy]);
 

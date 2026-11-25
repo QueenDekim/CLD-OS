@@ -1,7 +1,9 @@
 """Structured host administration commands executed by the authenticated admin socket."""
 
+import json
 import os
 from pathlib import Path
+import pwd
 import re
 import shutil
 import stat
@@ -9,13 +11,17 @@ import subprocess
 import tempfile
 from uuid import uuid4
 import xml.etree.ElementTree as ET
+from samba_setup import activate as activate_samba, prepare as prepare_samba
 
 
 SERVICES = {
     'nginx': ('nginx', 'nginx.service'), 'apache': ('apache2', 'apache2.service'),
     'ssh': ('openssh-server', 'ssh.service'), 'ftp': ('vsftpd', 'vsftpd.service'),
-    'smb': ('samba', 'smbd.service'), 'smtp': ('postfix', 'postfix.service'),
-    'imap': ('dovecot-imapd', 'dovecot.service'),
+    'smb': ('samba', 'smbd.service'),
+}
+MAIL_SERVICES = {
+    'smtp': ('postfix', 'postfix.service'), 'imap': ('dovecot-imapd', 'dovecot.service'),
+    'submission': ('dovecot-submissiond', 'dovecot.service'),
 }
 FIREWALLS = {
     'ufw': ('ufw', ('status', 'verbose')),
@@ -71,23 +77,37 @@ def configuration_files(package):
             and 'obsolete' not in parts]
 
 
-def run_host_admin(payload):
+def run_host_admin(payload, uid=0):
     if not isinstance(payload, dict):
         raise ValueError('Invalid host administration request')
     section, action = payload['section'], payload['action']
     if action == 'job':
         unit = target(payload, r'cld-package-[a-f0-9]{12}')
-        return {'text': execute('journalctl', '--no-pager', '-n', '100', '-u', f'{unit}.service')}
-    if section == 'services':
+        return {'text': execute('journalctl', '--no-pager', '-n', '100', '-u', f'{unit}.service')[-20000:], 'job': unit}
+    if section in ('services', 'mail'):
+        services = SERVICES if section == 'services' else MAIL_SERVICES
         if action == 'list':
             records = []
-            for key, (package, unit) in SERVICES.items():
+            for key, (package, unit) in services.items():
                 available = installed(package)
                 state = execute('systemctl', 'is-active', unit, allow_failure=True)
                 records.append({'id': key, 'values': [package, unit, state or 'unknown', 'Installed' if available else 'Missing']})
             return {'rows': records}
-        package, unit = SERVICES.get(payload.get('target'), (None, None))
+        package, unit = services.get(payload.get('target'), (None, None))
         if unit is None:
+            if section == 'mail' and action in ('domain', 'use-dc-domain', 'set-domain'):
+                if not installed('postfix'):
+                    return {'missing': 'postfix'}
+                if action == 'domain':
+                    return {'text': execute('postconf', 'mydomain', 'myhostname', 'myorigin', 'mydestination')}
+                domain = (execute('testparm', '-s', '--parameter-name=realm').lower()
+                          if action == 'use-dc-domain' and installed('samba-ad-dc') else payload.get('domain'))
+                if action == 'use-dc-domain' and not installed('samba-ad-dc'):
+                    return {'missing': 'samba-ad-dc'}
+                if not isinstance(domain, str) or not re.fullmatch(r'(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}', domain):
+                    raise ValueError('Enter a valid mail domain or configure the Samba AD domain controller')
+                execute('postconf', '-e', f'mydomain = {domain.lower()}', 'myorigin = $mydomain')
+                return {'text': execute('postconf', 'mydomain', 'myorigin')}
             raise ValueError('Unknown service')
         if action == 'install':
             return package_job('/usr/bin/apt-get', 'install', '-y', package)
@@ -177,7 +197,7 @@ def run_host_admin(payload):
             return {'text': execute(binary, *view)[-14000:]}
         if action == 'reload' and engine in ('ufw', 'firewalld'):
             return {'text': execute(binary, 'reload' if engine == 'ufw' else '--reload')}
-        if action in ('allow-port', 'remove-port') and engine in ('ufw', 'firewalld', 'iptables'):
+        if action in ('allow-port', 'remove-port') and engine in FIREWALLS:
             port = payload.get('port')
             protocol = payload.get('protocol')
             if type(port) is not int or not 1 <= port <= 65535 or protocol not in ('tcp', 'udp'):
@@ -190,13 +210,36 @@ def run_host_admin(payload):
                 option = '-I' if action == 'allow-port' else '-D'
                 return {'text': execute('iptables', '-w', '2', option, 'INPUT', '-p', protocol, '--dport', str(port),
                                         '-m', 'comment', '--comment', 'CLD/OS', '-j', 'ACCEPT')}
+            if engine == 'nftables':
+                table, chain = (payload.get(key) for key in ('table', 'chain'))
+                family = payload.get('family', 'inet')
+                if family not in ('inet', 'ip', 'ip6') or not all(
+                        isinstance(name, str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]{0,63}', name) for name in (table, chain)):
+                    raise ValueError('Enter the family and valid names for an existing nftables table and chain')
+                marker = f'cld-os:{rule}'
+                record = json.loads(execute('nft', '-j', '-a', 'list', 'chain', family, table, chain))
+                matching = [item['rule']['handle'] for item in record['nftables']
+                            if 'rule' in item and item['rule'].get('comment') == marker]
+                if action == 'allow-port' and not matching:
+                    execute('nft', 'insert', 'rule', family, table, chain, protocol, 'dport', str(port),
+                            'accept', 'comment', f'"{marker}"')
+                elif action == 'remove-port' and matching:
+                    execute('nft', '-f', '-', content='\n'.join(
+                        f'delete rule {family} {table} {chain} handle {int(handle)}' for handle in matching) + '\n')
+                return {'text': execute('nft', '-a', 'list', 'chain', family, table, chain)[-14000:]}
             option = '--add-port' if action == 'allow-port' else '--remove-port'
             return {'text': execute(binary, '--permanent', f'{option}={rule}')}
     elif section == 'samba':
         if action == 'install':
-            return package_job('/usr/bin/apt-get', 'install', '-y', 'samba-ad-dc')
+            return package_job('/usr/bin/apt-get', 'install', '-y', 'samba-ad-dc', 'samba-ad-provision')
         if not installed('samba-ad-dc') or not shutil.which('samba-tool'):
             return {'missing': 'samba-ad-dc'}
+        if action == 'prepare':
+            if not installed('samba-ad-provision'):
+                return {'missing': 'samba-ad-provision'}
+            return prepare_samba(payload)
+        if action == 'activate':
+            return activate_samba(payload.get('target'))
         view = SAMBA_VIEWS.get(action)
         if view:
             if action == 'shares':
@@ -209,6 +252,37 @@ def run_host_admin(payload):
         if action in ('enable-user', 'disable-user'):
             name = target(payload, r'[A-Za-z0-9_.@-]{1,128}')
             return {'text': execute('samba-tool', 'user', action.split('-')[0], '--', name)}
+        if action in ('create-group', 'delete-group', 'delete-user'):
+            name = target(payload, r'[A-Za-z0-9_][A-Za-z0-9_. -]{0,127}')
+            commands = {'create-group': ('group', 'add'), 'delete-group': ('group', 'delete'), 'delete-user': ('user', 'delete')}
+            return {'text': execute('samba-tool', *commands[action], '--', name)}
+        if action in ('add-member', 'remove-member'):
+            member = target(payload, r'[A-Za-z0-9_][A-Za-z0-9_.@-]{0,127}')
+            group = payload.get('group')
+            if not isinstance(group, str) or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_. -]{0,127}', group):
+                raise ValueError('Enter a valid directory group name')
+            command = 'addmembers' if action == 'add-member' else 'removemembers'
+            return {'text': execute('samba-tool', 'group', command, '--', group, member)}
+        if action in ('create-user', 'reset-password'):
+            from samba.auth import system_session
+            from samba.param import LoadParm
+            from samba.samdb import SamDB
+            username = target(payload, r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,19}')
+            password = payload.get('password')
+            if not isinstance(password, str) or not 8 <= len(password) <= 512 or any(char in password for char in '\0\n\r'):
+                raise ValueError('Enter a new password with at least eight characters')
+            try:
+                config = LoadParm()
+                config.load('/etc/samba/smb.conf')
+                directory = SamDB(session_info=system_session(), lp=config)
+                if action == 'create-user':
+                    directory.newuser(username, password, force_password_change_at_next_login_req=True)
+                else:
+                    directory.setpassword(f'(&(objectClass=user)(sAMAccountName={username}))', password,
+                                          force_change_at_next_login=True)
+            except Exception as error:
+                raise ValueError(str(error).replace(password, '…')[-1200:]) from None
+            return {'text': f'Directory user updated: {username}'}
     elif section == 'network':
         adapters = sorted(path.name for path in Path('/sys/class/net').iterdir())
         if action == 'list':
@@ -254,10 +328,16 @@ def run_host_admin(payload):
             return {'text': 'Configuration saved. Reload its service when ready.'}
     elif section == 'packages':
         source = payload.get('source')
-        if source not in ('apt', 'snap', 'flatpak'):
+        if source not in ('apt', 'snap', 'flatpak', 'flatpak-user', 'pipx'):
             raise ValueError('Select a package source')
-        if source != 'apt' and not shutil.which(source):
-            return {'missing': 'snapd' if source == 'snap' else 'flatpak'}
+        tool = 'flatpak' if source == 'flatpak-user' else source
+        if source != 'apt' and not shutil.which(tool):
+            return {'missing': 'snapd' if source == 'snap' else tool}
+        account = pwd.getpwuid(uid).pw_name
+        run_as_account = ('/usr/sbin/runuser', '-u', account, '--')
+        flatpak = (*run_as_account, '/usr/bin/flatpak') if source == 'flatpak-user' else ('/usr/bin/flatpak',)
+        flatpak_scope = '--user' if source == 'flatpak-user' else '--system'
+        pipx = (*run_as_account, shutil.which(tool)) if source == 'pipx' else ()
         if action == 'list':
             query = str(payload.get('query', '')).strip().casefold()[:80]
             if source == 'apt':
@@ -265,16 +345,31 @@ def run_host_admin(payload):
                 rows = [line.split('\t')[1:] for line in lines if line.startswith('installed\t')]
             elif source == 'snap':
                 rows = [line.split()[:2] for line in execute('snap', 'list').splitlines()[1:]]
+            elif source == 'pipx':
+                records = json.loads(execute(*pipx, 'list', '--json')).get('venvs', {})
+                rows = [[name, str(venv.get('metadata', {}).get('main_package', {}).get('package_version') or '')]
+                        for name, venv in records.items()]
             else:
-                rows = [line.split('\t') for line in execute('flatpak', 'list', '--system', '--columns=application,version').splitlines()]
+                rows = [line.split('\t') for line in execute(*flatpak, 'list', flatpak_scope, '--columns=application,version').splitlines()]
             return {'rows': [{'id': row[0], 'values': row} for row in rows if row and query in row[0].casefold()][:150]}
         name = target(payload, r'[a-zA-Z0-9][a-zA-Z0-9.+_:.-]{0,127}')
         if action == 'remove':
             commands = {'apt': ('/usr/bin/apt-get', 'remove', '-y', name), 'snap': ('/usr/bin/snap', 'remove', name),
-                        'flatpak': ('/usr/bin/flatpak', 'uninstall', '--system', '-y', name)}
+                        'flatpak': (*flatpak, 'uninstall', flatpak_scope, '-y', '--', name),
+                        'flatpak-user': (*flatpak, 'uninstall', flatpak_scope, '-y', '--', name),
+                        'pipx': (*pipx, 'uninstall', name)}
             if source == 'apt' and name.split(':')[0] == 'cld-os':
                 raise ValueError('Remove CLD/OS using APT on the host')
             return package_job(*commands[source])
         if action == 'reinstall' and source == 'apt':
             return package_job('/usr/bin/apt-get', 'install', '--reinstall', '-y', name)
+        if action == 'reinstall' and source == 'pipx':
+            return package_job(*pipx, 'reinstall', name)
+        if action == 'reinstall' and source in ('flatpak', 'flatpak-user'):
+            origin = execute(*flatpak, 'info', flatpak_scope, '--show-origin', '--', name)
+            if not origin:
+                raise ValueError('The installed Flatpak has no remote origin')
+            return package_job(*flatpak, 'install', '--reinstall', flatpak_scope, '-y', '--', origin, name)
+        if action == 'refresh' and source == 'snap':
+            return package_job('/usr/bin/snap', 'refresh', name)
     raise ValueError('Unsupported host administration operation')

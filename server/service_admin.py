@@ -48,7 +48,7 @@ def handle():
             elif action == 'apply':
                 result = schedule_apply()
             elif action == 'tool':
-                result = run_host_admin(request.get('payload'))
+                result = run_host_admin(request.get('payload'), uid)
             else:
                 raise ValueError('Unknown administrator operation')
         return {'ok': result}
