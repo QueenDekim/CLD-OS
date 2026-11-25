@@ -4,8 +4,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
+import tempfile
 from uuid import uuid4
+import xml.etree.ElementTree as ET
 
 
 SERVICES = {
@@ -28,11 +31,11 @@ SAMBA_VIEWS = {
 }
 
 
-def execute(*args, allow_failure=False):
-    result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+def execute(*args, allow_failure=False, content=None, accepted=(0,)):
+    result = subprocess.run(args, stdin=subprocess.DEVNULL if content is None else None, input=content, capture_output=True, text=True,
                             encoding='utf-8', errors='replace', timeout=8,
                             env={**os.environ, 'LC_ALL': 'C', 'SYSTEMD_COLORS': '0', 'SYSTEMD_PAGER': ''})
-    if result.returncode and not allow_failure:
+    if result.returncode not in accepted and not allow_failure:
         raise ValueError((result.stderr or result.stdout).strip()[-1200:] or f'{Path(args[0]).name} exited with {result.returncode}')
     return result.stdout.strip()
 
@@ -51,6 +54,23 @@ def package_job(*args):
     return {'text': f'Package operation queued in {unit}.service', 'job': unit}
 
 
+def installed(package):
+    return execute('dpkg-query', '-W', '-f=${db:Status-Status}', package, allow_failure=True) == 'installed'
+
+
+def guest_resources(payload):
+    memory, processors = payload.get('memory'), payload.get('processors')
+    if type(memory) is not int or not 256 <= memory <= 131072 or type(processors) is not int or not 1 <= processors <= 64:
+        raise ValueError('Use 256–131072 MiB of memory and 1–64 virtual CPUs')
+    return str(memory), str(processors)
+
+
+def configuration_files(package):
+    output = execute('dpkg-query', '-W', '-f=${Conffiles}', package, allow_failure=True)
+    return [parts[0] for line in output.splitlines() if (parts := line.split()) and parts[0].startswith('/etc/')
+            and 'obsolete' not in parts]
+
+
 def run_host_admin(payload):
     if not isinstance(payload, dict):
         raise ValueError('Invalid host administration request')
@@ -62,9 +82,9 @@ def run_host_admin(payload):
         if action == 'list':
             records = []
             for key, (package, unit) in SERVICES.items():
-                installed = execute('dpkg-query', '-W', '-f=${db:Status-Status}', package, allow_failure=True) == 'installed'
+                available = installed(package)
                 state = execute('systemctl', 'is-active', unit, allow_failure=True)
-                records.append({'id': key, 'values': [package, unit, state or 'unknown', 'Installed' if installed else 'Missing']})
+                records.append({'id': key, 'values': [package, unit, state or 'unknown', 'Installed' if available else 'Missing']})
             return {'rows': records}
         package, unit = SERVICES.get(payload.get('target'), (None, None))
         if unit is None:
@@ -103,6 +123,34 @@ def run_host_admin(payload):
         domain = target(payload, r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}')
         if action in ('dominfo', 'start', 'shutdown', 'reboot', 'suspend', 'resume', 'autostart'):
             return {'text': execute(*virsh, action, domain)}
+        if action == 'undefine':
+            return {'text': execute(*virsh, 'undefine', domain)}
+        if action == 'configure':
+            memory, processors = guest_resources(payload)
+            config = ET.fromstring(execute(*virsh, 'dumpxml', '--inactive', domain))
+            for name in ('memory', 'currentMemory'):
+                element = config.find(name)
+                if element is None:
+                    element = ET.SubElement(config, name)
+                element.set('unit', 'MiB')
+                element.text = memory
+            vcpus = config.find('vcpu')
+            if vcpus is None:
+                vcpus = ET.SubElement(config, 'vcpu')
+            vcpus.attrib.pop('current', None)
+            vcpus.text = processors
+            return {'text': execute(*virsh, 'define', '/dev/stdin', content=ET.tostring(config, encoding='unicode'))}
+        if action == 'create':
+            if not shutil.which('virt-install'):
+                return {'missing': 'virtinst'}
+            memory, processors = guest_resources(payload)
+            disk = payload.get('disk')
+            if not isinstance(disk, str) or not re.fullmatch(r'/[A-Za-z0-9_ .\-/]{1,510}\.qcow2', disk) or not Path(disk).is_file():
+                raise ValueError('Select the absolute path of an existing QCOW2 disk')
+            xml = execute('virt-install', '--connect', 'qemu:///system', '--name', domain, '--import',
+                          '--memory', memory, '--vcpus', processors, '--os-variant', 'generic',
+                          '--graphics', 'none', '--network', 'none', '--disk', f'path={disk},format=qcow2', '--print-xml')
+            return {'text': execute(*virsh, 'define', '/dev/stdin', content=xml)}
     elif section == 'disks':
         if action == 'list':
             return {'text': execute('lsblk', '-e', '7', '-o', 'NAME,TYPE,SIZE,FSTYPE,FSUSE%,MOUNTPOINTS,MODEL')
@@ -129,7 +177,7 @@ def run_host_admin(payload):
             return {'text': execute(binary, *view)[-14000:]}
         if action == 'reload' and engine in ('ufw', 'firewalld'):
             return {'text': execute(binary, 'reload' if engine == 'ufw' else '--reload')}
-        if action in ('allow-port', 'remove-port') and engine in ('ufw', 'firewalld'):
+        if action in ('allow-port', 'remove-port') and engine in ('ufw', 'firewalld', 'iptables'):
             port = payload.get('port')
             protocol = payload.get('protocol')
             if type(port) is not int or not 1 <= port <= 65535 or protocol not in ('tcp', 'udp'):
@@ -138,16 +186,72 @@ def run_host_admin(payload):
             if engine == 'ufw':
                 command = ('allow', rule) if action == 'allow-port' else ('--force', 'delete', 'allow', rule)
                 return {'text': execute(binary, *command)}
+            if engine == 'iptables':
+                option = '-I' if action == 'allow-port' else '-D'
+                return {'text': execute('iptables', '-w', '2', option, 'INPUT', '-p', protocol, '--dport', str(port),
+                                        '-m', 'comment', '--comment', 'CLD/OS', '-j', 'ACCEPT')}
             option = '--add-port' if action == 'allow-port' else '--remove-port'
             return {'text': execute(binary, '--permanent', f'{option}={rule}')}
     elif section == 'samba':
-        if not shutil.which('samba-tool'):
+        if action == 'install':
+            return package_job('/usr/bin/apt-get', 'install', '-y', 'samba-ad-dc')
+        if not installed('samba-ad-dc') or not shutil.which('samba-tool'):
             return {'missing': 'samba-ad-dc'}
         view = SAMBA_VIEWS.get(action)
         if view:
             if action == 'shares':
                 return {'text': execute('testparm', '-s')[-14000:]}
+            if action == 'domain':
+                directory = Path(execute('testparm', '-s', '--parameter-name=private dir'))
+                if not (directory / 'sam.ldb').is_file():
+                    return {'text': 'The Samba AD domain controller has not been configured on this host.'}
             return {'text': execute('samba-tool', *view)[-14000:]}
+        if action in ('enable-user', 'disable-user'):
+            name = target(payload, r'[A-Za-z0-9_.@-]{1,128}')
+            return {'text': execute('samba-tool', 'user', action.split('-')[0], '--', name)}
+    elif section == 'network':
+        adapters = sorted(path.name for path in Path('/sys/class/net').iterdir())
+        if action == 'list':
+            return {'rows': [{'id': name, 'values': [name]} for name in adapters]}
+        if action == 'capture':
+            if not shutil.which('tcpdump'):
+                return {'missing': 'tcpdump'}
+            adapter = target(payload, r'[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}')
+            if adapter not in adapters:
+                raise ValueError('Select a host network interface')
+            packets = execute('timeout', '--signal=INT', '5', 'tcpdump', '-nn', '-p', '-c', '25', '-s', '96',
+                              '-i', adapter, accepted=(0, 124))
+            return {'text': packets or 'No packet headers captured during the interval.'}
+    elif section == 'config':
+        package = target(payload, r'[a-z0-9][a-z0-9.+_:-]{0,127}')
+        files = configuration_files(package)
+        if action == 'list':
+            return {'rows': [{'id': name, 'values': [name]} for name in files]}
+        filename = payload.get('file')
+        if filename not in files:
+            raise ValueError('Select a configuration file owned by this package')
+        path = Path(filename)
+        attributes = path.lstat()
+        if not stat.S_ISREG(attributes.st_mode) or not path.resolve().is_relative_to('/etc') or attributes.st_size > 16000:
+            raise ValueError('Only regular UTF-8 configuration files up to 16 KB under /etc can be edited')
+        if action == 'read':
+            return {'config': path.read_text(encoding='utf-8')}
+        if action == 'save':
+            body = payload.get('body')
+            if not isinstance(body, str) or '\0' in body or len(body.encode()) > 16000:
+                raise ValueError('Use a UTF-8 configuration file up to 16 KB')
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as output:
+                pending = Path(output.name)
+                output.write(body)
+                output.flush()
+                os.fchmod(output.fileno(), stat.S_IMODE(attributes.st_mode))
+                os.fchown(output.fileno(), attributes.st_uid, attributes.st_gid)
+                os.fsync(output.fileno())
+            try:
+                os.replace(pending, path)
+            finally:
+                pending.unlink(missing_ok=True)
+            return {'text': 'Configuration saved. Reload its service when ready.'}
     elif section == 'packages':
         source = payload.get('source')
         if source not in ('apt', 'snap', 'flatpak'):

@@ -11,7 +11,7 @@ from service_config import administrator, schedule_apply, snapshot, stage
 from host_admin import run_host_admin
 
 SOCKET = '/run/cld-os-admin/config.sock'
-MAX_REQUEST = 32768
+MAX_REQUEST = 128 * 1024
 
 
 def exchange(data):
@@ -20,9 +20,9 @@ def exchange(data):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.settimeout(10)
         client.connect(SOCKET)
-        client.sendall(json.dumps(data, ensure_ascii=True).encode() + b'\n')
+        client.sendall(json.dumps(data, ensure_ascii=False).encode() + b'\n')
         with client.makefile('rb') as response:
-            result = json.loads(response.readline(65536))
+            result = json.loads(response.readline(MAX_REQUEST))
     if 'error' in result:
         raise ValueError(result['error'])
     return result['ok']
@@ -57,4 +57,4 @@ def handle():
 
 
 if __name__ == '__main__':
-    print(json.dumps(handle(), ensure_ascii=True), file=sys.stdout, flush=True)
+    print(json.dumps(handle(), ensure_ascii=False), file=sys.stdout, flush=True)

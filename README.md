@@ -78,7 +78,7 @@ With Media Player installed, browser-supported audio and video files open in it 
 
 The app store uses the CLD/OS catalog at `https://cld-store.dekimdev.ru`. It includes Internet Radio, Markdown Editor, Minesweeper, Function Plotter, and Host Administration in addition to the standard desktop apps. [Hosted catalog](https://cld-store.dekimdev.ru/v1/apps)
 
-Host Administration requires membership in `cld-os-admin`. It covers common web, SSH, FTP, SMB, SMTP and IMAP services, installed packages from APT, Snap and system Flatpak, Docker container and libvirt guest lifecycle controls, disk usage and SMART reports, firewall inspection and basic UFW or firewalld port rules, and Samba DC inspection when the corresponding tools are installed.
+Host Administration requires membership in `cld-os-admin`. It covers common web, SSH, FTP, SMB, SMTP and IMAP services, installed packages from APT, Snap and system Flatpak, Docker container lifecycle controls, and libvirt guests. It can define a QEMU guest from an existing QCOW2 disk, change CPU and memory settings, and remove guest definitions. It also shows disk usage and SMART reports, lists firewall rules, adds or removes port rules for UFW, firewalld and iptables, captures host packet headers, and finds APT-owned configuration files. The Samba DC tab can inspect a configured domain and enable or disable domain users.
 
 ## Verify
 
