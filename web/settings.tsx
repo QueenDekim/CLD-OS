@@ -7,6 +7,7 @@ import { Checkbox } from '@react95/core/Checkbox';
 import { Tabs } from '@react95/core/Tabs';
 import { Tab } from '@react95/core/Tab';
 import { Tooltip } from '@react95/core/Tooltip';
+import { Winhlp324001 } from '@react95/icons/Winhlp324001';
 import { Button, Frame } from './design';
 import { defaults, useUi } from './preferences';
 import { errorText, rpc } from './api';
@@ -18,7 +19,7 @@ import { version as sourceVersion } from '../package.json';
 
 const version = import.meta.env.VITE_CLD_VERSION || sourceVersion;
 const wallpapers = [['default', 'Стандартные'], ['teal', 'Бирюзовые'], ['navy', 'Синие']] as const;
-type Graphics = { available: boolean; enabled: boolean; reason?: string };
+type Graphics = { available: boolean; enabled: boolean };
 
 async function wallpaperPicture(file: File) {
   const image = await createImageBitmap(file);
@@ -133,16 +134,13 @@ export function SettingsPane({ home, instance }: { home: string; instance?: stri
           }}>{t(uploading ? 'Загрузка…' : 'Перетащите PNG, JPEG или WebP сюда')}</Frame>
       </Frame></Tab>
       <Tab title={t('Стриминг')}><Frame className="settings-gpu">
-        <Tooltip tabIndex={-1} text={t(graphics?.available ? 'Кодирование изображения на GPU хоста'
-          : graphics ? graphics.reason ?? 'Аппаратный кодировщик GPU недоступен' : 'Загрузка…')}>
-          <Checkbox label={t('GPU-ускорение стриминга')} checked={graphics?.enabled ?? false} disabled={!graphics?.available || changingGraphics}
-            onChange={event => void configureGraphics(event.currentTarget.checked)}/>
-        </Tooltip>
-        {graphics?.reason && <span>{t(graphics.reason)}</span>}
+        <Checkbox label={t('GPU-ускорение стриминга')} checked={graphics?.enabled ?? false} disabled={!graphics?.available || changingGraphics}
+          onChange={event => void configureGraphics(event.currentTarget.checked)}/>
       </Frame></Tab>
       <Tab title={t('О программе')}><Frame className="settings-about">
-        <strong><a href="https://github.com/QueenDekim/CLD-OS/tree/main" target="_blank" rel="noreferrer">CLD/OS {version}</a></strong>
-        <div>{t('Разработчик')} · Victor Collins (DekimDev)</div>
+        <Winhlp324001 variant="48x48_4" width={128} height={128} className="settings-about-logo" aria-hidden="true"/>
+        <strong className="settings-about-version"><a href="https://github.com/QueenDekim/CLD-OS/tree/main" target="_blank" rel="noreferrer">CLD/OS {version}</a></strong>
+        <div>{t('Разработчик')} · <a href="https://github.com/QueenDekim" target="_blank" rel="noreferrer">Victor Collins (DekimDev)</a></div>
         <div>{t('Компоненты интерфейса')} · <a href="https://github.com/React95/React95" target="_blank" rel="noreferrer">React95</a></div>
       </Frame></Tab>
     </Tabs>}

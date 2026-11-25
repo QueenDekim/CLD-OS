@@ -46,7 +46,7 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .desk-window.native { min-width: 0; min-height: 0; resize: none; }
 .desk-window.power, .desk-window.run { width: min(375px, calc(100vw - 20px)); height: 260px; }
 .desk-window.run { height: 169px; }
-.desk-window.settings { width: min(610px, calc(100vw - 8px)); height: 500px; min-width: 0; min-height: 0; resize: none; }
+.desk-window.settings { width: min(480px, calc(100vw - 8px)); height: min(340px, calc(100dvh - 36px)); min-width: 0; min-height: 0; resize: none; }
 .desk-window.maximized { inset: 0 0 28px !important; width: 100% !important; height: auto !important; resize: none; }
 .desk-window .title-bar { touch-action: none; user-select: none; }
 .caption-controls { display: flex; align-items: center; gap: 3px; }
@@ -206,8 +206,9 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 :root[data-wallpaper='custom'] .desktop-brand { display: none; }
 :root[data-theme='dark'] .caption-controls img, :root[data-theme='dark'] .desktop-dialog button[aria-label] img { filter: invert(1); }
 :root[data-theme='dark'] { color-scheme: dark; }
-.settings-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(205px, 100%), 1fr)); gap: 7px; padding: 4px; }
-.settings-gpu { min-height: 27px; display: flex; align-items: flex-start; flex-direction: column; gap: 6px; padding: 7px; }
+.settings-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); gap: 7px; padding: 4px; }
+.settings-pane > [role='tabpanel'] { padding: 4px; }
+.settings-gpu { padding: 7px; }
 .settings-pane fieldset { min-width: 0; margin: 0; padding: 4px 9px 7px; }
 .settings-pane fieldset label { display: inline-flex; align-items: center; gap: 6px; min-height: 18px;
   margin: 2px 15px 5px 0; vertical-align: middle; }
@@ -217,7 +218,9 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .settings-scale span { margin-left: .6em; white-space: nowrap; }
 .wallpaper-drop { margin-top: 6px; padding: 14px 8px; }
 .wallpaper-panel, .settings-about { padding: 5px; }
-.wallpaper-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(105px, 1fr)); gap: 7px; margin-bottom: 8px; }
+.settings-about-logo { display: block; margin-bottom: 4px; }
+.settings-about-version { display: block; margin-bottom: 6px; }
+.wallpaper-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(95px, 100%), 1fr)); gap: 7px; margin-bottom: 8px; }
 .wallpaper-item { position: relative; min-width: 0; }
 .wallpaper-item > :last-child { position: absolute; top: 2px; right: 2px; }
 .wallpaper-choice { display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 3px; min-width: 0; }
@@ -244,7 +247,6 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .service-fields label { display: grid; gap: 4px; min-width: 0; }
 .service-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
 @media (max-width: 500px) {
-  .desk-window.settings { height: 580px; }
   .settings-pane fieldset { padding-inline: 7px; }
   .settings-pane fieldset label { margin-right: 6px; }
   .settings-footer { flex-wrap: wrap; }

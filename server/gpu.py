@@ -126,13 +126,7 @@ class StreamSettings:
                     self.enabled = source.read(8).strip() != 'off'
             except FileNotFoundError:
                 pass
-        state = {'available': available, 'enabled': self.enabled}
-        if not available:
-            cards = (path for path in Path('/sys/class/drm').glob('card*') if path.name[4:].isdigit())
-            drivers = {(card / 'device/driver').resolve().name for card in cards if (card / 'device/driver').is_symlink()}
-            if drivers == {'mgag200'}:
-                state['reason'] = 'Matrox G200 выводит изображение. Кодирование стрима выполняет процессор.'
-        return state
+        return {'available': available, 'enabled': self.enabled}
 
     def set(self, enabled):
         if type(enabled) is not bool or (enabled and self.detect() is None):
