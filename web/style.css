@@ -217,7 +217,8 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .settings-scale input { width: calc(100% - 4em); max-width: 240px; vertical-align: middle; }
 .settings-scale span { margin-left: .6em; white-space: nowrap; }
 .wallpaper-drop { margin-top: 6px; padding: 14px 8px; }
-.wallpaper-panel, .settings-about { padding: 5px; }
+.wallpaper-panel { padding: 5px; }
+.settings-about { padding-inline: 5px; line-height: 1.5; }
 .settings-about-logo { display: block; margin-bottom: 4px; }
 .settings-about-version { display: block; margin-bottom: 6px; }
 .wallpaper-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(95px, 100%), 1fr)); gap: 7px; margin-bottom: 8px; }

@@ -1,54 +1,64 @@
 # CLD/OS
 
-CLD/OS runs a browser desktop on a Linux host. The shell uses `@react95/core` with the Win95 theme and `@react95/icons`. It provides a taskbar, Start menu, file manager, PTY terminal, system views and application windows. Users sign in with their Linux credentials. Operations run with the user's UID and groups.
-
-The application menu reads the host's freedesktop launchers through GIO, including user, system, Flatpak and Snap entries. Applications launch from their existing desktop entry. Each session starts its own software-rendered Xvfb display and sends individual application windows to the browser over WebSocket. The server can run without a monitor, GPU, display manager or local desktop login.
+CLD/OS provides a browser desktop for Debian and Ubuntu hosts. It uses the React95 Win95 theme and icons for its Start menu, taskbar, Explorer, terminal, settings, and system tools. Users sign in through Linux PAM, and their applications and file operations run with their Linux UID and groups. The host can run headless using a per-account Xvfb display.
 
 ## Install and administer
 
-Install CLD/OS on Debian 12 or Ubuntu 24.04 (amd64) via the signed APT repository or a `.deb` file. [Installation and configuration guide](docs/install.md).
+Install the `amd64` package on Debian 12 or Ubuntu 24.04 from the signed APT archive or a standalone `.deb`. The package includes the WebGUI and the `cld-os` administration command. [Installation and configuration guide](docs/install.md)
 
-Use `cld-os` for local service administration and **Start → CLD/OS Service** in the WebGUI as a member of `cld-os-admin`. Both interfaces stage changes before applying them and restarting the listener.
+Use `cld-os` for local administration or open **Start → CLD/OS Service** in the WebGUI as a member of `cld-os-admin`. Both interfaces can stage, validate, and apply service configuration.
 
-The Debian package version is the semantic version followed by the short Git SHA. [Building and publishing releases](docs/release.md).
+The package version follows `<major>.<minor>.<patch>-<short Git SHA>`. [Building and publishing releases](docs/release.md)
+
+## Workspaces
+
+Each Linux account has a server-side workspace. Reloading or closing a browser tab leaves native applications and terminals running. Signing in as the same account from another device reconnects to the same workspace and restores open windows, their layout, and state reported by integrated WebGUI apps. **Start → Shut Down** ends the workspace. Restarting the CLD/OS broker or the host also ends running workspaces.
+
+Window positions and desktop shortcuts are saved with the Linux account. The shortcut grid, theme, language, scaling, and Explorer view are browser preferences. The broker requests a systemd-logind idle inhibitor while a workspace is active.
 
 ## Applications
 
-New or removed desktop entries are reflected on the next menu refresh. Use **Start → Run** for graphical executables without an entry, or the terminal for command-line tools. Existing HTTPS web apps can be added in `/etc/cld-os/web-apps.json` if their frame policy permits embedding. Use a separate origin for each app that needs isolation.
+**Programs** discovers user and system freedesktop entries through GIO, including Flatpak and Snap launchers. It groups apps by their desktop-entry categories and uses their installed icons when available. Refresh the list after installing or removing host apps. Use **Start → Run** for executables without a launcher. The **Run with sudo** action follows the host's sudo policy.
+
+Native applications use their existing X11 windows, including compatible Qt, GTK, and Electron applications. CLD/OS streams each window over WebSocket. HTTPS web apps that allow framing can be added to `/etc/cld-os/web-apps.json`. They render in the browser, as do installed WebGUI store apps.
 
 ```json
 [{ "name": "Example app", "url": "https://apps.example.org/tools/" }]
 ```
 
-Native support currently covers X11 clients, including Qt and GTK applications with an X11 backend. Wayland-only clients, WebRTC and cross-application drag-and-drop are outstanding. Explorer uploads are streamed in chunks with no fixed file size cap. Downloads support files up to 4 MiB. File copies, moves and deletes apply to the selected entry and obey Linux permissions. The network and users/groups screens are read-only. Graphical service, package and power operations use the host's authorization policy. Use the terminal for administrative operations requiring interactive `sudo`.
+### Native windows, input, and audio
 
-Native windows start in normal state and follow the measured client geometry. When a new resizable window exceeds the viewport, the desktop asks the X11 application to resize. The shell proportionally fits windows constrained by app size hints. A sizing outline follows the pointer during a drag. The client content follows the next frame painted by the application. Fixed-size windows have no resize grip and their maximize button is disabled. When a native window requests pointer confinement, the shell can capture the browser pointer after interacting with the window. Use **Ctrl+Alt+M** or **Esc** to release it. **Ctrl+Alt+M** also starts capture while the application's canvas has focus.
+Native windows open at their measured geometry. Resizable windows can be resized to fit the browser, and fixed-size windows are scaled proportionally when needed. A taskbar context-menu action resets a window's size and position. The desktop displays native dialogs and popup menus, mirrors host minimize requests, and presents XEmbed and StatusNotifier tray icons.
 
-Active native streams present up to 30 frames per second. When the recommended MangoHud package is installed, programs launched inside CLD/OS also get a 30 FPS render cap for supported OpenGL and Vulkan paths. For software-rendered X11 windows without a supported swap path, the cap applies to the captured stream. Input and audio are handled independently of video pacing.
+The focused window captures the pointer when the application requests confinement and the browser permits pointer lock. Click **Capture mouse** if the browser requires a gesture. Press **Ctrl+Alt+M** to release capture or toggle it while the application canvas has focus. Native input supports Russian keyboard input and text clipboard integration.
 
-The streaming GPU preference defaults to on when the session can encode H.264 through NVENC or VA-API. The active native window uses that encoder with a WebCodecs-capable browser. JPEG and changed-region frames remain a fallback for browsers or windows that cannot use the hardware stream.
+The speaker button connects the browser to the workspace's PulseAudio stream. The browser receives Opus when supported and PCM otherwise. CLD/OS stops forwarding audio from identified applications after their last window closes.
 
-Moving a window saves its position in the Linux user's profile. CLD/OS restores that position when the window reopens, including from another browser, and adjusts its display to fit the current viewport. Reloading a tab in an active session restores its open windows, their dimensions, stacking order and minimized or maximized state. Native applications and terminal processes keep running in that session.
+### Streaming
 
-Capture and encoding run separately from input processing. The browser receives the changed rectangle for localized updates, limits frame backlog with acknowledgements, and requests a full frame when it needs to resynchronize. Native X11 popups are presented as separate clickable surfaces, including menus extending beyond their parent window. Host-side iconify requests minimize the corresponding web window. The notification area handles XEmbed and StatusNotifier items with their application menus. The speaker button enables the session's private PulseAudio stream. Browsers with WebCodecs Opus support receive compressed audio, and other browsers receive PCM. CLD/OS mutes identifiable audio sources after their last X11 window closes and clears their buffered sound. The browser's Russian layout and text clipboard are supported with Ctrl+C and Ctrl+V.
+The foreground window streams at up to 30 frames per second. The optional MangoHud package also caps compatible OpenGL and Vulkan applications at 30 FPS. Capture and encoding run separately from input. The stream can send changed regions, bound the frame backlog using acknowledgements, and recover from stalled decoding or connections.
 
-The Explorer uses a folder tree, a persistent icons/details preference and React95 context menus. It opens files with the Linux account's GIO/MIME handler. Choose **Upload file** in a folder's context menu to drop a file into the upload dialog and see progress and completion. Desktop and Explorer support selection by dragging from empty space, Ctrl-click, Shift-click and Ctrl+A. Drag selected desktop shortcuts to move them together on the grid. Create desktop shortcuts by dragging from the Explorer or Programs, through their context menus, or through **Create Shortcut** on the desktop. Shortcuts and installed apps open with a double-click or Enter.
+The package depends on FFmpeg. For supported foreground streams, H.264 uses NVENC or VA-API when **WebGUI Settings → Streaming → GPU acceleration for streaming** is enabled, and uses `libx264` for software encoding. The GPU option defaults to enabled when a working hardware encoder is detected. JPEG and changed-region updates cover cases where video encoding or WebCodecs decoding is unavailable and small or localized updates suit still-frame capture.
 
-Desktop shortcuts follow the Linux account across devices. CLD/OS imports shortcuts saved by older versions when you open the desktop in the browser where you created them. The icon grid layout remains specific to each browser.
+## Desktop tools
 
-Accessible filesystems mounted under `/media`, `/run/media` or `/mnt` appear as drives on the desktop. Double-click a drive to open its mount point in Explorer.
+Explorer provides a directory tree and persistent icon or details view. It supports multi-selection, file operations under the Linux account's permissions, and opening files through the account's MIME associations. **Upload file** shows a progress dialog and sends the file in 1 MiB chunks. Explorer uploads have no fixed total-size limit. Explorer's download action supports individual files up to 4 MiB.
 
-WebGUI Settings offers Russian and English interface labels, light and dark themes, local wallpaper uploads and text and icon scales. Its fixed-size window fits inside smaller viewports with scrolling when needed. The browser converts custom PNG, JPEG and WebP wallpapers to a sized image for local storage. In the terminal, open **Font…** from the context menu to browse fontconfig's catalog on the host. The selected face is downloaded automatically. The bottom panel uses React95 `TaskBar` and `List`.
+Create shortcuts to apps, files, or folders by dragging to the desktop or using the relevant context menu. Shortcuts and entries in **Programs** open with a double-click. Drag selected desktop icons together and drop them onto the grid. **Delete** prompts for confirmation. Accessible mounts under `/media`, `/run/media`, and `/mnt` appear on the desktop.
 
-The XDG FileChooser portal uses the Explorer for open and save dialogs. Qt applications need the matching `qt5-xdgdesktopportal-platformtheme` or `qt6-xdgdesktopportal-platformtheme` package. Toolkits that draw their own file browser continue to display it inside the application window.
+The XDG FileChooser portal opens the WebGUI Explorer for compatible file dialogs. Qt applications can use the corresponding `qt5-xdgdesktopportal-platformtheme` or `qt6-xdgdesktopportal-platformtheme` package. Applications with their own file browsers display those dialogs in their native windows.
+
+**WebGUI Settings** has tabs for the interface, wallpapers, streaming, and About. Choose English or Russian labels, light or dark themes, and text and icon scales. Upload PNG, JPEG, or WebP wallpapers, or select an image on the host. Custom wallpapers are saved separately in the user's home directory and can be deleted from the wallpaper gallery. The Explorer context menu also offers **Set as wallpaper** for images.
+
+In the terminal, open **Font…** from the context menu to select a font from the host's fontconfig catalog. The selected font is loaded on demand. The **My Server** window shows processes, services, packages, logs, networking, storage, and account information. System actions use the host's authorization policy.
 
 ## WebGUI app store
 
-Set `CLD_STORE_URL` for the gateway to the HTTPS origin of a registry container. Use a distinct origin on the same site so the embedded player can request a user's authorized media. The app store in the Start menu saves installed versions to the Linux account's library. It shows available updates when the catalog is refreshed. The media player reads selected host files with HTTP range requests and uses browser audio and video decoding. When the player is installed, Explorer and desktop shortcuts send browser-supported media to it. Other files open with the Linux account's system association. Player 1.2.0 starts playback on open when the browser permits autoplay.
+The store in the Start menu installs web apps into the Linux account's library and displays available updates. The hosted catalog includes Media Player, Calculator, Notepad, Paint, Clock, and Character Map. Notepad and Paint can open and save host documents up to 4 MiB through Explorer. Paint saves PNG. Character Map can load host fonts.
 
-When FFmpeg is installed, fragmented MP4 files get a temporary seekable representation for browser playback. The audio and video tracks are copied directly into the container with its index at the front.
+With Media Player installed, browser-supported audio and video files open in it by default. The player reads authorized files using HTTP range requests and starts playback when the browser allows autoplay. FFmpeg prepares seekable copies of fragmented MP4s by remuxing the audio and video tracks without transcoding them. Files the browser cannot play open through the host's MIME association.
 
-The hosted catalog at `https://cld-store.dekimdev.ru` offers the media player, Calculator, Notepad, Paint, Clock and Character Map. It can be set as the store URL for a shell on the same site when the shell origin is permitted by the catalog. Notepad and Paint use Explorer to open and save directly selected host files up to 4 MiB. Paint saves PNG.
+Configure the catalog as a separate HTTPS origin in **CLD/OS Service** or with `cld-os config set --store-url`. The registry needs to allow the shell's origin, and both origins should be on the same site for media playback. [Hosted catalog](https://cld-store.dekimdev.ru/v1/apps)
 
 ## Verify
 
@@ -58,4 +68,8 @@ sudo curl --cacert /etc/cld-os/tls/cert.pem https://localhost:18443/health
 sudo journalctl -u cld-os.service -u cld-os-broker.service
 ```
 
-With Mousepad and KCalc installed, `sudo sh tests/smoke-host.sh` verifies host PAM, filesystem and session isolation, PTY, application discovery, per-window rendering and reconnect. It creates and removes two temporary Linux accounts. `tests/browser.mjs` is a Chromium browser test for the same deployed desktop.
+On a test host with Mousepad and KCalc installed, run `sudo sh tests/smoke-host.sh` to exercise PAM login, filesystem and session isolation, terminals, application discovery, streaming, and reconnection. The script creates and removes two temporary Linux accounts. Run `sudo sh tests/smoke-host.sh stream-recovery.py` to exercise recovery after an unacknowledged frame. The `tests/` directory also includes Chromium checks for the WebGUI, pointer capture, window geometry, media playback, and store apps.
+
+## Credits
+
+Developed by [Victor Collins (DekimDev)](https://github.com/QueenDekim). The shell uses [React95](https://github.com/React95/React95).

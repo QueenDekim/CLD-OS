@@ -1,10 +1,10 @@
 # Building and publishing CLD/OS
 
-Set the version in `package.json` and `package-lock.json`. The build appends the short commit SHA, as in `1.0.0-0123456789ab`. For the next release, update the base version in both files first.
+Set the three-part version in `package.json` and `package-lock.json`. Commit the version change before building. [`deploy/version.sh`](../deploy/version.sh) appends the short SHA of that commit to produce a package version such as `1.0.8-0123456789ab`. The build uses the same version for the Debian package and the WebGUI.
 
 ## Local build
 
-On Debian 12 or Ubuntu 24.04, install Node.js 22 or later and the build dependencies.
+On an `amd64` Debian 12 or Ubuntu 24.04 host, install Node.js 22 or later and the build dependencies. Run these commands from the repository root.
 
 ```sh
 sudo apt install gcc libc6-dev libpam0g-dev dpkg-dev git
@@ -16,11 +16,21 @@ sh deploy/build-deb.sh
 (cd build && sha256sum "cld-os_${CLD_VERSION}_$(dpkg --print-architecture).deb" > SHA256SUMS)
 ```
 
-Build releases from a committed revision. Run `sudo apt install ./build/cld-os_…_amd64.deb` to install the resulting package.
+Verify the files in `build/` before installing or publishing the release.
+
+```sh
+(cd build && sha256sum --check SHA256SUMS)
+dpkg-deb -f "build/cld-os_${CLD_VERSION}_amd64.deb" Package Version Architecture
+sudo apt install "./build/cld-os_${CLD_VERSION}_amd64.deb"
+```
+
+Installing the package restarts an existing running CLD/OS service and ends its active workspaces.
 
 ## GitHub Actions
 
-The `Debian package` workflow builds the `amd64` package on Debian 12 and uploads it with `SHA256SUMS` as workflow artifacts. When you push a tag that exactly matches the output of `sh deploy/version.sh`, the workflow publishes the same files in a GitHub release.
+The [Debian package workflow](../.github/workflows/deb.yml) runs on pushes to `main`, pull requests, manual dispatches, and version-tag pushes. It builds the frontend with Node.js 22 and packages it for `amd64` in a Debian 12 container. It uploads the `.deb` and `SHA256SUMS` as workflow artifacts.
+
+To publish a GitHub release, push a tag that exactly matches `sh deploy/version.sh` for the tagged commit. The release job verifies the artifact checksum before uploading both files.
 
 ```sh
 version=$(sh deploy/version.sh)
@@ -31,12 +41,18 @@ git push origin "$version"
 
 ## APT archive
 
-On the archive server, install `apt-utils`, `dpkg-dev`, `gnupg`, and Docker Compose. On its first run, `sudo sh deploy/apt/publish.sh` creates the signing key and exports the public key. Run `sudo docker compose -p cld-os-apt -f deploy/apt/compose.yaml up -d` to start the HTTP archive on the `npm-network` network. Nginx Proxy Manager forwards requests to `http://cld-os-apt:8080`.
-
-To add a new package, pass its path to the signing script.
+Publish to APT by running the signing script on the archive host. The host needs `apt-utils`, `dpkg-dev`, `gnupg`, and Docker Compose. The first run creates a signing key, exports the public key, and signs the package index when given a package.
 
 ```sh
 sudo sh deploy/apt/publish.sh /path/to/cld-os_VERSION_amd64.deb
 ```
 
-The public archive is stored in `/var/lib/cld-os-apt/public`. The private signing key is stored separately in `/var/lib/cld-os-apt/gnupg` and is required for future archive releases.
+The Compose service serves `/var/lib/cld-os-apt/public` from a read-only mount. Start it on the existing `npm-network` Docker network and point the APT proxy host in Nginx Proxy Manager to `http://cld-os-apt:8080`.
+
+```sh
+sudo docker compose -p cld-os-apt -f deploy/apt/compose.yaml up -d
+```
+
+Each publication updates the signed `stable/main` index and the standalone `cld-os_amd64.deb` download. Verify the new version by refreshing APT and running `apt-cache policy cld-os` on a host with the archive configured. [APT client setup](install.md#install-from-the-apt-repository)
+
+Keep `/var/lib/cld-os-apt/gnupg` on the archive host so subsequent releases can use the same signing key.
