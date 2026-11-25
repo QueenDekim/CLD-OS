@@ -835,4 +835,5 @@ function App() {
   </UiProvider>;
 }
 
+document.addEventListener('contextmenu', event => event.preventDefault());
 createRoot(document.getElementById('root')!).render(<App/>);
