@@ -1,10 +1,10 @@
-# Сборка и публикация CLD/OS
+# Building and publishing CLD/OS
 
-Версия задаётся в `package.json` и `package-lock.json`. Сборка дописывает сокращённый SHA коммита, например `1.0.0-0123456789ab`. Для следующего релиза сначала измените базовую версию в обоих файлах.
+Set the version in `package.json` and `package-lock.json`. The build appends the short commit SHA, as in `1.0.0-0123456789ab`. For the next release, update the base version in both files first.
 
-## Локальная сборка
+## Local build
 
-На Debian 12 или Ubuntu 24.04 установите Node.js 22+ и зависимости сборки.
+On Debian 12 or Ubuntu 24.04, install Node.js 22 or later and the build dependencies.
 
 ```sh
 sudo apt install gcc libc6-dev libpam0g-dev dpkg-dev git
@@ -16,11 +16,11 @@ sh deploy/build-deb.sh
 (cd build && sha256sum "cld-os_${CLD_VERSION}_$(dpkg --print-architecture).deb" > SHA256SUMS)
 ```
 
-Сборку релиза запускайте из зафиксированного коммита. Команда `sudo apt install ./build/cld-os_…_amd64.deb` устанавливает получившийся пакет.
+Build releases from a committed revision. Run `sudo apt install ./build/cld-os_…_amd64.deb` to install the resulting package.
 
 ## GitHub Actions
 
-Workflow `Debian package` собирает `amd64` на Debian 12 и прикладывает пакет с `SHA256SUMS` к запуску workflow. При отправке тега, точно совпадающего с `sh deploy/version.sh`, workflow публикует те же файлы в GitHub Release.
+The `Debian package` workflow builds the `amd64` package on Debian 12 and uploads it with `SHA256SUMS` as workflow artifacts. When you push a tag that exactly matches the output of `sh deploy/version.sh`, the workflow publishes the same files in a GitHub release.
 
 ```sh
 version=$(sh deploy/version.sh)
@@ -29,14 +29,14 @@ git push origin main
 git push origin "$version"
 ```
 
-## APT-архив
+## APT archive
 
-На сервере архива установите `apt-utils`, `dpkg-dev`, `gnupg` и Docker Compose. Для первого запуска `sudo sh deploy/apt/publish.sh` создаёт ключ и экспортирует публичную часть. Запуск `sudo docker compose -p cld-os-apt -f deploy/apt/compose.yaml up -d` поднимает HTTP-архив в сети `npm-network`. Nginx Proxy Manager проксирует его на `http://cld-os-apt:8080`.
+On the archive server, install `apt-utils`, `dpkg-dev`, `gnupg`, and Docker Compose. On its first run, `sudo sh deploy/apt/publish.sh` creates the signing key and exports the public key. Run `sudo docker compose -p cld-os-apt -f deploy/apt/compose.yaml up -d` to start the HTTP archive on the `npm-network` network. Nginx Proxy Manager forwards requests to `http://cld-os-apt:8080`.
 
-Чтобы добавить новый пакет, передайте его подписывающему скрипту.
+To add a new package, pass its path to the signing script.
 
 ```sh
 sudo sh deploy/apt/publish.sh /path/to/cld-os_VERSION_amd64.deb
 ```
 
-Публичный каталог находится в `/var/lib/cld-os-apt/public`. Приватный ключ подписи хранится отдельно в `/var/lib/cld-os-apt/gnupg` и нужен для следующих выпусков архива.
+The public archive is stored in `/var/lib/cld-os-apt/public`. The private signing key is stored separately in `/var/lib/cld-os-apt/gnupg` and is required for future archive releases.

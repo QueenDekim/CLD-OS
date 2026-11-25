@@ -1,17 +1,17 @@
-# Установка CLD/OS
+# Installing CLD/OS
 
-Пакет `amd64` для Debian 12 и Ubuntu 24.04 с systemd. На Ubuntu репозиторий Universe должен быть включён для установки системных зависимостей.
+The `amd64` package supports Debian 12 and Ubuntu 24.04 with systemd. On Ubuntu, enable the Universe repository to install system dependencies.
 
-## Через APT-репозиторий
+## Install from the APT repository
 
-Установите утилиты для загрузки и проверки публичного ключа.
+Install the tools for downloading and verifying the public key.
 
 ```sh
 sudo apt update
 sudo apt install ca-certificates curl gnupg
 ```
 
-Загрузите ключ и сверьте его отпечаток `CC97 A58B 0932 5662 10D2 0166 8AF1 2E97 EF73 DA80`.
+Download the public key and verify that its fingerprint is `CC97 A58B 0932 5662 10D2 0166 8AF1 2E97 EF73 DA80`.
 
 ```sh
 curl -fsSLo cld-os-archive-keyring.gpg https://cld-apt.dekimdev.ru/cld-os-archive-keyring.gpg
@@ -19,7 +19,7 @@ gpg --show-keys --fingerprint cld-os-archive-keyring.gpg
 sudo install -D -m 0644 cld-os-archive-keyring.gpg /etc/apt/keyrings/cld-os.gpg
 ```
 
-Добавьте источник с отдельным ключом подписи и установите пакет.
+Add the APT source with its dedicated signing key and install the package.
 
 ```sh
 sudo tee /etc/apt/sources.list.d/cld-os.sources >/dev/null <<'EOF'
@@ -35,18 +35,18 @@ sudo apt update
 sudo apt install cld-os
 ```
 
-## Из `.deb`-файла
+## Install from a `.deb` file
 
 ```sh
 curl -fsSLo cld-os_amd64.deb https://cld-apt.dekimdev.ru/cld-os_amd64.deb
 sudo apt install ./cld-os_amd64.deb
 ```
 
-Если `.deb` уже скачан, передайте его путь команде `sudo apt install ./имя-пакета.deb`. APT установит зависимости из настроенных системных репозиториев. Для релизов на GitHub контрольная сумма находится в `SHA256SUMS` рядом с пакетом.
+If you already downloaded the `.deb` file, pass its path to `sudo apt install ./package-name.deb`. APT installs dependencies from the configured system repositories. GitHub releases include the package checksum in `SHA256SUMS`.
 
-## Первый запуск
+## First launch
 
-Выполните инициализацию из обычной учётной записи Linux. Параметр `--admin` даёт доступ к настройкам самой службы в WebGUI.
+Initialize CLD/OS from a regular Linux account. The `--admin` option grants access to service settings in the WebGUI.
 
 ```sh
 sudo cld-os init --user "$USER" --admin
@@ -54,17 +54,17 @@ cld-os --version
 cld-os status
 ```
 
-По умолчанию CLD/OS слушает `127.0.0.1:18443` и создаёт локальный самоподписанный сертификат. На другом компьютере откройте SSH-туннель к серверу и перейдите на `https://localhost:18443`. Для публичного доступа настройте HTTPS-прокси, доверенный браузером.
+By default, CLD/OS listens on `127.0.0.1:18443` and creates a local self-signed certificate. From another computer, open an SSH tunnel to the server and go to `https://localhost:18443`. For public access, configure an HTTPS proxy with a certificate your browser trusts.
 
 ```sh
 ssh -N -L 127.0.0.1:18443:127.0.0.1:18443 YOUR_LINUX_USER@YOUR_HOST
 ```
 
-Вход выполняется под Linux-пользователем. Для дополнительной учётной записи `sudo cld-os allow-user ИМЯ` разрешает вход. Добавьте `--admin`, если ей нужен доступ к конфигурации службы.
+Sign in with your Linux account. Run `sudo cld-os allow-user USERNAME` to allow another account to sign in. Add `--admin` if the account needs access to the service configuration.
 
-## Управление и настройка
+## Administration and configuration
 
-В WebGUI откройте **Пуск → Служба CLD/OS**. Укажите адрес, порт, публичные HTTPS-адреса, пути к TLS-сертификату и ключу, адрес магазина или группу входа. Подготовьте изменения, затем примените их с перезапуском службы.
+In the WebGUI, open **Start → CLD/OS Service**. Set the bind address, port, public HTTPS origins, TLS certificate and key paths, store URL, or login group. Stage the changes, then apply them to restart the service.
 
 ### CLI
 
@@ -75,6 +75,6 @@ sudo cld-os config validate
 sudo cld-os apply
 ```
 
-Команды `sudo cld-os start`, `sudo cld-os stop` и `sudo cld-os restart` управляют сервисом. Применение конфигурации завершает открытые сеансы. При ошибке проверки шлюза CLD/OS восстанавливает предыдущую конфигурацию. Журнал отложенного применения доступен через `sudo journalctl -u cld-os-config-apply.service`.
+Use `sudo cld-os start`, `sudo cld-os stop`, and `sudo cld-os restart` to manage the service. Applying the configuration ends active sessions. If the gateway health check fails, CLD/OS restores the previous configuration. Use `sudo journalctl -u cld-os-config-apply.service` to view the deferred configuration job's log.
 
-При использовании обратного прокси укажите браузерный HTTPS-адрес среди дополнительных адресов и разрешите WebSocket. Если TLS завершается на прокси и он может подключиться к слушателю по HTTP, очистите оба пути TLS через `--tls-cert '' --tls-key ''` и поменяйте протокол upstream на HTTP. Параметр `--bind` задаёт адрес, доступный прокси. Для Nginx Proxy Manager в Docker можно использовать `deploy/setup-npm-bridge.sh` из исходников с локальным TLS.
+When using a reverse proxy, add the public HTTPS origin to the additional origins and enable WebSocket support. If the proxy terminates TLS and can reach the CLD/OS listener over HTTP, clear both TLS paths with `--tls-cert '' --tls-key ''` and set the upstream protocol to HTTP. Use `--bind` to set an address reachable from the proxy. With Nginx Proxy Manager in Docker, you can use `deploy/setup-npm-bridge.sh` from the source repository to connect to the listener using local TLS.

@@ -6,15 +6,15 @@ The application menu reads the host's freedesktop launchers through GIO, includi
 
 ## Install and administer
 
-Install CLD/OS on Debian 12 or Ubuntu 24.04 (amd64) via the signed APT repository or a `.deb` file. [Инструкция по установке и настройке](docs/install.md).
+Install CLD/OS on Debian 12 or Ubuntu 24.04 (amd64) via the signed APT repository or a `.deb` file. [Installation and configuration guide](docs/install.md).
 
 Use `cld-os` for local service administration and **Start → CLD/OS Service** in the WebGUI as a member of `cld-os-admin`. Both interfaces stage changes before applying them and restarting the listener.
 
-The Debian package version is the semantic version followed by the short Git SHA. [Сборка и публикация релизов](docs/release.md).
+The Debian package version is the semantic version followed by the short Git SHA. [Building and publishing releases](docs/release.md).
 
 ## Applications
 
-New or removed desktop entries are reflected on the next menu refresh. Use **Пуск → Выполнить** for graphical executables without an entry, or the terminal for command-line tools. Existing HTTPS web apps can be added in `/etc/cld-os/web-apps.json` if their frame policy permits embedding. Use a separate origin for each app that needs isolation.
+New or removed desktop entries are reflected on the next menu refresh. Use **Start → Run** for graphical executables without an entry, or the terminal for command-line tools. Existing HTTPS web apps can be added in `/etc/cld-os/web-apps.json` if their frame policy permits embedding. Use a separate origin for each app that needs isolation.
 
 ```json
 [{ "name": "Example app", "url": "https://apps.example.org/tools/" }]
@@ -32,13 +32,13 @@ Moving a window saves its position in the Linux user's profile. CLD/OS restores 
 
 Capture and encoding run separately from input processing. The browser receives the changed rectangle for localized updates, limits frame backlog with acknowledgements, and requests a full frame when it needs to resynchronize. Native X11 popups are presented as separate clickable surfaces, including menus extending beyond their parent window. Host-side iconify requests minimize the corresponding web window. The notification area handles XEmbed and StatusNotifier items with their application menus. The speaker button enables the session's private PulseAudio stream. Browsers with WebCodecs Opus support receive compressed audio, and other browsers receive PCM. CLD/OS mutes identifiable audio sources after their last X11 window closes and clears their buffered sound. The browser's Russian layout and text clipboard are supported with Ctrl+C and Ctrl+V.
 
-The Explorer uses a folder tree, a persistent icons/details preference and React95 context menus. It opens files with the Linux account's GIO/MIME handler. Choose **Загрузить файл** in a folder's context menu to drop a file into the upload dialog and see progress and completion. Desktop and Explorer support selection by dragging from empty space, Ctrl-click, Shift-click and Ctrl+A. Drag selected desktop shortcuts to move them together on the grid. Create desktop shortcuts by dragging from the Explorer or Programs, through their context menus, or through **Create Shortcut** on the desktop. Shortcuts and installed apps open with a double-click or Enter.
+The Explorer uses a folder tree, a persistent icons/details preference and React95 context menus. It opens files with the Linux account's GIO/MIME handler. Choose **Upload file** in a folder's context menu to drop a file into the upload dialog and see progress and completion. Desktop and Explorer support selection by dragging from empty space, Ctrl-click, Shift-click and Ctrl+A. Drag selected desktop shortcuts to move them together on the grid. Create desktop shortcuts by dragging from the Explorer or Programs, through their context menus, or through **Create Shortcut** on the desktop. Shortcuts and installed apps open with a double-click or Enter.
 
 Desktop shortcuts follow the Linux account across devices. CLD/OS imports shortcuts saved by older versions when you open the desktop in the browser where you created them. The icon grid layout remains specific to each browser.
 
 Accessible filesystems mounted under `/media`, `/run/media` or `/mnt` appear as drives on the desktop. Double-click a drive to open its mount point in Explorer.
 
-WebGUI Settings offers Russian and English interface labels, light and dark themes, local wallpaper uploads and text and icon scales. Its fixed-size window fits inside smaller viewports with scrolling when needed. The browser converts custom PNG, JPEG and WebP wallpapers to a sized image for local storage. In the terminal, open **Шрифт…** from the context menu to browse fontconfig's catalog on the host. The selected face is downloaded automatically. The bottom panel uses React95 `TaskBar` and `List`.
+WebGUI Settings offers Russian and English interface labels, light and dark themes, local wallpaper uploads and text and icon scales. Its fixed-size window fits inside smaller viewports with scrolling when needed. The browser converts custom PNG, JPEG and WebP wallpapers to a sized image for local storage. In the terminal, open **Font…** from the context menu to browse fontconfig's catalog on the host. The selected face is downloaded automatically. The bottom panel uses React95 `TaskBar` and `List`.
 
 The XDG FileChooser portal uses the Explorer for open and save dialogs. Qt applications need the matching `qt5-xdgdesktopportal-platformtheme` or `qt6-xdgdesktopportal-platformtheme` package. Toolkits that draw their own file browser continue to display it inside the application window.
 
