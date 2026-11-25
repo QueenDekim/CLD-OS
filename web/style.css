@@ -93,7 +93,7 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .shell-tabs + [role='tabpanel'] { display: flex; flex: 1; flex-direction: column; overflow: auto; min-height: 0; }
 .wrap { flex-wrap: wrap; }
 .inset, .status, .tray { box-shadow: var(--r95-shadow-in); }
-.inset { background: var(--r95-color-canvas); color: var(--r95-color-canvasText); border: 1px solid var(--r95-color-borderDark); }
+.inset { background: var(--r95-color-inputBackground); color: var(--r95-color-materialText); border: 1px solid var(--r95-color-borderDark); }
 .status { padding: 5px 7px; min-height: 25px; overflow-wrap: anywhere; }
 .explorer { gap: 4px; }
 .explorer-menubar, .explorer-address { display: flex; align-items: center; gap: 4px; padding: 0 1px 3px;
@@ -104,7 +104,7 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .explorer-body { display: flex; gap: 4px; min-height: 0; }
 .explorer-tree { flex: 0 0 min(165px, 31%); overflow: auto; }
 .explorer-item { padding: 3px; border: 0; box-shadow: none; font-size: 13px;
-  background: transparent; text-align: left; min-width: 0; }
+  background: transparent; color: inherit; text-align: left; min-width: 0; }
 .explorer-tree li.current-path > div > label, .explorer-grid .explorer-item[aria-pressed='true'] .explorer-name > span,
 .explorer-details .explorer-item[aria-pressed='true'] { background: #000080; color: #fff; }
 .explorer-grid { display: grid; align-content: start; grid-template-columns: repeat(auto-fill, minmax(82px, 1fr)); padding: 5px; gap: 2px; }
@@ -128,7 +128,7 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .taskbar-tray .tray-icon:hover { background: #e0e0e0; }
 .app-list svg, .caption-controls svg { flex-shrink: 0; }
 .app-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); align-content: start; padding: 5px; }
-.app-list button { border: 1px solid transparent; background: transparent; color: var(--r95-color-canvasText);
+.app-list button { border: 1px solid transparent; background: transparent; color: inherit;
   display: flex; gap: 10px; align-items: center; text-align: left;
   padding: 7px; min-width: 0; min-height: 48px; height: 48px; max-height: 48px; box-shadow: none; }
 .app-list button:hover { background: var(--r95-color-material); border-color: var(--r95-color-borderLighter); }
