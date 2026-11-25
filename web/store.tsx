@@ -114,12 +114,19 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
   source.searchParams.set('shell', location.origin);
   const { language, theme, text, icons } = preferences;
   const editImage = appId === 'store:paint';
-  const editsDocument = editImage || ['store:notepad', 'store:markdown-editor'].includes(appId);
+  const binaryEditor = appId === 'store:binary-editor';
+  const editsDocument = editImage || binaryEditor || ['store:notepad', 'store:markdown-editor', 'store:model-viewer'].includes(appId);
 
   useLayoutEffect(() => {
     function receive(event: MessageEvent) {
       if (event.origin !== origin || event.source !== iframe.current?.contentWindow) return;
       if (event.data?.kind === 'cld:ready') { setReady(true); sendSettings(); }
+      if (visible && binaryEditor && event.data?.kind === 'cld:disassemble') {
+        const { id, path } = event.data;
+        if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id) || typeof path !== 'string' || path.length > 4096) return;
+        const reply = (result: object) => iframe.current?.contentWindow?.postMessage({ kind: 'cld:disassembly', id, ...result }, origin);
+        void rpc('binary-tools', { action: 'disassemble', path }).then(value => reply({ value }), error => reply({ error: t(errorText(error)) }));
+      }
       if (visible && appId === 'store:host-administration' && event.data?.kind === 'cld:host-admin') {
         const { id, payload } = event.data;
         if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id) || !payload || typeof payload !== 'object') return;
@@ -171,7 +178,7 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
     addEventListener('message', receive);
     sendSettings();
     return () => removeEventListener('message', receive);
-  }, [origin, language, theme, text, icons, visible, editsDocument, appId, t]);
+  }, [origin, language, theme, text, icons, visible, editsDocument, binaryEditor, appId, t]);
 
   useEffect(() => {
     if (ready && playback) {
@@ -200,11 +207,11 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
         if (documentRequest.action === 'save') {
           if (editImage && !/\.png$/i.test(name)) throw new Error(t('Укажите имя файла с расширением .png'));
           await rpc('files', { action: replace ? 'replace' : 'write', path, content: toBase64(new Uint8Array(documentRequest.contents)) });
-          finishDocument({ name });
+          finishDocument(binaryEditor ? { name, path } : { name });
         } else {
           const data = await rpc<string>('files', { action: 'read', path });
           const contents = Uint8Array.from(atob(data), char => char.charCodeAt(0)).buffer;
-          finishDocument({ name, contents }, [contents]);
+          finishDocument(binaryEditor ? { name, path, contents } : { name, contents }, [contents]);
         }
         lastFolder.current = path.slice(0, separator) || '/';
       } }}/>}

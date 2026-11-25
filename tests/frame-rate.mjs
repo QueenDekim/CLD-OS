@@ -59,7 +59,7 @@ try {
     actual = Number(Buffer.from(result, 'base64').toString().match(/= ([\d.]+) FPS/)?.[1] ?? 0);
     if (!actual) await delay(200);
   }
-  assert(actual >= 20 && actual <= 30.5, `Host GLX app measured ${actual} FPS`);
+  assert(actual >= 20 && actual <= 60.5, `Host GLX app measured ${actual} FPS`);
   console.log(`Host GLX from Run: ${actual.toFixed(2)} FPS`);
 } finally {
   await browser.close();

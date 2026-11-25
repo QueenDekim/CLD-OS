@@ -36,7 +36,7 @@ SESSION_TOKEN = re.compile(r'[A-Za-z0-9_-]{43}')
 APP_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,62}')
 VERSION = re.compile(r'[0-9]{1,6}(?:\.[0-9]{1,6}){2}')
 STATEFUL_RELEASES = {'calculator': (1, 0, 1), 'character-map': (1, 0, 3), 'clock': (1, 0, 1),
-                     'notepad': (1, 0, 2), 'paint': (1, 0, 2), 'media-player': (1, 2, 2)}
+                     'notepad': (1, 0, 2), 'paint': (1, 0, 2), 'media-player': (1, 2, 3)}
 
 
 @dataclass
@@ -229,7 +229,7 @@ async def rpc(request):
         raise web.HTTPBadRequest(text='Недопустимая операция со снимком состояния')
     if data.get('operation') == 'media' and data.get('action') == 'default':
         return web.json_response(await default_media(session, data.get('path')))
-    if data.get('operation') in ('audio', 'library', 'exit-session') or (data.get('operation') == 'media' and data.get('action') not in ('open', 'release', 'retain')):
+    if data.get('operation') in ('audio', 'library', 'exit-session', 'icmp-probe') or (data.get('operation') == 'media' and data.get('action') not in ('open', 'release', 'retain')):
         raise web.HTTPBadRequest(text='Недопустимая операция')
     if data.get('operation') == 'upload' and data.get('action') not in ('start', 'finish', 'cancel'):
         raise web.HTTPBadRequest(text='Недопустимая операция загрузки')
@@ -255,23 +255,24 @@ async def network_probe(session, data):
                     return {'ok': 200 <= response.status < 400, 'status': response.status,
                             'milliseconds': round((time.monotonic() - started) * 1000)}
         if data.get('action') == 'icmp' and re.fullmatch(r'[A-Za-z0-9:][A-Za-z0-9.:-]{0,252}', target):
-            process = await asyncio.create_subprocess_exec('/usr/bin/ping', '-n', '-c', '1', '-W', '2', '--', target,
-                                                           stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            operation = {'operation': 'icmp-probe'}
+            probe = await asyncio.shield(session.call({**operation, 'action': 'start', 'target': target}))
+            if 'missing' in probe:
+                return probe
+            operation['id'] = probe['id']
             try:
                 async with asyncio.timeout(3):
-                    output, _ = await process.communicate()
+                    while True:
+                        result = await asyncio.shield(session.call({**operation, 'action': 'get'}))
+                        if result is not None:
+                            return result
+                        await asyncio.sleep(.12)
             finally:
-                if process.returncode is None:
-                    with contextlib.suppress(ProcessLookupError):
-                        process.kill()
-                    await process.wait()
-            match = re.search(rb'time[=<]([0-9.]+)', output)
-            return {'ok': process.returncode == 0, 'milliseconds': round(float(match[1]), 1) if match else None}
+                with contextlib.suppress(web.HTTPException):
+                    await asyncio.shield(session.call({**operation, 'action': 'close'}))
         raise ValueError
     except (ClientError, TimeoutError):
         return {'ok': False}
-    except FileNotFoundError:
-        return {'ok': False, 'missing': 'iputils-ping'}
     except ValueError:
         raise web.HTTPBadRequest(text='Некорректный адрес проверки') from None
 

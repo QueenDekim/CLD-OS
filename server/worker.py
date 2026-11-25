@@ -91,6 +91,7 @@ class Session:
         self.live_positions = {}
         self.terminals = {}
         self.jobs = {}
+        self.pings = {}
         self.commands = []
         self.applications = {}
         self.launches = {}
@@ -588,6 +589,23 @@ class Session:
             return service_admin({'action': action, 'values': data.get('values')})
         if operation == 'host-admin':
             return service_admin({'action': 'tool', 'payload': data.get('payload')})
+        if operation == 'icmp-probe':
+            return self.icmp_probe(action, data)
+        if operation == 'binary-tools' and action == 'disassemble':
+            path = Path(data['path'])
+            tool = shutil.which('objdump')
+            if not tool:
+                return {'missing': 'binutils'}
+            if not path.is_absolute() or not path.is_file() or path.stat().st_size > FILE_LIMIT:
+                raise ValueError('Выберите бинарный файл размером до 4 МиБ')
+            with tempfile.TemporaryFile() as output:
+                process = subprocess.run([tool, '-d', '-C', '--', str(path)], stdin=subprocess.DEVNULL, stdout=output,
+                                         stderr=subprocess.PIPE, timeout=6)
+                if process.returncode:
+                    raise ValueError(process.stderr[:600].decode(errors='replace').strip() or 'Не удалось разобрать бинарный файл')
+                output.seek(0)
+                text = output.read(48 * 1024 + 1)
+            return {'text': text[:48 * 1024].decode(errors='replace'), 'truncated': len(text) > 48 * 1024}
         if operation == 'mounts':
             return mounted_media()
         if operation == 'stream-gpu':
@@ -747,7 +765,45 @@ class Session:
             for instance in self.live_positions.keys() - self.window_instances():
                 del self.live_positions[instance]
 
+    def icmp_probe(self, action, data):
+        if action == 'start':
+            target = data.get('target')
+            if not isinstance(target, str) or not re.fullmatch(r'[A-Za-z0-9:][A-Za-z0-9.:-]{0,252}', target):
+                raise ValueError('Некорректный адрес проверки')
+            if not Path('/usr/bin/ping').is_file():
+                return {'ok': False, 'missing': 'iputils-ping'}
+            for identifier, process in list(self.pings.items()):
+                if process.poll() is not None:
+                    self.icmp_probe('close', {'id': identifier})
+            if len(self.pings) >= 4:
+                raise ValueError('Слишком много параллельных проверок')
+            identifier = secrets.token_hex(16)
+            self.pings[identifier] = subprocess.Popen(
+                ['/usr/bin/timeout', '--kill-after=1', '3', '/usr/bin/ping', '-n', '-c', '1', '-W', '2', '--', target],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={**os.environ, 'LC_ALL': 'C'})
+            return {'id': identifier}
+        identifier = data.get('id')
+        process = self.pings.get(identifier)
+        if action == 'close':
+            if process is not None:
+                self.pings.pop(identifier)
+                with contextlib.suppress(ProcessLookupError):
+                    if process.poll() is None:
+                        process.terminate()
+                process.stdout.close()
+            return None
+        if action != 'get' or process is None:
+            return {'ok': False}
+        if process.poll() is None:
+            return None
+        output, _ = process.communicate()
+        self.icmp_probe('close', {'id': identifier})
+        match = re.search(rb'time[=<]([0-9.]+)', output)
+        return {'ok': process.returncode == 0, 'milliseconds': float(match[1]) if match else None}
+
     def close(self):
+        for identifier in list(self.pings):
+            self.icmp_probe('close', {'id': identifier})
         self.workspace_state.close()
         self.uploads.close()
         self.audio.close()

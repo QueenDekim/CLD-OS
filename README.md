@@ -76,7 +76,9 @@ The store in the Start menu installs web apps into the Linux account's library a
 
 With Media Player installed, browser-supported audio and video files open in it by default. The player reads authorized files using HTTP range requests and starts playback when the browser allows autoplay. FFmpeg prepares seekable copies of fragmented MP4s by remuxing the audio and video tracks without transcoding them. Files the browser cannot play open through the host's MIME association.
 
-The app store uses the CLD/OS catalog at `https://cld-store.dekimdev.ru`. It includes Internet Radio, Markdown Editor, Minesweeper, Function Plotter, and Host Administration in addition to the standard desktop apps. [Hosted catalog](https://cld-store.dekimdev.ru/v1/apps)
+The app store uses the English-language CLD/OS catalog at `https://cld-store.dekimdev.ru`. In addition to the standard desktop apps, it includes Internet Radio, Markdown Editor, Minesweeper, Card Games, Function Plotter, IRC Client, 3D Model Viewer, Binary Editor, and Host Administration. [Hosted catalog](https://cld-store.dekimdev.ru/v1/apps)
+
+The IRC client connects to servers that offer secure IRCv3 WebSocket access. 3D Model Viewer supports GLB, glTF, OBJ, STL, PLY and FBX. Binary Editor opens and saves files up to 4 MiB through Explorer, with disassembly for executable formats supported by the host's `objdump` from `binutils`.
 
 Host Administration requires membership in `cld-os-admin`. It covers common web, SSH, FTP, SMB, SMTP and IMAP services, installed packages from APT, Snap and system Flatpak, Docker container lifecycle controls, and libvirt guests. It can define a QEMU guest from an existing QCOW2 disk, change CPU and memory settings, and remove guest definitions. It also shows disk usage and SMART reports, lists firewall rules, adds or removes port rules for UFW, firewalld and iptables, captures host packet headers, and finds APT-owned configuration files. The Samba DC tab can inspect a configured domain and enable or disable domain users.
 

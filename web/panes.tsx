@@ -43,6 +43,7 @@ const groupsFor = (app: InstalledApp) => app.categories ?? ({
   'store:media-player': ['AudioVideo'], 'store:internet-radio': ['AudioVideo'], 'store:paint': ['Graphics'],
   'store:association-editor': ['Settings'], 'store:host-administration': ['System'],
   'store:minesweeper': ['Game'], 'store:markdown-editor': ['Office'], 'store:function-plotter': ['Science'],
+  'store:card-games': ['Game'], 'store:irc-client': ['Network'], 'store:model-viewer': ['Graphics'], 'store:binary-editor': ['Development'],
 }[app.id] ?? (app.store ? ['Utility'] : []));
 
 export function Applications({ apps, onLaunch, onRefresh, onShortcut, onSudo, chooseLabel, instance }: {
