@@ -61,7 +61,7 @@ const icons = {
   rename: FilePencil, properties: FileSettings, upload: FileTransfer, download: Download, info: InfoBubble,
   processes: Taskman100, services: HardwareDiag, network: Network, disk: Shell328, user: User, groups: Keys, log: LogView,
   calculator: Calculator, notepad: Notepad, paint: Mspaint, clock: Time, characters: Charmap1,
-  back: Back, up: (props: ComponentPropsWithoutRef<'svg'>) => <ArrowLeft {...props} style={{ transform: 'rotate(90deg)' }}/>,
+  back: ArrowLeft, up: Back,
 };
 
 export type IconName = keyof typeof icons;
