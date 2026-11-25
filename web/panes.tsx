@@ -273,9 +273,11 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
   const [status, setStatus] = useState('Подключение к окну…');
   const [popups, setPopups] = useState<PopupSurface[]>([]);
   const debug = useRef(false);
+  const quality = useRef(preferences.streamQuality);
   const paintedFrames = useRef(0);
   const [frameRate, setFrameRate] = useState(0);
   const [debugCursor, setDebugCursor] = useState<{ x: number; y: number } | null>(null);
+  const [debugBitrate, setDebugBitrate] = useState<number>();
   function send<T extends { action: string; button?: number }>(data: T) {
     if (wire.current?.readyState === WebSocket.OPEN) wire.current.send(JSON.stringify(data));
     else if (visible && data.action === 'paste') {
@@ -325,6 +327,7 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
       const video = new StreamVideo();
       let received = 0;
       let acknowledged = 0;
+      let painted = 0;
       let needsFrame = true;
       let epoch = 0;
       let decoding = false;
@@ -340,7 +343,7 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
       function acknowledge(sequence: number) {
         if (current() && sequence > acknowledged) {
           acknowledged = sequence;
-          connection.send(JSON.stringify({ action: 'ack', sequence }));
+          connection.send(JSON.stringify({ action: 'ack', sequence, painted }));
         }
       }
       function requestFrame() {
@@ -362,6 +365,7 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
       connection.onopen = () => {
         lastMessage = performance.now();
         send({ action: 'priority', active: foreground.current });
+        send({ action: 'quality', ...quality.current });
         if (debug.current) send({ action: 'debug', enabled: true });
         for (const entry of queued.current.splice(0)) {
           if (performance.now() - entry.at < 1750) connection.send(JSON.stringify(entry.data));
@@ -377,6 +381,7 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
           else if (debug.current && 'cursor' in message) {
             const cursor = message.cursor;
             setDebugCursor(current => current?.x === cursor?.x && current?.y === cursor?.y ? current : cursor);
+            if (typeof message.bitrate === 'number') setDebugBitrate(message.bitrate);
           }
           return;
         }
@@ -397,6 +402,7 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
         lock.release();
         setPopups([]);
         setDebugCursor(null);
+        setDebugBitrate(undefined);
         setStatus('Восстановление подключения…');
         retry = setTimeout(connect, 700);
       };
@@ -429,7 +435,10 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
                 }
                 context?.drawImage(frame, 0, 0, width, height, 0, 0, width, height);
               }
-              if (context && debug.current) paintedFrames.current++;
+              if (context) {
+                painted++;
+                if (debug.current) paintedFrames.current++;
+              }
               acknowledge(sequence);
               failures = 0;
               setStatus('');
@@ -466,10 +475,16 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
   }, [window.id, visible]);
 
   useEffect(() => {
+    quality.current = preferences.streamQuality;
+    send({ action: 'quality', ...quality.current });
+  }, [preferences.streamQuality]);
+
+  useEffect(() => {
     debug.current = visible && preferences.streamDebug;
     send({ action: 'debug', enabled: debug.current });
     setFrameRate(0);
     setDebugCursor(null);
+    setDebugBitrate(undefined);
     paintedFrames.current = 0;
     if (!debug.current) return;
     let measured = performance.now();
@@ -563,6 +578,7 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
     {status && <div className="native-status" role="status">{t(status)}</div>}
     {visible && preferences.streamDebug && <Frame className="native-debug" aria-label={t('Отладка стриминга')}>
       {frameRate} FPS · X {debugCursor?.x ?? '—'} · Y {debugCursor?.y ?? '—'}
+      {debugBitrate !== undefined && ` · ${debugBitrate} ${t('кбит/с')}`}
     </Frame>}
     {active && !status && (lock.locked || window.pointerGrab) && <Frame className="native-pointer-lock">
       {lock.locked ? <span role="status">{t('Освободить мышь: Ctrl+Alt+M')}</span> :

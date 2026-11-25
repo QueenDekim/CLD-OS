@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSCloseCode, WSMsgType, web
 from web_library import media_type
-from pacing import FPS_LIMIT
+from stream_quality import AdaptiveBitrate, StreamQuality
 from uploads import UPLOAD_CHUNK, UPLOAD_ID
 from workspace_state import CHUNK, INSTANCE, KEY, SNAPSHOT_LIMIT
 
@@ -457,6 +457,7 @@ async def stream(request):
     wake = asyncio.Event()
     priority = False
     debug = False
+    quality = AdaptiveBitrate()
     patches = operation == 'frame' and request.query.get('patch') == '1'
     video = operation == 'frame' and request.query.get('video') == '1'
     acknowledgements = operation == 'frame' and request.query.get('ack') == '1'
@@ -466,6 +467,7 @@ async def stream(request):
     frame_timeout = 7
     close_code = WSCloseCode.OK
     sent = 0
+    painted = 0
     controls = asyncio.Queue(maxsize=64)
     pending_motion = None
     keyframe = False
@@ -500,6 +502,10 @@ async def stream(request):
                 continue
             frame_start = loop.time()
             wake.clear()
+            if operation == 'frame':
+                fps = quality.quality.fps if priority else min(quality.quality.fps, 8 if acknowledgements else 15)
+                age = frame_start - in_flight[0][2] if in_flight else 0
+                quality.adjust(frame_start, fps, len(in_flight), age)
             if in_flight and frame_start - in_flight[0][2] >= frame_timeout:
                 close_code = WSCloseCode.TRY_AGAIN_LATER
                 break
@@ -518,16 +524,20 @@ async def stream(request):
                       'video': video and priority, 'foreground': priority}
             if operation == 'terminal':
                 sample['offset'] = terminal_offset
+            else:
+                sample['quality'] = {'fps': fps, 'depth': quality.quality.depth, 'bitrate': quality.bitrate}
             if debug and frame_start - cursor_sample >= .1:
                 cursor_sample = frame_start
                 sample['debugPointer'] = True
             data = await asyncio.shield(session.call(sample))
             if sample.pop('debugPointer', False) and debug:
                 async with asyncio.timeout(frame_timeout):
-                    await ws.send_json({'cursor': data.get('cursor')})
+                    await ws.send_json({'cursor': data.get('cursor'), 'bitrate': quality.bitrate})
             if operation == 'frame' and priority:
-                while data.get('pending') and loop.time() - frame_start < .010:
-                    await asyncio.sleep(.002)
+                # A frame that takes longer than one short poll can still be sent in this interval.
+                deadline = frame_start + min(.1, 1 / fps)
+                while data.get('pending') and loop.time() < deadline:
+                    await asyncio.sleep(.003)
                     data = await asyncio.shield(session.call(sample))
             if operation == 'terminal':
                 if data['data']:
@@ -545,8 +555,10 @@ async def stream(request):
                     async with asyncio.timeout(frame_timeout):
                         await ws.send_json({'popups': popups})
                 version = data['version']
+                if priority and data.get('pending'):
+                    continue
                 if data['data']:
-                    delay = last_frame + 1 / FPS_LIMIT - loop.time()
+                    delay = last_frame + 1 / fps - loop.time()
                     if delay > 0:
                         await asyncio.sleep(delay)
                     frame = base64.b64decode(data['data'])
@@ -555,11 +567,12 @@ async def stream(request):
                         bytes_in_flight += len(frame)
                         in_flight.append((sent, len(frame), loop.time()))
                     last_frame = loop.time()
+                    quality.sent += 1
                     async with asyncio.timeout(frame_timeout):
                         await ws.send_bytes(frame)
                 while True:
-                    interval = 1 / FPS_LIMIT if priority else 1 / (8 if acknowledgements else 15)
-                    remaining = frame_start + interval - loop.time()
+                    next_fps = quality.quality.fps if priority else min(quality.quality.fps, 8 if acknowledgements else 15)
+                    remaining = frame_start + 1 / next_fps - loop.time()
                     if remaining <= 0:
                         break
                     with contextlib.suppress(TimeoutError):
@@ -567,7 +580,7 @@ async def stream(request):
                     wake.clear()
 
     async def inputs():
-        nonlocal priority, keyframe, bytes_in_flight, pending_motion, debug
+        nonlocal priority, keyframe, bytes_in_flight, pending_motion, debug, painted
         async for message in ws:
             if message.type == WSMsgType.TEXT and operation != 'audio':
                 try:
@@ -577,8 +590,18 @@ async def stream(request):
                         sequence = payload.get('sequence')
                         if type(sequence) is int and 0 < sequence <= sent:
                             waiting = bytes_in_flight >= 384 * 1024 or len(in_flight) >= 12
+                            acknowledged = 0
                             while in_flight and in_flight[0][0] <= sequence:
-                                bytes_in_flight -= in_flight.popleft()[1]
+                                _, size, transmitted = in_flight.popleft()
+                                bytes_in_flight -= size
+                                acknowledged += 1
+                            if acknowledged:
+                                progress = payload.get('painted')
+                                newly_painted = acknowledged
+                                if type(progress) is int and painted <= progress <= sequence:
+                                    newly_painted = min(acknowledged, progress - painted)
+                                    painted = progress
+                                quality.acknowledge(acknowledged, newly_painted, asyncio.get_running_loop().time() - transmitted)
                             if waiting:
                                 wake.set()
                         continue
@@ -592,6 +615,13 @@ async def stream(request):
                         continue
                     if operation == 'frame' and action == 'debug':
                         debug = payload.get('enabled') is True
+                        continue
+                    if operation == 'frame' and action == 'quality':
+                        settings = StreamQuality.read(payload)
+                        if settings != quality.quality:
+                            quality.configure(settings, asyncio.get_running_loop().time())
+                            keyframe = True
+                            wake.set()
                         continue
                     allowed = ('write', 'resize') if operation == 'terminal' else (
                         'pointer', 'relative-pointer', 'capture-end', 'key', 'focus', 'blur', 'resize', 'paste', 'dismiss')

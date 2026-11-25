@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import time
 
-from pacing import FPS_LIMIT
+from stream_quality import StreamQuality
 
 
 @dataclass(frozen=True)
@@ -18,7 +18,7 @@ class EncoderConfig:
 
 
 NVENC = EncoderConfig((), ('-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p', '-c:v', 'h264_nvenc',
-                          '-preset', 'p1', '-tune', 'ull', '-rc', 'constqp', '-qp', '24', '-zerolatency', '1', '-delay', '0'))
+                          '-preset', 'p1', '-tune', 'ull', '-rc', 'vbr', '-zerolatency', '1', '-delay', '0'))
 SOFTWARE = EncoderConfig((), ('-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p', '-c:v', 'libx264',
                              '-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', '24', '-threads', '2',
                              '-x264-params', 'repeat-headers=1'))
@@ -30,20 +30,22 @@ def candidates():
     for device in sorted(Path('/dev/dri').glob('renderD*')):
         if os.access(device, os.R_OK | os.W_OK):
             yield EncoderConfig(('-vaapi_device', str(device)), ('-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2,format=nv12,hwupload',
-                                                                 '-c:v', 'h264_vaapi', '-qp', '24', '-async_depth', '1'))
+                                                                 '-c:v', 'h264_vaapi', '-async_depth', '1'))
 
 
 class VideoEncoder:
-    def __init__(self, config, size):
+    def __init__(self, config, size, fps=StreamQuality.fps, bitrate=StreamQuality.bitrate):
         self.size = size
         self.config = config
+        self.rate = fps, bitrate
         self.buffer = b''
         self.records, sender = os.pipe()
         try:
             self.process = subprocess.Popen([
                 'ffmpeg', '-nostdin', '-loglevel', 'error', *config.inputs, '-probesize', '32', '-analyzeduration', '0',
-                '-f', 'rawvideo', '-pixel_format', 'bgr0', '-video_size', f'{size[0]}x{size[1]}', '-framerate', str(FPS_LIMIT),
-                '-i', 'pipe:0', '-map', '0:v:0', *config.outputs, '-g', '1', '-bf', '0', '-flush_packets', '1',
+                '-f', 'rawvideo', '-pixel_format', 'bgr0', '-video_size', f'{size[0]}x{size[1]}', '-framerate', str(fps),
+                '-i', 'pipe:0', '-map', '0:v:0', *config.outputs, '-b:v', f'{bitrate}k', '-maxrate', f'{bitrate}k',
+                '-bufsize', f'{max(64, bitrate // 4)}k', '-g', '1', '-bf', '0', '-flush_packets', '1',
                 '-f', 'tee', f'[f=framecrc:flush_packets=1]pipe:{sender}|[f=h264:flush_packets=1]pipe:1',
             ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0, pass_fds=(sender,))
         except OSError:

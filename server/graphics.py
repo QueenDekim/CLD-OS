@@ -15,6 +15,7 @@ from Xlib.ext import composite, xtest
 from frames import Frames
 from keyboard import Keyboard
 from pointer_grabs import PointerGrabs
+from stream_quality import StreamQuality
 from xsurfaces import AuxiliarySurfaces, png_url
 
 
@@ -264,11 +265,11 @@ class Graphics:
             'maxHeight': max(min_height, min(1120, max_height)) if resizable else geometry.height,
         }
 
-    def frame(self, xid, known=None, patches=False, video=None, foreground=False):
+    def frame(self, xid, known=None, patches=False, video=None, foreground=False, quality=StreamQuality()):
         window = self.windows[xid]
         self.surfaces.drain()
         menus = self.surfaces.popup_list(xid, self.decoration_ids, window) if self.surfaces.owner == xid and self.surfaces.mapped else []
-        version, contents, pending = self.frames.poll(xid, known, patches, video, foreground)
+        version, contents, pending = self.frames.poll(xid, known, patches, video, foreground, quality)
         return version, contents, menus, pending
 
     def cursor_position(self, xid):

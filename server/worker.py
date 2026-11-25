@@ -33,6 +33,7 @@ from chooser import FileChooser
 from fonts import Fonts
 from mounts import mounted_media
 from pacing import application_pacing
+from stream_quality import StreamQuality
 from status_notifier import StatusNotifier
 from service_admin import exchange as service_admin
 from service_config import administrator
@@ -656,7 +657,8 @@ class Session:
             encoder = self.stream_settings.encoder() if data.get('video') is True else None
             xid = int(data['id'])
             version, contents, popups, pending = self.graphics.frame(
-                xid, data.get('known'), data.get('patches', False), encoder, data.get('foreground') is True)
+                xid, data.get('known'), data.get('patches', False), encoder, data.get('foreground') is True,
+                StreamQuality.read(data.get('quality', {})))
             frame = {'version': version, 'data': encode(contents) if contents is not None else None, 'popups': popups, 'pending': pending}
             if data.get('debugPointer') is True:
                 frame['cursor'] = self.graphics.cursor_position(xid)

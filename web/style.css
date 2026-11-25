@@ -213,6 +213,9 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .settings-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); gap: 7px; padding: 4px; }
 .settings-pane > [role='tabpanel'] { padding: 4px; }
 .settings-gpu { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; padding: 7px; }
+.stream-quality-fields { display: grid; grid-template-columns: minmax(0, auto) minmax(64px, 100px);
+  align-items: center; gap: 5px 8px; width: max-content; max-width: 100%; }
+.stream-quality-fields input { min-width: 0; width: 100%; }
 .settings-pane fieldset { min-width: 0; margin: 0; padding: 4px 9px 7px; }
 .settings-pane fieldset label { display: inline-flex; align-items: center; gap: 6px; min-height: 18px;
   margin: 2px 15px 5px 0; vertical-align: middle; }

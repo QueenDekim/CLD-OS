@@ -1,6 +1,7 @@
 """Read and encode X11 window frames outside the session's input queue."""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 import io
 import struct
 
@@ -8,7 +9,27 @@ from PIL import Image, ImageChops
 from Xlib import X, display, error
 
 from gpu import SOFTWARE, VideoEncoder
+from stream_quality import StreamQuality
 from xsurfaces import pixels
+
+
+def color_table(components):
+    return [((value >> (8 - bits)) * 255 + ((1 << bits) - 1) // 2) // ((1 << bits) - 1)
+            for bits in components for value in range(256)]
+
+
+PALETTES = {8: color_table((3, 3, 2)), 16: color_table((5, 6, 5))}
+
+
+@dataclass
+class FrameSample:
+    size: tuple
+    raw: bytes
+    version: int
+    depth: int
+    jpeg: tuple | None = None
+    patch: tuple | None = None
+    video: tuple | None = None
 
 
 class Frames:
@@ -31,23 +52,23 @@ class Frames:
         self.running = self.executor.submit(self.capture, xid, *request)
         self.jobs[xid] = (request, self.running)
 
-    def poll(self, xid, known, patches, video, foreground=False):
+    def poll(self, xid, known, patches, video, foreground=False, quality=StreamQuality()):
+        requested = (known, patches, video, quality)
         if job := self.jobs.get(xid):
             request, future = job
             if not future.done():
                 return known, None, True
             del self.jobs[xid]
-            if request == (known, patches, video):
+            if request == requested:
                 version, contents = future.result()
                 self.next_capture()
                 return version, contents, False
-        request = (known, patches, video)
         self.tracked.add(xid)
-        self.waiting[xid] = (request, foreground)
+        self.waiting[xid] = (requested, foreground)
         self.next_capture()
         return known, None, True
 
-    def capture(self, xid, known, patches, video):
+    def capture(self, xid, known, patches, video, quality):
         if not self.connection:
             self.connection = display.Display()
         window = self.connection.create_resource_object('window', xid)
@@ -62,57 +83,71 @@ class Frames:
         except (error.BadMatch, error.BadDrawable, error.BadWindow, AttributeError):
             return known, None
         size = geometry.width, geometry.height
+        if quality.depth != 24:
+            raw = self.image(size, raw).point(PALETTES[quality.depth]).tobytes('raw', 'BGRX')
+        rate = quality.fps, quality.bitrate
+        encoder_key = video, size, rate
+        budget = quality.frame_bytes
         if video is None:
             self.stop_encoder(xid)
             self.encoder_failures.pop(xid, None)
-        use_video = video is not None and self.encoder_failures.get(xid) != (video, size)
+        use_video = video is not None and self.encoder_failures.get(xid) != encoder_key
         if video is SOFTWARE and size[0] * size[1] < 100000:
             use_video = False
-        if not cached or size != cached[0] or raw != cached[1]:
+        if not cached or size != cached.size or raw != cached.raw or quality.depth != cached.depth:
             previous = cached
-            version = cached[2] + 1 if cached else 1
-            cached = [size, raw, version, None, None, None]
+            version = cached.version + 1 if cached else 1
+            cached = FrameSample(size, raw, version, quality.depth)
             self.frames[xid] = cached
-            if (not use_video or video is SOFTWARE) and patches and previous and previous[0] == size and known == previous[2]:
+            if ((not use_video or video is SOFTWARE) and patches and previous and previous.size == size
+                    and previous.depth == quality.depth and known == previous.version):
                 image = self.image(size, raw)
-                box = ImageChops.difference(image, self.image(size, previous[1])).getbbox()
+                box = ImageChops.difference(image, self.image(size, previous.raw)).getbbox()
                 if box:
                     area = (box[2] - box[0]) * (box[3] - box[1])
                     if area < size[0] * size[1] * .6:
                         region = image.crop(box)
-                        compressed = self.encode(region, 'PNG' if area <= 65536 else 'JPEG')
-                        cached[4] = struct.pack('!4sHH', b'CLD1', *box[:2]) + compressed
-        if known == cached[2]:
+                        compressed = self.encode(region, budget, prefer_png=area <= 65536)
+                        cached.patch = budget, struct.pack('!4sHH', b'CLD1', *box[:2]) + compressed
+        if known == cached.version:
             return known, None
-        if (not use_video or video is SOFTWARE) and patches and known == cached[2] - 1 and cached[4] is not None:
-            return cached[2], cached[4]
+        if ((not use_video or video is SOFTWARE) and patches and known == cached.version - 1
+                and cached.patch and cached.patch[0] == budget):
+            return cached.version, cached.patch[1]
         if use_video:
             try:
                 encoder = self.encoders.get(xid)
-                if not encoder or encoder.size != size or encoder.config != video:
+                if not encoder or (encoder.config, encoder.size, encoder.rate) != encoder_key:
                     self.stop_encoder(xid)
-                    encoder = self.encoders[xid] = VideoEncoder(video, size)
-                if cached[5] is None or cached[5][0] != video:
-                    cached[5] = (video, struct.pack('!4sHH', b'CLV1', *size) + encoder.encode(raw))
-                return cached[2], cached[5][1]
+                    encoder = self.encoders[xid] = VideoEncoder(video, size, *rate)
+                if cached.video is None or cached.video[0] != encoder_key:
+                    cached.video = encoder_key, struct.pack('!4sHH', b'CLV1', *size) + encoder.encode(raw)
+                return cached.version, cached.video[1]
             except (OSError, ValueError, IndexError):
                 self.stop_encoder(xid)
-                self.encoder_failures[xid] = (video, size)
-        if cached[3] is None:
-            cached[3] = self.encode(self.image(size, raw), 'JPEG')
-        return cached[2], cached[3]
+                self.encoder_failures[xid] = encoder_key
+        if cached.jpeg is None or cached.jpeg[0] != budget:
+            cached.jpeg = budget, self.encode(self.image(size, raw), budget)
+        return cached.version, cached.jpeg[1]
 
     @staticmethod
     def image(size, raw):
         return Image.frombytes('RGB', size, raw, 'raw', 'BGRX')
 
     @staticmethod
-    def encode(image, encoding):
-        output = io.BytesIO()
-        if encoding == 'PNG':
+    def encode(image, budget, prefer_png=False):
+        if prefer_png:
+            output = io.BytesIO()
             image.save(output, 'PNG', compress_level=1)
-        else:
-            image.save(output, 'JPEG', quality=72 if image.width * image.height > 480000 else 78)
+            if output.tell() <= budget:
+                return output.getvalue()
+        quality = 72 if image.width * image.height > 480000 else 78
+        for attempt in range(3):
+            output = io.BytesIO()
+            image.save(output, 'JPEG', quality=quality)
+            if output.tell() <= budget or quality == 8 or attempt == 2:
+                break
+            quality = max(8, min(quality - 1, int(quality * budget / output.tell())))
         return output.getvalue()
 
     def retain(self, windows):

@@ -3,14 +3,18 @@ import type { ReactNode } from 'react';
 import { translate } from './locale';
 import { darkTheme } from './theme';
 
+export type StreamQuality = { fps: number; depth: number; bitrate: number; adaptive: boolean };
+
 export type Preferences = {
   language: 'ru' | 'en'; theme: 'light' | 'dark'; text: number; icons: number;
   wallpaper: 'default' | 'teal' | 'navy' | 'custom'; picture: string; wallpaperId?: string; explorer: 'icons' | 'details';
   streamDebug: boolean;
+  streamQuality: StreamQuality;
 };
 
 export const defaults: Preferences = {
   language: 'ru', theme: 'light', text: 100, icons: 100, wallpaper: 'default', picture: '', explorer: 'icons', streamDebug: false,
+  streamQuality: { fps: 30, depth: 24, bitrate: 6000, adaptive: false },
 };
 const Ui = createContext({ preferences: defaults, t: (text: string) => text, update: (_values: Partial<Preferences>): boolean => true });
 export const useUi = () => useContext(Ui);
@@ -19,6 +23,7 @@ function read(key: string): Preferences {
   try {
     const saved = JSON.parse(localStorage.getItem(key) || '{}');
     return { ...defaults, ...saved,
+      streamQuality: { ...defaults.streamQuality, ...saved.streamQuality },
       text: Math.max(85, Math.min(135, Number(saved.text) || 100)), icons: Math.max(70, Math.min(150, Number(saved.icons) || 100)) };
   } catch { return defaults; }
 }

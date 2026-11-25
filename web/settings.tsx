@@ -7,9 +7,11 @@ import { Checkbox } from '@react95/core/Checkbox';
 import { Tabs } from '@react95/core/Tabs';
 import { Tab } from '@react95/core/Tab';
 import { Tooltip } from '@react95/core/Tooltip';
+import { Dropdown } from '@react95/core/Dropdown';
 import { Winhlp324001 } from '@react95/icons/Winhlp324001';
-import { Button, Frame } from './design';
+import { Button, Frame, TextInput } from './design';
 import { defaults, useUi } from './preferences';
+import type { StreamQuality } from './preferences';
 import { errorText, rpc } from './api';
 import { Icon } from './icons';
 import { DesktopDialog, ErrorAlert } from './dialog';
@@ -40,6 +42,15 @@ async function wallpaperPicture(file: File) {
 
 export function SettingsPane({ home, instance }: { home: string; instance?: string }) {
   const { preferences, update, t } = useUi();
+  const quality = preferences.streamQuality;
+  const [bitrate, setBitrate] = useState(String(quality.bitrate));
+  useEffect(() => setBitrate(String(quality.bitrate)), [quality.bitrate]);
+  function updateQuality(next: Partial<StreamQuality>) { update({ streamQuality: { ...quality, ...next } }); }
+  function saveBitrate() {
+    const value = /^\d+$/.test(bitrate) ? Math.max(256, Math.min(24000, Number(bitrate))) : quality.bitrate;
+    setBitrate(String(value));
+    if (value !== quality.bitrate) updateQuality({ bitrate: value });
+  }
   const [tab, setTab, tabReady] = useWindowState(instance, 'tab', 'Интерфейс');
   const [pictures, setPictures] = useState<string[]>([]);
   const [problem, setProblem] = useState('');
@@ -134,6 +145,20 @@ export function SettingsPane({ home, instance }: { home: string; instance?: stri
           }}>{t(uploading ? 'Загрузка…' : 'Перетащите PNG, JPEG или WebP сюда')}</Frame>
       </Frame></Tab>
       <Tab title={t('Стриминг')}><Frame className="settings-gpu">
+        <Frame className="stream-quality-fields">
+          <label htmlFor="stream-depth">{t('Битность цвета')}</label>
+          <Dropdown id="stream-depth" options={['24', '16', '8']} value={String(quality.depth)}
+            onChange={event => updateQuality({ depth: Number(event.currentTarget.value) })}/>
+          <label htmlFor="stream-fps">{t('Лимит кадров (FPS)')}</label>
+          <Dropdown id="stream-fps" options={Array.from({ length: 26 }, (_, index) => String(5 + index))}
+            value={String(quality.fps)} onChange={event => updateQuality({ fps: Number(event.currentTarget.value) })}/>
+          <label htmlFor="stream-bitrate">{t('Битрейт (кбит/с)')}</label>
+          <TextInput id="stream-bitrate" type="number" min={256} max={24000} value={bitrate}
+            onChange={event => setBitrate(event.currentTarget.value)} onBlur={saveBitrate}
+            onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }}/>
+        </Frame>
+        <Checkbox label={t('Адаптивный битрейт')} checked={quality.adaptive}
+          onChange={event => updateQuality({ adaptive: event.currentTarget.checked })}/>
         <Checkbox label={t('GPU-ускорение стриминга')} checked={graphics?.enabled ?? false} disabled={!graphics?.available || changingGraphics}
           onChange={event => void configureGraphics(event.currentTarget.checked)}/>
         <Checkbox label={t('Отладка стриминга')} checked={preferences.streamDebug}

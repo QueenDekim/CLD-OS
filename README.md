@@ -38,9 +38,11 @@ The speaker button connects the browser to the workspace's PulseAudio stream. Th
 
 ### Streaming
 
-The foreground window streams at up to 30 frames per second. The optional MangoHud package also caps compatible OpenGL and Vulkan applications at 30 FPS. Capture and encoding run separately from input. The stream can send changed regions, bound the frame backlog using acknowledgements, and recover from stalled decoding or connections.
+In **WebGUI Settings → Streaming**, set the foreground cap from 5 to 30 FPS, the color depth to 24, 16, or 8 bits, and the target bitrate from 256 to 24,000 kbps. Color depth controls the precision of the pixels before compression. The optional MangoHud package caps compatible OpenGL and Vulkan applications at 30 FPS on the host.
 
-Enable **Streaming debug overlay** in **WebGUI Settings → Streaming** to see each native stream's painted frame rate and X11 cursor coordinates in pixels relative to the application window.
+**Adaptive bitrate** uses frame acknowledgements and browser rendering progress to lower the encoding target when frames start backing up. It gradually raises the target toward the configured rate after delivery recovers. The frame cap sets an upper bound. Actual frame rate depends on the application, encoder, and connection. Capture and encoding run separately from input, and the stream can send changed regions and recover from stalled decoding or connections.
+
+Enable **Streaming debug overlay** to see each native stream's painted frame rate, target bitrate, and X11 cursor coordinates in pixels relative to the application window.
 
 The package depends on FFmpeg. For supported foreground streams, H.264 uses NVENC or VA-API when **WebGUI Settings → Streaming → GPU acceleration for streaming** is enabled, and uses `libx264` for software encoding. The GPU option defaults to enabled when a working hardware encoder is detected. JPEG and changed-region updates cover cases where video encoding or WebCodecs decoding is unavailable and small or localized updates suit still-frame capture.
 

@@ -102,6 +102,8 @@ const en: Record<string, string> = {
   'Не удалось сохранить ассоциацию': 'Could not save the association',
   'Полноэкранный режим': 'Full screen', 'Выйти из полноэкранного режима': 'Exit full screen',
   'Отладка стриминга': 'Streaming debug overlay',
+  'Битность цвета': 'Color depth', 'Лимит кадров (FPS)': 'Frame rate limit (FPS)',
+  'Битрейт (кбит/с)': 'Bitrate (kbps)', 'Адаптивный битрейт': 'Adaptive bitrate', 'кбит/с': 'kbps',
 };
 
 export function translate(language: 'ru' | 'en', text: string): string {
