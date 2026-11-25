@@ -7,8 +7,10 @@ import fcntl
 import json
 import os
 from pathlib import Path
+from io import BytesIO
 import platform
 import pty
+import re
 import secrets
 import shlex
 import shutil
@@ -19,8 +21,10 @@ import struct
 import subprocess
 import tempfile
 import termios
+import time
 
 import gi
+from PIL import Image
 from graphics import Graphics
 from gpu import StreamSettings
 from app_icons import AppIcons
@@ -36,6 +40,7 @@ from uploads import UPLOAD_ID, Uploads, rename_noreplace
 from web_library import Media, library
 from desktop_shortcuts import desktop_shortcuts
 from window_positions import window_positions
+from wallpapers import wallpapers
 from Xlib.error import DisplayError, XError
 
 gi.require_version('Gio', '2.0')
@@ -43,6 +48,10 @@ from gi.repository import Gio, GLib
 
 FILE_LIMIT = 4 * 1024 * 1024
 MESSAGE_LIMIT = 8 * 1024 * 1024
+
+
+def valid_launch_id(value):
+    return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{32}', value) is not None
 
 
 def encode(data):
@@ -64,6 +73,24 @@ def file_path(data, key='path'):
     return path
 
 
+def host_identity(home):
+    os_name = platform.freedesktop_os_release().get('PRETTY_NAME', 'Linux')
+    picture = None
+    for file in (Path('/var/lib/AccountsService/icons') / os.environ['USER'], Path(home) / '.face', Path(home) / '.face.icon'):
+        try:
+            with Image.open(file) as image:
+                if image.width * image.height > 16_000_000:
+                    continue
+                image.thumbnail((64, 64))
+                output = BytesIO()
+                image.convert('RGBA').save(output, format='PNG')
+                picture = 'data:image/png;base64,' + encode(output.getvalue())
+                break
+        except (OSError, ValueError, Image.DecompressionBombError):
+            continue
+    return {'os': os_name, 'avatar': picture}
+
+
 class Session:
     def __init__(self, directory):
         self.directory = directory
@@ -80,6 +107,10 @@ class Session:
         self.jobs = {}
         self.commands = []
         self.applications = {}
+        self.launches = {}
+        self.sudo_launches = {}
+        self.closing_windows = {}
+        self.terminal_history = {}
         self.frame_pacing = application_pacing()
         self.exited_terminals = set()
         self.home = os.environ['HOME']
@@ -98,6 +129,7 @@ class Session:
         self.applications = {app.get_id(): app for app in Gio.AppInfo.get_all() if app.get_id() and app.should_show()}
         records = [{'id': key, 'name': app.get_display_name(), 'description': app.get_description() or '',
                     'terminal': app.get_boolean('Terminal'), 'wmClass': app.get_startup_wm_class() or app.get_executable(),
+                    'categories': (app.get_categories() or '').strip(';').split(';'),
                     'icon': self.icons.get(icon.to_string() if (icon := app.get_icon()) else None)}
                    for key, app in self.applications.items() if isinstance(app, Gio.DesktopAppInfo)]
         return sorted(records, key=lambda app: app['name'].casefold())
@@ -141,6 +173,10 @@ class Session:
             self.apps()
             app = self.applications[data['id']]
             files = []
+        if data.get('sudo') is True:
+            if files or not isinstance(app, Gio.DesktopAppInfo) or app.get_boolean('Terminal'):
+                raise ValueError('Запуск через sudo доступен для графических программ')
+            return self.launch_with_sudo(app, data)
         self.display()
         context = Gio.AppLaunchContext()
         for key in ('DISPLAY', 'XAUTHORITY', 'XDG_SESSION_TYPE', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS',
@@ -149,8 +185,86 @@ class Session:
             context.setenv(key, os.environ[key])
         for key, value in self.frame_pacing.items():
             context.setenv(key, value)
-        if not app.launch(files, context):
+        launch_id = data.get('launchId')
+        if not valid_launch_id(launch_id) or not isinstance(app, Gio.DesktopAppInfo):
+            if not app.launch(files, context):
+                raise RuntimeError('Приложение не запустилось')
+            return
+        pids = []
+        if not app.launch_uris_as_manager([file.get_uri() for file in files], context,
+                GLib.SpawnFlags.SEARCH_PATH, None, None, lambda _app, pid, *_: pids.append(pid), None):
             raise RuntimeError('Приложение не запустилось')
+        self.track_launch(launch_id, app, pids)
+
+    def track_launch(self, identifier, app, pids):
+        if not valid_launch_id(identifier):
+            return
+        if len(self.launches) >= 64:
+            self.launches.pop(next(iter(self.launches)))
+        keys = [app.get_id(), app.get_executable()]
+        if isinstance(app, Gio.DesktopAppInfo):
+            keys.append(app.get_startup_wm_class())
+        self.launches[identifier] = {
+            'id': identifier, 'title': app.get_display_name(), 'app': app.get_id(), 'pids': pids,
+            'classes': [Path(value).name.lower().removesuffix('.desktop') for value in keys if value],
+            'existing': list(self.graphics.windows), 'since': time.monotonic(),
+        }
+
+    def launch_updates(self, windows):
+        for identifier, (process, errors) in list(self.sudo_launches.items()):
+            record = self.launches.get(identifier)
+            status = process.poll()
+            if status is None and record and process.pid not in {window.get('pid') for window in windows}:
+                continue
+            self.sudo_launches.pop(identifier)
+            with errors:
+                if status and record:
+                    reason = os.pread(errors.fileno(), 2048, 0).decode(errors='replace').strip()
+                    record['error'] = reason or f'sudo: {status}'
+        cutoff = time.monotonic() - 120
+        self.launches = {key: item for key, item in self.launches.items() if item['since'] >= cutoff}
+        return list(self.launches.values())
+
+    def launch_with_sudo(self, app, data):
+        password = data.get('password')
+        if password is not None and (not isinstance(password, str) or not 0 < len(password.encode()) <= 1024
+                                     or any(ch in password for ch in '\n\r\0')):
+            raise ValueError('Недопустимый пароль sudo')
+        arguments = shlex.split(app.get_string('Exec') or '')
+        arguments = [argument.replace('%%', '%') for argument in arguments
+                     if not re.fullmatch(r'%[fFuUdDnNickvm]', argument)]
+        if not arguments or not arguments[0] or any('%' in argument for argument in arguments):
+            raise ValueError('Эту команду запуска sudo обработать нельзя')
+        self.commands = [process for process in self.commands if process.poll() is None]
+        if len(self.commands) >= 32:
+            raise RuntimeError('Открыто слишком много программ')
+        self.display()
+        with tempfile.TemporaryFile() as errors:
+            process = subprocess.Popen(
+                ['/usr/bin/sudo', '-H', *(['-S', '-p', ''] if password is not None else ['-n']),
+                 '--', *arguments], stdin=subprocess.PIPE if password is not None else subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=errors, env={**os.environ, 'LC_ALL': 'C'},
+                cwd=app.get_string('Path') or self.home)
+            if password is not None:
+                with contextlib.suppress(BrokenPipeError):
+                    with process.stdin:
+                        process.stdin.write(password.encode() + b'\n')
+            try:
+                status = process.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                self.commands.append(process)
+                identifier = data.get('launchId')
+                self.track_launch(identifier, app, [process.pid])
+                if valid_launch_id(identifier):
+                    self.sudo_launches[identifier] = (process, os.fdopen(os.dup(errors.fileno()), 'rb'))
+                return None
+            if status == 0:
+                self.track_launch(data.get('launchId'), app, [process.pid])
+                return None
+            reason = os.pread(errors.fileno(), 2048, 0).decode(errors='replace').strip()
+            if password is None and 'a password is required' in reason:
+                return {'passwordRequired': True}
+            raise RuntimeError(reason or f'sudo: {status}')
 
     def launch_command(self, data):
         command = data['command']
@@ -181,7 +295,7 @@ class Session:
                         continue
                     record = {'name': os.fsencode(entry.name).decode(errors='replace'), 'path': entry.path,
                               'directory': directory, 'size': info.st_size, 'mode': stat.filemode(info.st_mode)}
-                    if data.get('picker') and not directory:
+                    if not directory:
                         kind, _ = Gio.content_type_guess(entry.name, None)
                         record['mime'] = Gio.content_type_get_mime_type(kind)
                     entries.append(record)
@@ -228,7 +342,12 @@ class Session:
             rename_noreplace(path, destination)
         elif action == 'delete':
             if not path.is_symlink() and path.is_dir():
-                path.rmdir()
+                if data.get('recursive') is True:
+                    if path.resolve() in (Path('/'), Path(self.home).resolve()) or path.is_mount():
+                        raise ValueError('Системную точку монтирования или домашнюю папку удалить нельзя')
+                    shutil.rmtree(path)
+                else:
+                    path.rmdir()
             else:
                 path.unlink()
         elif action == 'chmod':
@@ -280,19 +399,32 @@ class Session:
             os.set_blocking(fd, False)
             identifier = secrets.token_hex(12)
             self.terminals[identifier] = (pid, fd)
+            self.terminal_history[identifier] = (0, bytearray())
             return identifier
         identifier = data['id']
         pid, fd = self.terminals[identifier]
         if action == 'read':
+            offset, history = self.terminal_history[identifier]
+            cursor = data.get('offset', 0)
+            if type(cursor) is not int or cursor < 0:
+                raise ValueError('Недопустимая позиция терминала')
             try:
-                return {'data': encode(os.read(fd, 65536)), 'closed': False}
+                history.extend(os.read(fd, 65536))
             except BlockingIOError:
-                return {'data': '', 'closed': False}
+                pass
             except OSError as exc:
                 if exc.errno != errno.EIO:
                     raise
                 self.terminal('close', data)
                 return {'data': '', 'closed': True}
+            excess = len(history) - 256 * 1024
+            if excess > 0:
+                del history[:excess]
+                offset += excess
+                self.terminal_history[identifier] = (offset, history)
+            start = min(len(history), max(0, cursor - offset))
+            contents = history[start:start + 65536]
+            return {'data': encode(contents), 'offset': offset + start + len(contents), 'closed': False}
         if action == 'write':
             chunk = base64.b64decode(data['data'], validate=True)
             if len(chunk) > 65536:
@@ -304,6 +436,7 @@ class Session:
             fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', height, width, 0, 0))
         elif action == 'close':
             self.terminals.pop(identifier)
+            self.terminal_history.pop(identifier, None)
             os.close(fd)
             try:
                 os.killpg(pid, signal.SIGHUP)
@@ -397,6 +530,9 @@ class Session:
             raise ValueError('Неизвестная настройка графики')
         if operation == 'launch':
             return self.launch(data)
+        if operation == 'launch-status':
+            self.launches.pop(data.get('id'), None)
+            return None
         if operation == 'run':
             return self.launch_command(data)
         if operation in ('windows', 'desktop'):
@@ -404,7 +540,9 @@ class Session:
             self.audio.observe_windows(set(self.graphics.app_pids.values()))
             self.prune_window_positions()
             if operation == 'desktop':
-                return {'windows': windows, 'choosers': self.chooser.perform('list', {}) if self.chooser else []}
+                self.closing_windows = {xid: entry for xid, entry in self.closing_windows.items() if xid in self.graphics.windows}
+                return {'windows': windows, 'launches': self.launch_updates(windows), 'closing': list(self.closing_windows.items()),
+                        'choosers': self.chooser.perform('list', {}) if self.chooser else []}
             return windows
         if operation == 'window-positions':
             saved = window_positions(self.home, action, data)
@@ -421,6 +559,8 @@ class Session:
             return library(self.home, action, data)
         if operation == 'desktop-shortcuts':
             return desktop_shortcuts(self.home, action, data)
+        if operation == 'wallpapers':
+            return wallpapers(self.home, action, data)
         if operation == 'media':
             value = self.media.call(action, data)
             return encode(value) if isinstance(value, bytes) else value
@@ -433,7 +573,12 @@ class Session:
             version, contents, popups, pending = self.graphics.frame(int(data['id']), data.get('known'), data.get('patches', False), encoder)
             return {'version': version, 'data': encode(contents) if contents is not None else None, 'popups': popups, 'pending': pending}
         if operation == 'window':
-            return self.graphics.control(int(data['id']), action, data)
+            xid = int(data['id'])
+            value = self.graphics.control(xid, action, data)
+            if action == 'close':
+                self.closing_windows[xid] = {'title': self.graphics.windows[xid].get_wm_name() or 'Приложение',
+                                             'started': int(time.time() * 1000)}
+            return value
         if operation == 'audio':
             if action == 'open':
                 self.display()
@@ -509,7 +654,10 @@ class Session:
             output.close()
         for process in self.commands:
             if process.poll() is None:
-                process.terminate()
+                with contextlib.suppress(OSError):
+                    process.terminate()
+        for _, output in self.sudo_launches.values():
+            output.close()
         self.graphics.close()
         if self.dbus:
             if self.notifier:
@@ -545,6 +693,7 @@ if __name__ == '__main__':
 
             try:
                 reply({'ok': {'username': os.environ['USER'], 'home': session.home, 'host': socket.gethostname(),
+                              **host_identity(session.home),
                               'admin': administrator(os.getuid())}})
                 while raw := requests.readline(MESSAGE_LIMIT + 1):
                     if len(raw) > MESSAGE_LIMIT or not raw.endswith(b'\n'):

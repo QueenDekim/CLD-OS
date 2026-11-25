@@ -1,4 +1,5 @@
 import { Modal } from '@react95/core/Modal';
+import { Alert } from '@react95/core/Alert';
 import { createPortal } from 'react-dom';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
@@ -9,6 +10,7 @@ export type DialogRequest = {
   title: string;
   message?: string;
   label?: string;
+  inputType?: 'password';
   initial?: string;
   confirmText?: string;
   dismissText?: string;
@@ -19,6 +21,18 @@ export type DialogRequest = {
 
 export function DesktopDialog({ request, close }: { request?: DialogRequest; close: () => void }) {
   return request ? <DialogWindow key={request.title} request={request} close={close}/> : null;
+}
+
+export function ErrorAlert({ message, close }: { message: string; close: () => void }) {
+  const { t } = useUi();
+  return createPortal(<Frame className="dialog-backdrop">
+    <Alert role="alertdialog" aria-modal="true" title={t('Ошибка')} className="desktop-dialog" type="error"
+      message={t(message)} hasWindowButton={false} dragOptions={{ disabled: true }}
+      titleBarOptions={<TitleBar.Close aria-label={t('Закрыть')} onClick={close}/>}
+      buttons={[{ value: 'OK', onClick: close }]} onKeyDown={event => {
+        if (event.key === 'Escape') { event.stopPropagation(); close(); }
+      }}/>
+  </Frame>, document.body);
 }
 
 function DialogWindow({ request, close }: { request: DialogRequest; close: () => void }) {
@@ -33,7 +47,8 @@ function DialogWindow({ request, close }: { request: DialogRequest; close: () =>
           event.preventDefault(); event.stopPropagation(); close(); request.confirm?.(value);
         }}>
           {request.message && <div>{t(request.message)}</div>}
-          {request.label && <label>{t(request.label)}<TextInput required autoFocus fullWidth value={value} onChange={event => setValue(event.target.value)}/></label>}
+          {request.label && <label>{t(request.label)}<TextInput required autoFocus fullWidth type={request.inputType}
+            autoComplete={request.inputType === 'password' ? 'off' : undefined} value={value} onChange={event => setValue(event.target.value)}/></label>}
           {request.children}
           <Frame className="dialog-actions">
             {request.confirm && <Button type="submit" autoFocus={!request.label}>{t(request.confirmText || 'OK')}</Button>}

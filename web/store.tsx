@@ -120,6 +120,18 @@ export function StoreFrame({ appId, url, title, home, visible, playback, onUnsup
     function receive(event: MessageEvent) {
       if (event.origin !== origin || event.source !== iframe.current?.contentWindow) return;
       if (event.data?.kind === 'cld:ready') { setReady(true); sendSettings(); }
+      if (appId === 'store:character-map' && event.data?.kind === 'cld:fonts') {
+        const reply = (data: object, transfers: Transferable[] = []) =>
+          iframe.current?.contentWindow?.postMessage({ kind: 'cld:fonts-result', ...data }, origin, transfers);
+        const id = event.data.id;
+        if (id === undefined) void rpc('fonts', { action: 'list' }).then(fonts => reply({ fonts }), error => reply({ error: errorText(error) }));
+        else if (typeof id === 'string' && /^[0-9a-f]{24}$/.test(id)) {
+          void fetch(`/api/font/${id}`).then(response => {
+            if (!response.ok) throw new Error('Не удалось загрузить шрифт');
+            return response.arrayBuffer();
+          }).then(buffer => reply({ id, buffer }, [buffer]), error => reply({ id, error: errorText(error) }));
+        }
+      }
       if (visible && appId === 'store:media-player' && event.data?.kind === 'cld:open-media') setPicker(true);
       if (visible && editsDocument && event.data?.kind === 'cld:document' && !pendingDocument.current) {
         const { id, action, name, contents } = event.data;

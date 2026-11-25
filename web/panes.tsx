@@ -1,14 +1,17 @@
 import { Button, Frame, TextInput } from './design';
 import { RadioButton } from '@react95/core/RadioButton';
+import { Tabs } from '@react95/core/Tabs';
+import { Tab } from '@react95/core/Tab';
+import { Cursor } from '@react95/core/Cursor';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import { errorText, rpc, stream, toBase64 } from './api';
+import { errorText, rpc, stream, subscribe, toBase64 } from './api';
 import type { Identity, InstalledApp, NativeSize, NativeWindow, PopupSurface } from './api';
 import { Icon, applicationIcon } from './icons';
-import { DesktopDialog } from './dialog';
+import { DesktopDialog, ErrorAlert } from './dialog';
 import type { DialogRequest } from './dialog';
 import { NativeOverlay } from './native-overlays';
 import { ContextMenu } from './context-menu';
@@ -29,20 +32,34 @@ function surfaceView(canvas: HTMLCanvasElement) {
 }
 
 
-export function Applications({ apps, onLaunch, onRefresh, onShortcut, chooseLabel }: {
+const appCategories = [
+  ['AudioVideo', 'Мультимедиа'], ['Development', 'Разработка'], ['Education', 'Образование'],
+  ['Game', 'Игры'], ['Graphics', 'Графика'], ['HealthFitness', 'Здоровье'], ['Network', 'Интернет'],
+  ['Office', 'Офис'], ['Science', 'Наука'], ['Settings', 'Настройки'], ['System', 'Системные'], ['Utility', 'Стандартные программы'],
+] as const;
+const groupsFor = (app: InstalledApp) => app.categories ?? ({
+  'store:media-player': ['AudioVideo'], 'store:paint': ['Graphics'],
+}[app.id] ?? (app.store ? ['Utility'] : []));
+
+export function Applications({ apps, onLaunch, onRefresh, onShortcut, onSudo, chooseLabel }: {
   apps: InstalledApp[]; onLaunch: (app: InstalledApp) => void; onRefresh: () => void;
-  onShortcut?: (target: ShortcutTarget) => void; chooseLabel?: string;
+  onShortcut?: (target: ShortcutTarget) => void; onSudo?: (app: InstalledApp) => void; chooseLabel?: string;
 }) {
   const { t } = useUi();
   const [search, setSearch] = useState('');
   const [selection, select] = useState<string>();
+  const [group, setGroup] = useState('all');
   const [menu, setMenu] = useState<MenuState>();
   const close = useCallback(() => setMenu(undefined), []);
-  const filtered = apps.filter(app => `${app.name} ${app.id}`.toLowerCase().includes(search.trim().toLowerCase()));
+  const other = (app: InstalledApp) => !appCategories.some(([id]) => groupsFor(app).includes(id));
+  const available = appCategories.filter(([id]) => apps.some(app => groupsFor(app).includes(id)));
+  const groups: (readonly [string, string])[] = [['all', 'Все'], ...available, ...(apps.some(other) ? [['other', 'Прочие'] as const] : [])];
+  const active = groups.find(([id]) => id === group) ?? groups[0];
+  const filtered = apps.filter(app => (active[0] === 'all' || (active[0] === 'other' ? other(app) : groupsFor(app).includes(active[0]))) &&
+    `${app.name} ${app.id}`.toLowerCase().includes(search.trim().toLowerCase()));
   const chosen = chooseLabel && filtered.find(app => app.id === selection);
-  return <section className="pane">
-    <div className="control-strip"><TextInput aria-label={t('Поиск программ')} placeholder={t('Найти программу')} value={search} onChange={event => setSearch(event.target.value)} fullWidth/><Button onClick={onRefresh}>{t('Обновить')}</Button></div>
-    <div className="inset fill scroll app-list">
+  function listing() {
+    return <div className="inset fill scroll app-list">
       {filtered.map(app => {
         const shortcut: ShortcutTarget = { kind: 'program', target: app.id, label: app.name };
         return <Button key={app.id} title={app.description || app.id} aria-pressed={selection === app.id}
@@ -53,13 +70,23 @@ export function Applications({ apps, onLaunch, onRefresh, onShortcut, chooseLabe
           event.preventDefault(); select(app.id);
           setMenu({ x: event.clientX, y: event.clientY, title: app.name, commands: [
             { label: chooseLabel || 'Открыть', icon: <Icon name={applicationIcon(app)} source={app.icon} size={16}/>, action: () => onLaunch(app) },
+            ...(onSudo && !app.url && !app.terminal ? [{ label: 'Запуск с правами sudo', icon: <Icon name="groups" size={16}/>,
+              action: () => onSudo(app) }] : []),
             ...(onShortcut ? [{ label: 'Создать ярлык на рабочем столе', icon: <Icon name="shortcut" size={16}/>,
               action: () => onShortcut(shortcut) }] : []),
           ] });
         }}><Icon name={applicationIcon(app)} source={app.icon} size={30}/><span><strong>{app.name}</strong><small>{app.description || app.id}</small></span></Button>;
       })}
       {!filtered.length && <p className="empty">{t(search ? 'Ничего не найдено' : 'Установленные приложения появятся здесь')}</p>}
-    </div>
+    </div>;
+  }
+  return <section className="pane tab-pane">
+    <div className="control-strip"><TextInput aria-label={t('Поиск программ')} placeholder={t('Найти программу')} value={search}
+      onChange={event => setSearch(event.target.value)} fullWidth/><Button onClick={onRefresh}>{t('Обновить')}</Button></div>
+    <Tabs key={groups.map(([, label]) => t(label)).join('|')} className="shell-tabs" aria-label={t('Группы программ')} defaultActiveTab={t(active[1])}
+      onChange={label => { setGroup(groups.find(([, name]) => t(name) === label)?.[0] ?? 'all'); select(undefined); }}>
+      {groups.map(([id, title]) => <Tab key={id} title={t(title)}>{id === active[0] && listing()}</Tab>)}
+    </Tabs>
     <div className="status">{t(`Программ: ${filtered.length}`)}</div>
     {chooseLabel && <Frame className="dialog-actions"><Button disabled={!chosen} onClick={() => { if (chosen) onLaunch(chosen); }}>
       {t(chooseLabel)}</Button></Frame>}
@@ -72,6 +99,7 @@ export function TerminalPane({ id, account }: { id: string; account: string }) {
   const { t, preferences } = useUi();
   const terminalRef = useRef<Terminal>();
   const resizeRef = useRef<() => void>();
+  const pasteRef = useRef<(text: string) => void>();
   const [notice, setNotice] = useState('Подключение…');
   const [menu, setMenu] = useState<MenuState>();
   const [picker, setPicker] = useState(false);
@@ -82,6 +110,14 @@ export function TerminalPane({ id, account }: { id: string; account: string }) {
   });
   const closeMenu = useCallback(() => setMenu(undefined), []);
   const closePicker = useCallback(() => setPicker(false), []);
+  async function copy() {
+    try { if (terminalRef.current?.hasSelection()) await navigator.clipboard.writeText(terminalRef.current.getSelection()); }
+    catch (error) { setNotice(errorText(error)); }
+  }
+  async function paste() {
+    try { const text = await navigator.clipboard.readText(); terminalRef.current?.focus(); pasteRef.current?.(text); }
+    catch (error) { setNotice(errorText(error)); }
+  }
   useEffect(() => {
     if (terminalRef.current) {
       terminalRef.current.options.fontSize = Math.round(14 * preferences.text / 100);
@@ -99,6 +135,8 @@ export function TerminalPane({ id, account }: { id: string; account: string }) {
     let connection: WebSocket;
     let disposed = false;
     let ended = false;
+    let offset = 0;
+    let nextOffset = 0;
     let retry: ReturnType<typeof setTimeout>;
     const send = (data: object) => { if (connection?.readyState === WebSocket.OPEN) connection.send(JSON.stringify(data)); };
     const resize = () => { fit.fit(); send({ action: 'resize', cols: terminal.cols, rows: terminal.rows }); };
@@ -107,14 +145,35 @@ export function TerminalPane({ id, account }: { id: string; account: string }) {
       if (!disposed) { terminal.options.fontFamily = `"${font}", monospace`; resize(); }
     }, error => { if (!disposed) setNotice(errorText(error)); });
     const keys = terminal.onData(data => send({ action: 'write', data: toBase64(new TextEncoder().encode(data)) }));
+    pasteRef.current = text => terminal.paste(text);
+    terminal.attachCustomKeyEventHandler(event => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return true;
+      if (event.code === 'KeyC' && (terminal.hasSelection() || event.shiftKey || event.metaKey)) {
+        if (event.type === 'keydown' && !event.repeat) { event.preventDefault(); void copy(); }
+        return false;
+      }
+      if (event.code === 'KeyV') {
+        if (event.type === 'keydown' && event.shiftKey) { event.preventDefault(); void paste(); }
+        // Normal Ctrl+V reaches the textarea as a trusted paste event.
+        return false;
+      }
+      return true;
+    });
+    const clipboard = (event: ClipboardEvent) => {
+      const text = event.clipboardData?.getData('text/plain');
+      if (text === undefined) return;
+      event.preventDefault(); event.stopImmediatePropagation(); terminal.paste(text);
+    };
+    element.addEventListener('paste', clipboard, true);
     const observer = new ResizeObserver(() => { if (element.clientWidth && element.clientHeight) resize(); });
     observer.observe(element);
     function connect() {
-      connection = stream('terminal', id);
+      connection = stream('terminal', id, { history: '1', offset: String(offset) });
       connection.onopen = () => { resize(); setNotice('Подключено'); };
       connection.onmessage = ({ data }) => {
-        if (typeof data !== 'string') { terminal.write(new Uint8Array(data)); return; }
+        if (typeof data !== 'string') { offset = nextOffset; terminal.write(new Uint8Array(data)); return; }
         const result = JSON.parse(data);
+        if (typeof result.offset === 'number') { nextOffset = result.offset; return; }
         ended = true;
         setNotice(result.closed ? 'Терминал завершён' : result.error);
       };
@@ -125,7 +184,8 @@ export function TerminalPane({ id, account }: { id: string; account: string }) {
       };
     }
     connect();
-    return () => { disposed = true; clearTimeout(retry); observer.disconnect(); keys.dispose(); connection.close(); terminal.dispose();
+    return () => { disposed = true; clearTimeout(retry); observer.disconnect(); keys.dispose(); connection.close();
+      element.removeEventListener('paste', clipboard, true); pasteRef.current = undefined; terminal.dispose();
       terminalRef.current = undefined; resizeRef.current = undefined; };
   }, [id]);
   async function choose(font: HostFont) {
@@ -140,6 +200,9 @@ export function TerminalPane({ id, account }: { id: string; account: string }) {
   return <section className="pane"><div className="terminal fill" ref={box} onContextMenu={event => {
     event.preventDefault();
     setMenu({ x: event.clientX, y: event.clientY, title: 'Терминал', commands: [
+      { label: 'Копировать', icon: <Icon name="copy" size={16}/>, disabled: !terminalRef.current?.hasSelection(), action: () => void copy() },
+      { label: 'Вставить', icon: <Icon name="paste" size={16}/>, action: () => void paste() },
+      'divider',
       { label: 'Шрифт…', action: () => setPicker(true) },
       { label: 'Стандартный шрифт', disabled: !selected, action: () => {
         setSelected(undefined);
@@ -164,14 +227,14 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
   const geometry = useRef(onGeometry);
   geometry.current = onGeometry;
   const pointer = useRef<{ x: number; y: number; viewWidth: number; viewHeight: number }>();
-  const pointerTick = useRef<number>();
+  const pointerTick = useRef<ReturnType<typeof setTimeout>>();
   const pointerSent = useRef(0);
   const queued = useRef<{ at: number; data: { action: string; button?: number } }[]>([]);
   const [status, setStatus] = useState('Подключение к окну…');
   const [popups, setPopups] = useState<PopupSurface[]>([]);
   function send<T extends { action: string; button?: number }>(data: T) {
     if (wire.current?.readyState === WebSocket.OPEN) wire.current.send(JSON.stringify(data));
-    else if (visible && (['key', 'focus', 'paste', 'blur', 'capture-end'].includes(data.action) || (data.action === 'pointer' && data.button))) {
+    else if (visible && data.action === 'paste') {
       if (queued.current.length >= 32) queued.current.shift();
       queued.current.push({ at: performance.now(), data });
     }
@@ -236,6 +299,7 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
       };
       connection.onclose = () => {
         if (disposed) return;
+        queued.current = [];
         lock.release();
         setPopups([]);
         setStatus('Восстановление подключения…');
@@ -288,10 +352,23 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
       finally { decoding = false; }
     }
     connect();
+    const release = () => { clearPointer(); queued.current = []; send({ action: 'blur' }); };
+    const hidden = () => { if (document.hidden) release(); };
+    const releasePointer = (event: globalThis.PointerEvent) => {
+      const element = canvas.current;
+      if (!foreground.current || !element || element.contains(event.target as Node)) return;
+      if (document.activeElement === element || document.pointerLockElement === element) release();
+    };
+    addEventListener('blur', release);
+    addEventListener('pointerup', releasePointer, true);
+    document.addEventListener('visibilitychange', hidden);
     return () => {
       disposed = true; clearTimeout(retry); wire.current?.close();
       video.close();
       clearPointer(); queued.current = []; setPopups([]);
+      removeEventListener('blur', release);
+      removeEventListener('pointerup', releasePointer, true);
+      document.removeEventListener('visibilitychange', hidden);
     };
   }, [window.id, visible]);
 
@@ -328,7 +405,7 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
       ? { action: 'relative-pointer' } : { action: 'pointer', ...position(clientX, clientY) };
   }
   return <div className="native-surface fill">
-    <canvas ref={canvas} aria-label={window.title} tabIndex={0} onContextMenu={event => event.preventDefault()}
+    <canvas ref={canvas} className={Cursor.Auto} aria-label={window.title} tabIndex={0} onContextMenu={event => event.preventDefault()}
       onFocus={() => send({ action: 'focus' })} onBlur={() => {
         if (document.pointerLockElement === canvas.current) lock.release();
         else send({ action: 'blur' });
@@ -355,6 +432,7 @@ export function NativePane({ window, active, visible, onGeometry }: { window: Na
         send({ ...clickPosition(event.clientX, event.clientY), button: event.button + 1, down: false });
       }}
       onPointerCancel={() => { if (document.pointerLockElement !== canvas.current) send({ action: 'blur' }); }}
+      onLostPointerCapture={event => { if (event.buttons && document.pointerLockElement !== canvas.current) send({ action: 'blur' }); }}
       onWheel={event => {
         const point = clickPosition(event.clientX, event.clientY); const button = event.deltaY < 0 ? 4 : 5;
         send({ ...point, button, down: true }); send({ ...point, button, down: false });
@@ -396,14 +474,16 @@ export function SystemPane({ user }: { user: Identity }) {
   const [revision, refresh] = useState(0);
   const [value, setValue] = useState<string | SystemInfo>('');
   const [notice, setNotice] = useState('');
+  const [problem, setProblem] = useState('');
   const [target, setTarget] = useState('');
   const [job, setJob] = useState<string>();
   const [dialog, setDialog] = useState<DialogRequest>();
   useEffect(() => {
     let active = true;
     setValue('');
+    if (view === 'logs') return subscribe<string>('logs', setValue, setProblem);
     rpc<string | SystemInfo>('system', { action: view }).then(data => { if (active) setValue(data); }, error => {
-      if (active) setValue(errorText(error));
+      if (active) setProblem(errorText(error));
     });
     return () => { active = false; };
   }, [view, revision]);
@@ -433,23 +513,31 @@ export function SystemPane({ user }: { user: Identity }) {
   }
   const actions = view === 'services' ? [['start', 'Запустить'], ['stop', 'Остановить'], ['restart', 'Перезапустить']]
     : view === 'packages' ? [['install', 'Установить'], ['remove', 'Удалить']] : view === 'processes' ? [['terminate', 'Завершить']] : [];
-  return <section className="pane">
-    <div className="control-strip wrap system-tabs" role="tablist" aria-label={t('Разделы системы')}>
-      {systemViews.map(([key, name, icon]) => <Button key={key} role="tab" aria-selected={key === view} active={key === view}
-        onClick={() => { setView(key); setTarget(''); setNotice(''); }}><Icon name={icon} size={15}/>{t(name)}</Button>)}
-    </div>
+  const currentTab = systemViews.find(([key]) => key === view)!;
+  return <section className="pane tab-pane">
+    <Tabs className="shell-tabs" key={preferences.language} defaultActiveTab={t(currentTab[1])} aria-label={t('Разделы системы')}
+      onChange={name => {
+        setView(systemViews.find(([, label]) => t(label) === name)?.[0] ?? 'info');
+        setTarget(''); setNotice('');
+      }}>
+      {systemViews.map(([key, name]) => <Tab key={key} title={t(name)}>
+        {key === view && <>
     {actions.length > 0 && <div className="control-strip wrap"><TextInput aria-label={t('Объект операции')} placeholder={view === 'processes' ? 'PID' : view === 'services' ? 'name.service' : t('Имя пакета')} value={target} onChange={event => setTarget(event.target.value)}/>
       {actions.map(([verb, label]) => <Button key={verb} disabled={!!job || !target.trim()} onClick={() => setDialog({
         title: label, message: `${label} «${target.trim()}»?`, confirmText: label, confirm: () => void mutate(verb),
       })}>{t(label)}</Button>)}</div>}
-    <div className="inset fill scroll system-data" role="tabpanel">
+    <div className="inset fill scroll system-data">
       {typeof value === 'string' ? <pre>{t(value || 'Загрузка…')}</pre> : <>
         <div className="system-heading"><Icon name="server" size={56}/><div><h2>{value.host}</h2><p>{value.os}</p></div></div>
         <dl><dt>{t('Пользователь')}</dt><dd>{user.username}</dd><dt>{t('Ядро')}</dt><dd>{value.kernel}</dd><dt>{t('Время работы')}</dt><dd>{Math.floor(value.uptime / 3600)} {preferences.language === 'en' ? 'h' : 'ч'} {Math.floor(value.uptime / 60) % 60} {preferences.language === 'en' ? 'min' : 'мин'}</dd>
           <dt>{t('Нагрузка')}</dt><dd>{value.load.map(load => load.toFixed(2)).join(' / ')}</dd></dl><pre>{value.memory}</pre></>}
     </div>
+    </>}
+      </Tab>)}
+    </Tabs>
     <div className="status system-status"><span role="status">{t(notice)}</span><Button onClick={() => refresh(value => value + 1)}>{t('Обновить')}</Button></div>
     <DesktopDialog request={dialog} close={() => setDialog(undefined)}/>
+    {problem && <ErrorAlert message={problem} close={() => setProblem('')}/>}
   </section>;
 }
 

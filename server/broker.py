@@ -1,5 +1,6 @@
 """Authenticate the gateway's login requests, then hand each socket to a Unix user."""
 
+import contextlib
 import grp
 import json
 import os
@@ -10,10 +11,25 @@ import socketserver
 import struct
 import subprocess
 
+from gi.repository import Gio, GLib
+
 
 BASE = Path(__file__).resolve().parent
 GATEWAY = pwd.getpwnam(os.getenv('CLD_GATEWAY_USER', 'cld-os'))
 SOCKET = Path(os.getenv('CLD_SOCKET', '/run/cld-os/broker.sock'))
+
+
+def inhibit_idle():
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        result, files = bus.call_with_unix_fd_list_sync(
+            'org.freedesktop.login1', '/org/freedesktop/login1', 'org.freedesktop.login1.Manager', 'Inhibit',
+            GLib.Variant('(ssss)', ('idle', 'CLD/OS', 'Active WebGUI session', 'block')),
+            GLib.VariantType.new('(h)'), Gio.DBusCallFlags.NONE, 1500, None, None,
+        )
+        return files.get(result.unpack()[0])
+    except GLib.Error:
+        return None
 
 
 class Login(socketserver.BaseRequestHandler):
@@ -58,17 +74,21 @@ class Login(socketserver.BaseRequestHandler):
                               '/var/lib/flatpak/exports/share:/var/lib/snapd/desktop:/usr/local/share:/usr/share'),
         }
         self.request.settimeout(None)
+        inhibitor = inhibit_idle()
         try:
             process = subprocess.Popen(
                 ['/usr/bin/python3', '-E', str(BASE / 'worker.py')], stdin=self.request,
                 stdout=self.request, cwd='/', env=environment, user=account.pw_uid,
                 group=account.pw_gid, extra_groups=groups, umask=0o077, start_new_session=True,
             )
+            self.request.close()
+            process.wait()
         except OSError:
-            self.reply({'error': 'Не удалось запустить сеанс'})
-            return
-        self.request.close()
-        process.wait()
+            with contextlib.suppress(OSError):
+                self.reply({'error': 'Не удалось запустить сеанс'})
+        finally:
+            if inhibitor is not None:
+                os.close(inhibitor)
 
 
 class Broker(socketserver.ForkingMixIn, socketserver.UnixStreamServer):

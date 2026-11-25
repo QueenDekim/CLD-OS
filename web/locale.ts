@@ -69,6 +69,19 @@ const en: Record<string, string> = {
   'Загрузить обои': 'Upload wallpaper', 'Перетащите PNG, JPEG или WebP сюда': 'Drop a PNG, JPEG or WebP here',
   'Допустимы изображения PNG, JPEG и WebP': 'Use PNG, JPEG or WebP images', 'Обои загружены': 'Wallpaper loaded',
   'Не удалось сохранить обои': 'Could not save the wallpaper', 'Сбросить настройки': 'Reset settings',
+  'Интерфейс': 'Interface', 'Обои': 'Wallpaper', 'Стриминг': 'Streaming', 'Разделы настроек': 'Settings tabs',
+  'Выбрать обои': 'Choose wallpaper', 'Выбрать на сервере…': 'Choose from server…', 'Удалить обои': 'Delete wallpaper',
+  'Удалить эти обои с сервера?': 'Delete this wallpaper from the server?', 'Установить как обои': 'Set as wallpaper',
+  'Кодирование изображения на GPU хоста': 'Encode the video on the host GPU', 'Ошибка': 'Error',
+  'Все': 'All', 'Мультимедиа': 'Multimedia', 'Разработка': 'Development', 'Образование': 'Education', 'Игры': 'Games',
+  'Графика': 'Graphics', 'Здоровье': 'Health and Fitness', 'Интернет': 'Internet', 'Офис': 'Office', 'Наука': 'Science',
+  'Настройки': 'Settings', 'Системные': 'System', 'Стандартные программы': 'Accessories', 'Прочие': 'Other', 'Группы программ': 'Application groups',
+  'Запуск с правами sudo': 'Run with sudo', 'Пароль sudo': 'sudo password', 'Запуск программы…': 'Starting application…',
+  'Папка…': 'Folder…', 'Ярлык папки': 'Folder Shortcut', 'Удаление ярлыков': 'Delete Shortcuts',
+  'Содержимое папок тоже будет удалено.': 'The contents of the folders will also be deleted.',
+  'Сбросить положение и размер окна': 'Reset window position and size', 'Закрытие программы': 'Closing',
+  'Принудительно закрыть': 'Force close', 'Принудительное закрытие': 'Force Close',
+  'Принудительно закрыть программу? Несохранённые данные будут потеряны.': 'Force close the application? Unsaved changes will be lost.',
 };
 
 export function translate(language: 'ru' | 'en', text: string): string {

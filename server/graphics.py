@@ -73,6 +73,7 @@ class Graphics:
                               LIBGL_ALWAYS_SOFTWARE='1', GDK_BACKEND='x11', QT_QPA_PLATFORM='xcb',
                               QT_QPA_PLATFORMTHEME='xdgdesktopportal')
             self.connection = display.Display()
+            self.connection.set_screen_saver(0, 0, X.DontPreferBlanking, X.DontAllowExposures)
             self.keyboard = Keyboard()
             self.root = self.connection.screen().root
             self.atoms = {name: self.connection.intern_atom(name) for name in (
@@ -145,7 +146,9 @@ class Graphics:
                             'height': geometry.height, 'minimizeSerial': self.minimize.get(xid, 0),
                             'minimized': xid in self.web_minimized, 'transientFor': parent.id if parent else None,
                             'modal': bool(state and self.atoms['_NET_WM_STATE_MODAL'] in state.value),
-                            'icon': self.app_icons[xid], 'wmClass': wm_class, **limits})
+                            'icon': self.app_icons[xid], 'wmClass': wm_class, 'pid': self.app_pids.get(xid), **limits})
+        if self.focused is not None and self.focused not in current:
+            self.release_input()
         self.windows = current
         grabbed = set()
         if self.pointer_grabs:
@@ -295,10 +298,29 @@ class Graphics:
             xtest.fake_input(self.connection, X.KeyRelease, control)
         self.connection.flush()
 
+    def release_input(self, ungrab=False):
+        for device, code in self.pressed:
+            xtest.fake_input(self.connection, device, code)
+        self.pressed.clear()
+        self.keycodes.clear()
+        self.surfaces.popup_buttons.clear()
+        self.focused = None
+        if ungrab:
+            self.root.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
+        self.connection.flush()
+
     def control(self, xid, kind, data):
         window = self.windows[xid]
         if kind == 'close':
+            if self.focused == xid:
+                self.release_input()
             self.message(window, '_NET_CLOSE_WINDOW', [X.CurrentTime, 2, 0, 0, 0])
+            return
+        if kind == 'force-close':
+            if self.focused == xid:
+                self.release_input()
+            window.kill_client()
+            self.connection.flush()
             return
         if kind == 'restore':
             self.web_minimized.discard(xid)
@@ -320,14 +342,9 @@ class Graphics:
             return
         if kind in ('blur', 'capture-end'):
             if self.focused == xid:
-                for device, code in self.pressed:
-                    xtest.fake_input(self.connection, device, code)
-                self.pressed.clear()
-                self.keycodes.clear()
-                self.focused = None
-                if kind == 'capture-end':
-                    self.root.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
-                self.connection.flush()
+                self.release_input(kind == 'capture-end')
+            return
+        if self.focused != xid and data.get('down') is False:
             return
         self.surfaces.drain()
         if self.focused != xid and 'popup' not in data:

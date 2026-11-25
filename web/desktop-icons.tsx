@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Cursor } from '@react95/core/Cursor';
 import { Button } from './design';
 import { Icon } from './icons';
 import type { IconName } from './icons';
@@ -10,14 +11,15 @@ import type { ShortcutTarget } from './desktop-shortcuts';
 
 type Cell = { column: number; row: number };
 type Position = { x: number; y: number };
-type Shortcut = { id: string; label: string; icon: IconName; artwork?: string; open: () => void; context?: (x: number, y: number) => void };
+type Shortcut = { id: string; label: string; icon: IconName; artwork?: string; open: () => void; context: (x: number, y: number) => void };
 const stride = { x: 100, y: 84 };
 const margin = { x: 12, y: 14 };
 const occupied = (a: Cell, b: Cell) => a.column === b.column && a.row === b.row;
 const point = (cell: Cell): Position => ({ x: margin.x + cell.column * stride.x, y: margin.y + cell.row * stride.y });
 
-export function DesktopIcons({ items, viewport, account, onDropShortcuts }: {
+export function DesktopIcons({ items, viewport, account, onDropShortcuts, onDelete }: {
   items: Shortcut[]; viewport: NativeSize; account: string; onDropShortcuts: (targets: ShortcutTarget[]) => Promise<string[]>;
+  onDelete: (ids: string[]) => void;
 }) {
   const { t } = useUi();
   const key = `cld-icons:${account}`;
@@ -90,7 +92,12 @@ export function DesktopIcons({ items, viewport, account, onDropShortcuts }: {
   placeAfterDrop.current = placeNew;
 
   return <div ref={surface} className="desktop-icons" aria-label={t('Рабочий стол')} tabIndex={0}
-    onKeyDown={selection.keydown} onPointerDown={event => { if (event.target === event.currentTarget) selection.start(event); }}
+    onKeyDown={event => {
+      selection.keydown(event);
+      if (event.key === 'Delete' && !event.repeat && selected.size) {
+        event.preventDefault(); onDelete([...selected]);
+      }
+    }} onPointerDown={event => { if (event.target === event.currentTarget) selection.start(event); }}
     onPointerMove={selection.move} onPointerUp={selection.finish} onLostPointerCapture={selection.finish}
     onDragOver={event => {
       if (!event.dataTransfer.types.includes(shortcutMime)) return;
@@ -105,13 +112,15 @@ export function DesktopIcons({ items, viewport, account, onDropShortcuts }: {
     {items.map(item => {
       const origin = point(layout[item.id]);
       const delta = floating?.ids.includes(item.id) ? floating.delta : undefined;
-      return <Button key={item.id} className={`desktop-icon${delta ? ' dragging' : ''}`}
-        data-selection-id={item.id} aria-pressed={selected.has(item.id)}
+      return <Button key={item.id} className={`desktop-icon${delta ? ` dragging ${Cursor.Grabbing}` : ''}`}
+        data-selection-id={item.id} aria-pressed={selected.has(item.id)} aria-label={item.label} title={item.label}
         style={{ left: origin.x + (delta?.x ?? 0), top: origin.y + (delta?.y ?? 0) }}
         onClick={event => { if (event.detail === 0 || suppressClick.current !== item.id) selection.choose(item.id, event); }}
         onDoubleClick={event => { if (!selectionModifier(event) && performance.now() - lastDrag.current > 400) item.open(); }}
         onContextMenu={event => {
-          if (item.context) { event.preventDefault(); event.stopPropagation(); item.context(event.clientX, event.clientY); }
+          event.preventDefault(); event.stopPropagation();
+          if (!selected.has(item.id)) replace([item.id]);
+          item.context(event.clientX, event.clientY);
         }} onKeyDown={event => {
           if (event.key === 'Enter') { event.preventDefault(); item.open(); }
           if (item.context && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
@@ -143,7 +152,7 @@ export function DesktopIcons({ items, viewport, account, onDropShortcuts }: {
           suppressClick.current = item.id;
           lastDrag.current = performance.now();
         }} onLostPointerCapture={() => { motion.current = undefined; float(undefined); }}>
-        <Icon name={item.icon} source={item.artwork} size={42}/><span>{item.label}</span>
+        <Icon name={item.icon} source={item.artwork} size={32}/><span className="desktop-icon-label">{item.label}</span>
       </Button>;
     })}
     {selection.marquee}

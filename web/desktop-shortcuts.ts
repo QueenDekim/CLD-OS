@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { errorText, rpc } from './api';
 
-export type ShortcutTarget = { kind: 'program' | 'file'; target: string; label: string };
+export type ShortcutTarget = { kind: 'program' | 'file' | 'folder'; target: string; label: string };
 export const shortcutMime = 'application/x-cld-shortcut+json';
 export const shortcutId = (shortcut: ShortcutTarget) => `shortcut:${shortcut.kind}:${shortcut.target}`;
 
 function targets(value: unknown): ShortcutTarget[] {
   if (!Array.isArray(value)) return [];
   return value.filter((entry): entry is ShortcutTarget => Boolean(entry && typeof entry.label === 'string' && entry.label &&
-    typeof entry.target === 'string' && entry.target && (entry.kind === 'program' || (entry.kind === 'file' && entry.target.startsWith('/')))));
+    typeof entry.target === 'string' && entry.target && (entry.kind === 'program' ||
+      (['file', 'folder'].includes(entry.kind) && entry.target.startsWith('/')))));
 }
 
 export function beginShortcutDrag(transfer: DataTransfer, entries: ShortcutTarget[]) {
@@ -64,7 +65,7 @@ export function useDesktopShortcuts(account: string, onError: (message: string) 
     };
   }, [enqueue, key, onError, readLegacy]);
 
-  async function update(data: { action: 'add'; entries: ShortcutTarget[] } | { action: 'remove'; id: string }) {
+  async function update(data: { action: 'add'; entries: ShortcutTarget[] } | { action: 'remove'; ids: string[] }) {
     return enqueue(async () => {
       const result = await rpc<Result>('desktop-shortcuts', data);
       if (active.current) setItems(result.items);
@@ -72,6 +73,6 @@ export function useDesktopShortcuts(account: string, onError: (message: string) 
     });
   }
   const add = (entries: ShortcutTarget[]) => update({ action: 'add', entries });
-  const remove = (id: string) => update({ action: 'remove', id });
+  const remove = (ids: string[]) => update({ action: 'remove', ids });
   return { items, add, remove };
 }

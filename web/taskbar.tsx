@@ -1,20 +1,23 @@
 import { ModalEvents, useModal } from '@react95/core';
 import { List } from '@react95/core/List';
 import { TaskBar } from '@react95/core/TaskBar';
+import { Avatar } from '@react95/core/Avatar';
+import { Cursor } from '@react95/core/Cursor';
 import { useEffect, useLayoutEffect, useRef } from 'react';
-import type { ReactElement } from 'react';
+import type { MouseEvent, ReactElement } from 'react';
 import { Frame } from './design';
 import { NativeTray } from './native-overlays';
 import { SessionSound } from './session-sound';
 import { useUi } from './preferences';
+import type { Identity } from './api';
 
 export const taskbarHeight = 28;
 
 type Task = { id: string; title: string; icon: string; source?: string; image: ReactElement };
 type Start = { label: string; image: ReactElement; action: () => void };
 
-export function DesktopTaskbar({ tasks, active, shortcuts, restore, minimize, context, onError }: {
-  tasks: Task[]; active?: string; shortcuts: Start[]; restore: (id: string) => void; minimize: (id: string) => void;
+export function DesktopTaskbar({ user, tasks, active, shortcuts, restore, minimize, context, onError }: {
+  user: Identity; tasks: Task[]; active?: string; shortcuts: Start[]; restore: (id: string) => void; minimize: (id: string) => void;
   context: (id: string, x: number, y: number) => void;
   onError: (message: string) => void;
 }) {
@@ -97,10 +100,21 @@ export function DesktopTaskbar({ tasks, active, shortcuts, restore, minimize, co
     const id = [...registered.current.keys()][position];
     if (id) { event.preventDefault(); context(id, event.clientX, event.clientY); }
   }}>
-    <TaskBar ref={bar} className="shell-taskbar" list={<List className="desktop-start-menu" aria-label={t('Пуск')}>
-      {shortcuts.map(({ label, image, action }) => <List.Item key={label} icon={image} onClick={action}>
+    <TaskBar ref={bar} className="shell-taskbar" list={<Frame className="desktop-start-menu" bgColor="$material" boxShadow="$out">
+      <Frame className="start-os" bgColor="$headerBackground" color="$headerText">{user.os || 'Linux'}</Frame>
+      <Frame className="start-menu-content">
+        <Frame className="start-profile" color="$materialText" onClick={(event: MouseEvent) => event.stopPropagation()}>
+          <Avatar src={user.avatar || undefined} alt={user.username} width="34px" height="34px">
+            {user.avatar ? undefined : user.username.slice(0, 2).toUpperCase()}
+          </Avatar>
+          <span>{user.username}</span>
+        </Frame>
+        <List className="desktop-start-list" aria-label={t('Пуск')}>
+      {shortcuts.map(({ label, image, action }) => <List.Item key={label} className={Cursor.Pointer} icon={image} onClick={action}>
         {label}</List.Item>)}
-    </List>}/>
+        </List>
+      </Frame>
+    </Frame>}/>
     <Frame ref={tray} className="taskbar-tray" aria-label={t('Область уведомлений')}><NativeTray/><SessionSound onError={onError}/></Frame>
   </Frame>;
 }

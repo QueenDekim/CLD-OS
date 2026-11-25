@@ -28,7 +28,7 @@ def window_positions(home, action, data):
         raise ValueError('Неизвестное действие с положением окна')
     key, x, y = data.get('key'), data.get('x'), data.get('y')
     if (not isinstance(key, str) or not 0 < len(key) <= 640 or type(x) is not int or type(y) is not int
-            or not (0 <= x <= 65535 and 0 <= y <= 65535)):
+            or not (-65535 <= x <= 65535 and -65535 <= y <= 65535)):
         raise ValueError('Недопустимое положение окна')
 
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)

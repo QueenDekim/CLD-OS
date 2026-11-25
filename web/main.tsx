@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, PointerEvent, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Cursor } from '@react95/core/Cursor';
+import { Tooltip } from '@react95/core/Tooltip';
 import { Button, TextInput, Frame as RetroFrame, TitleBar } from './design';
 import '@react95/core/GlobalStyle';
 import '@react95/core/themes/win95.css';
-import { ApiError, errorText, request, rpc } from './api';
+import { ApiError, errorText, request, rpc, subscribe } from './api';
 import type { Identity, InstalledApp, NativeSize, NativeWindow } from './api';
 import { Icon, applicationIcon, fileIcon } from './icons';
 import type { IconName } from './icons';
@@ -18,7 +20,8 @@ import { SettingsPane } from './settings';
 import { ServiceSettings } from './service-settings';
 import { StoreFrame, StorePane, supportsMedia } from './store';
 import type { DefaultPlayback, MediaFile } from './store';
-import { DesktopDialog } from './dialog';
+import { DesktopDialog, ErrorAlert } from './dialog';
+import type { DialogRequest } from './dialog';
 import { shortcutId, useDesktopShortcuts } from './desktop-shortcuts';
 import type { ShortcutTarget } from './desktop-shortcuts';
 import { ContextMenu } from './context-menu';
@@ -37,20 +40,24 @@ type WindowPosition = { x: number; y: number };
 type WindowPositions = Record<string, WindowPosition>;
 type WindowLayout = { saved: WindowPositions; live: Record<string, { key: string; slot: number; position: WindowPosition }> };
 type MountedMedia = { path: string; name: string };
+type Launch = { id: string; title: string; app: string; pids: number[]; classes: string[]; existing: number[]; error?: string };
+type Closing = { title: string; started: number };
+type DesktopEvent = { windows: NativeWindow[]; choosers: Chooser[]; launches: Launch[]; closing?: [number, Closing][] };
 type DesktopWindow = {
-  id: string; title: string; icon: IconName; app: Shortcut | 'native' | 'web';
+  id: string; title: string; icon: IconName; app: Shortcut | 'native' | 'web' | 'starting';
   x: number; y: number; z: number; positionGroup: string; positionSlot: number; hidden?: boolean; maximized?: boolean;
   native?: NativeWindow; terminal?: string; url?: string; restore?: NativeSize;
   frameSize?: NativeSize; shellSize?: NativeSize; artwork?: string; store?: boolean; playback?: DefaultPlayback; location?: { path: string };
 };
 type OpenWindow = Pick<DesktopWindow, 'app' | 'x' | 'y' | 'z' | 'hidden' | 'maximized' | 'restore' | 'shellSize' | 'playback' | 'location'>;
 type WindowSession = Record<string, OpenWindow>;
+type SessionLayout = { updated?: number; windows?: WindowSession };
 const windowSessionKey = 'cld-window-session';
 
-function readWindowSession(workspace: string): WindowSession {
+function readWindowSession(workspace: string): SessionLayout {
   try {
     const saved = JSON.parse(sessionStorage.getItem(windowSessionKey) || 'null');
-    if (saved?.workspace === workspace && saved.windows) return saved.windows;
+    if (saved?.workspace === workspace && saved.windows) return saved;
   } catch { /* The browser can disable session storage. */ }
   return {};
 }
@@ -58,7 +65,20 @@ function readWindowSession(workspace: string): WindowSession {
 const chrome = { width: 14, height: 43 };
 const desktopSize = () => ({ width: innerWidth, height: innerHeight - taskbarHeight });
 const positionKey = (group: string, slot: number) => JSON.stringify([group, slot]);
-const canResizeWindow = (item: DesktopWindow) => item.app !== 'settings' && item.native?.resizable !== false;
+const canResizeWindow = (item: DesktopWindow) => item.app !== 'starting' && item.app !== 'settings' && item.native?.resizable !== false;
+
+function StartingPane() {
+  const { t } = useUi();
+  const surface = useRef<HTMLDivElement>(null);
+  const [art, setArt] = useState('');
+  useLayoutEffect(() => {
+    if (surface.current) setArt(getComputedStyle(surface.current).cursor.match(/url\([^)]*\)/)?.[0] ?? '');
+  }, []);
+  return <RetroFrame ref={surface} className={`launch-wait ${Cursor.Wait}`} role="status">
+    <span className="launch-hourglass" style={{ backgroundImage: art }} aria-hidden="true"/>
+    {t('Запуск программы…')}
+  </RetroFrame>;
+}
 
 function nativePositionGroup(window: NativeWindow) {
   const names = window.wmClass.filter(Boolean).map(name => name.toLowerCase().slice(0, 96));
@@ -86,7 +106,7 @@ function Login({ onLogin }: { onLogin: (user: Identity) => void }) {
     catch (error) { setNotice(errorText(error)); }
     finally { setPending(false); }
   }
-  return <main className="desktop login-desktop">
+  return <main className={`desktop login-desktop ${Cursor.Auto}`}>
     <RetroFrame className="login-window window-frame">
       <TitleBar className="title-bar" title={t('Вход в CLD/OS')} icon={<Icon name="computer" size={18}/>}/>
       <div className="login-content">
@@ -125,8 +145,8 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
   const contentHeight = geometry && Math.round(geometry.height * scale);
   const windowWidth = contentWidth === undefined ? measured?.width ?? 115 : contentWidth + chrome.width;
   const visibleHeight = contentHeight === undefined ? measured?.height ?? 86 : contentHeight + chrome.height;
-  const fit = ({ x, y }: WindowPosition) => ({ x: Math.max(0, Math.min(Math.round(x), viewport.width - windowWidth)),
-    y: Math.max(0, Math.min(Math.round(y), viewport.height - visibleHeight)) });
+  const fit = ({ x, y }: WindowPosition) => ({ x: Math.max(62 - windowWidth, Math.min(Math.round(x), viewport.width - 62)),
+    y: Math.max(-6, Math.min(Math.round(y), viewport.height - Math.min(26, visibleHeight))) });
   const shown = item.maximized ? { x: 0, y: 0 } : fit(item);
   const { x: left, y: top } = shown;
   const measure = !item.native && !item.maximized && !item.hidden;
@@ -158,11 +178,11 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
   const maximizeLabel = t(item.maximized ? 'Восстановить' : 'Развернуть');
   const title = item.native ? item.title : t(item.title);
   const Maximize = item.maximized ? TitleBar.Restore : TitleBar.Maximize;
-  return <RetroFrame ref={frame} role="dialog" aria-label={title} className={`window-frame desk-window ${item.app} ${item.maximized && !item.native ? 'maximized' : ''}`} hidden={item.hidden}
+  return <RetroFrame ref={frame} id={`cld-window-${item.id}`} role="dialog" aria-label={title} className={`window-frame desk-window ${item.app} ${item.maximized && !item.native ? 'maximized' : ''}`} hidden={item.hidden}
     style={{ left, top, zIndex: item.z, width: contentWidth === undefined ? item.shellSize?.width : contentWidth + chrome.width,
       height: contentHeight === undefined ? item.shellSize?.height : contentHeight + chrome.height }} onPointerDown={onFocus}
     data-native-width={item.native?.width} data-native-height={item.native?.height} data-resizable={item.app === 'settings' ? false : item.native?.resizable}>
-    <TitleBar className="title-bar" active={active} title={title} icon={<Icon name={item.icon} source={artwork} size={17}/>}
+    <TitleBar className={`title-bar ${Cursor.Move}`} active={active} title={title} icon={<Icon name={item.icon} source={artwork} size={17}/>}
       onContextMenu={(event: React.MouseEvent) => { event.preventDefault(); onWindowMenu(event.clientX, event.clientY); }}
       onPointerDown={beginDrag} onPointerMove={event => {
       const start = drag.current;
@@ -189,7 +209,7 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
       </TitleBar.OptionsBox>
     </TitleBar>
     <div className="window-content">{children}</div>
-    {item.native?.resizable && !item.maximized && <Button className="native-resize" aria-label={t('Изменить размер окна')}
+    {item.native?.resizable && !item.maximized && <Button className={`native-resize ${Cursor.NwseResize}`} aria-label={t('Изменить размер окна')}
       onPointerDown={event => {
         if (event.button !== 0 || !item.native) return;
         resize.current = { x: event.clientX, y: event.clientY, size: geometry ?? item.native, scale };
@@ -217,13 +237,23 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
   </RetroFrame>;
 }
 
-function Desktop({ user, signOut, initialLayout }: { user: Identity; signOut: () => void; initialLayout: WindowLayout }) {
-  const { t } = useUi();
+function Desktop({ user, signOut, initialLayout, initialSession }: {
+  user: Identity; signOut: () => void; initialLayout: WindowLayout; initialSession: SessionLayout;
+}) {
+  const { t, update } = useUi();
   const account = `${user.host}:${user.username}`;
-  const [shortcutPicker, setShortcutPicker] = useState<'program' | 'file'>();
-  const [savedSession] = useState(() => readWindowSession(user.workspace));
+  const [shortcutPicker, setShortcutPicker] = useState<'program' | 'file' | 'folder'>();
+  const [dialog, setDialog] = useState<DialogRequest>();
+  const [problem, setProblem] = useState('');
+  const [savedLayout] = useState(() => {
+    const local = readWindowSession(user.workspace);
+    return (local.updated ?? 0) >= (initialSession.updated ?? 0) && local.windows ? local : initialSession;
+  });
+  const savedSession = useRef(savedLayout.windows ?? {}).current;
   const [restored, setRestored] = useState({ native: false, terminal: false, web: false });
   const storedSession = useRef('');
+  const sessionSave = useRef<{ updated: number; windows: WindowSession }>();
+  const saveTimer = useRef<ReturnType<typeof setTimeout>>();
   const positions = useRef(initialLayout.saved);
   const restoredPositions = useRef(initialLayout.live);
   const [apps, setApps] = useState<InstalledApp[]>([]);
@@ -235,7 +265,10 @@ function Desktop({ user, signOut, initialLayout }: { user: Identity; signOut: ()
   const closeContext = useCallback(() => setContext(undefined), []);
   const fitted = useRef(new Set<number>());
   const previousNative = useRef(new Map<number, NativeWindow>());
-  const requestedClose = useRef(new Map<number, number>());
+  const requestedClose = useRef(new Map<number, Closing>());
+  const [closing, setClosing] = useState<[number, Closing][]>([]);
+  const dismissedLaunches = useRef(new Set<string>());
+  const pendingLaunches = useRef(new Set<string>());
   const mediaAttempt = useRef(0);
   const playingToken = useRef(Object.values(savedSession).find(item => item.playback)?.playback?.token);
   const [choosers, setChoosers] = useState<Chooser[]>([]);
@@ -255,8 +288,8 @@ function Desktop({ user, signOut, initialLayout }: { user: Identity; signOut: ()
     if (matchesInstance) positionSlot = restored.slot;
     const saved = matchesInstance ? restored.position : positions.current[positionKey(positionGroup, positionSlot)];
     const offset = (current.length % 8) * 24;
-    const x = Number.isInteger(saved?.x) && saved.x >= 0 && saved.x <= 65535 ? saved.x : Math.min(126 + offset, Math.max(8, innerWidth - 420));
-    const y = Number.isInteger(saved?.y) && saved.y >= 0 && saved.y <= 65535 ? saved.y : 64 + offset;
+    const x = Number.isInteger(saved?.x) && Math.abs(saved.x) <= 65535 ? saved.x : Math.min(126 + offset, Math.max(8, innerWidth - 420));
+    const y = Number.isInteger(saved?.y) && Math.abs(saved.y) <= 65535 ? saved.y : 64 + offset;
     return { id, title, icon, app, x, y, positionGroup, positionSlot, z: ++order.current };
   }, []);
 
@@ -282,13 +315,27 @@ function Desktop({ user, signOut, initialLayout }: { user: Identity; signOut: ()
       (app === 'native' || app === 'terminal' || app === 'web') && !restored[app]);
     const open = new Map<string, OpenWindow>(pending);
     for (const { id, app, x, y, z, hidden, maximized, restore, shellSize, playback, location } of windows) {
+      if (app === 'starting') continue;
       open.set(id, { app, x, y, z, hidden, maximized, restore, shellSize, playback, location });
     }
-    const value = JSON.stringify({ workspace: user.workspace, windows: Object.fromEntries(open) });
+    const value = JSON.stringify(Object.fromEntries(open));
     if (value === storedSession.current) return;
-    try { sessionStorage.setItem(windowSessionKey, value); storedSession.current = value; }
+    storedSession.current = value;
+    const current = { updated: Math.max(Date.now(), (sessionSave.current?.updated ?? savedLayout.updated ?? 0) + 1), windows: Object.fromEntries(open) };
+    sessionSave.current = current;
+    try { sessionStorage.setItem(windowSessionKey, JSON.stringify({ workspace: user.workspace, ...current })); }
     catch { /* Window positions are still saved to the profile. */ }
-  }, [restored, savedSession, user.workspace, windows]);
+    clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => void rpc('window-session', { action: 'save', ...current }).catch(() => {}), 150);
+  }, [restored, savedSession, savedLayout, user.workspace, windows]);
+
+  useEffect(() => {
+    const flush = () => {
+      if (sessionSave.current) void rpc('window-session', { action: 'save', ...sessionSave.current }, true).catch(() => {});
+    };
+    addEventListener('pagehide', flush);
+    return () => { clearTimeout(saveTimer.current); removeEventListener('pagehide', flush); };
+  }, []);
 
   const resizeShell = useCallback((id: string, size: NativeSize) => {
     if (!(size.width > 0 && size.height > 0)) return;
@@ -306,19 +353,7 @@ function Desktop({ user, signOut, initialLayout }: { user: Identity; signOut: ()
       .catch(error => notify(errorText(error)));
   }
 
-  useEffect(() => {
-    let active = true;
-    function refreshMounts() {
-      if (document.hidden) return;
-      void rpc<MountedMedia[]>('mounts').then(result => {
-        if (active) setMounts(current => JSON.stringify(current) === JSON.stringify(result) ? current : result);
-      }, () => {});
-    }
-    refreshMounts();
-    const timer = setInterval(refreshMounts, 4000);
-    document.addEventListener('visibilitychange', refreshMounts);
-    return () => { active = false; clearInterval(timer); document.removeEventListener('visibilitychange', refreshMounts); };
-  }, []);
+  useEffect(() => subscribe<MountedMedia[]>('mounts', setMounts), []);
 
   useEffect(() => {
     const resize = () => setViewport(desktopSize());
@@ -330,14 +365,12 @@ function Desktop({ user, signOut, initialLayout }: { user: Identity; signOut: ()
     let active = true;
     let collectedNative = false;
     let collectedWeb = false;
-    let next: ReturnType<typeof setTimeout>;
-    async function collectApps() {
-      if (collectedWeb) { refreshApps(); return; }
-      try {
-        const available = await rpc<InstalledApp[]>('apps');
-        if (!active || collectedWeb) return;
-        collectedWeb = true;
+    const launchAssignments = new Map<number, string>();
+    const unsubscribeApps = subscribe<InstalledApp[]>('apps', available => {
+        if (!active) return;
         setApps(available);
+        if (collectedWeb) return;
+        collectedWeb = true;
         setWindows(current => {
           const open = [...current];
           for (const app of available) {
@@ -350,10 +383,7 @@ function Desktop({ user, signOut, initialLayout }: { user: Identity; signOut: ()
           return open;
         });
         setRestored(current => ({ ...current, web: true }));
-      } catch (error) { if (active) notify(errorText(error)); }
-    }
-    void collectApps();
-    const appTimer = setInterval(() => { if (!document.hidden) void collectApps(); }, 12000);
+    }, notify);
     void rpc<string[]>('terminal', { action: 'list' }).then(ids => {
       if (!active) return;
       setWindows(current => {
@@ -367,48 +397,76 @@ function Desktop({ user, signOut, initialLayout }: { user: Identity; signOut: ()
       });
       setRestored(current => ({ ...current, terminal: true }));
     }, () => {});
-    async function poll() {
-      try {
-        const { windows: nativeWindows, choosers: requests } = await rpc<{ windows: NativeWindow[]; choosers: Chooser[] }>('desktop');
+    const unsubscribe = subscribe<DesktopEvent>('desktop', ({ windows: nativeWindows, choosers: requests, launches = [], closing = [] }) => {
         if (!active) return;
         setChoosers(current => current.length || requests.length ? requests : current);
         const mapping = new Map(nativeWindows.map(item => [item.id, item]));
+        for (const [id, item] of closing) requestedClose.current.set(id, item);
         const closed = [];
         for (const [id, old] of previousNative.current) {
           if (!mapping.has(id)) {
-            const expiry = requestedClose.current.get(id) ?? 0;
-            if (expiry < Date.now()) closed.push(old.title);
-            requestedClose.current.delete(id);
+            if (!requestedClose.current.has(id)) closed.push(old.title);
             delete restoredPositions.current[`native-${id}`];
+            launchAssignments.delete(id);
           }
         }
         previousNative.current = mapping;
+        for (const id of requestedClose.current.keys()) if (!mapping.has(id)) requestedClose.current.delete(id);
+        setClosing([...requestedClose.current.entries()]);
         if (closed.length) notify(`Закрыто вне оболочки: ${closed.join(', ')}`);
+        const launchesById = new Map(launches.map(launch => [launch.id, launch]));
+        const consumed = new Set(launchAssignments.values());
+        for (const launch of launches) {
+          if (consumed.has(launch.id) || dismissedLaunches.current.has(launch.id)) continue;
+          if (launch.error) {
+            setProblem(launch.error);
+            dismissedLaunches.current.add(launch.id);
+            void rpc('launch-status', { id: launch.id }).catch(() => {});
+            continue;
+          }
+          const candidates = nativeWindows.filter(native => !native.transientFor && !launchAssignments.has(native.id));
+          const match = candidates.find(native => !launch.existing.includes(native.id) && native.pid && launch.pids.includes(native.pid))
+            ?? candidates.find(native => !launch.existing.includes(native.id) && native.wmClass.some(name => launch.classes.includes(name.toLowerCase())));
+          if (!match) continue;
+          launchAssignments.set(match.id, launch.id);
+          consumed.add(launch.id);
+          void rpc('launch-status', { id: launch.id }).catch(() => {});
+        }
         const first = !collectedNative;
         collectedNative = true;
         setWindows(current => {
           const retained = current.flatMap(win => {
+            if (win.app === 'starting') {
+              const id = win.id.slice('starting-'.length);
+              return !consumed.has(id) && !dismissedLaunches.current.has(id) &&
+                (launchesById.has(id) || pendingLaunches.current.has(id)) ? [win] : [];
+            }
             if (!win.native) return [win];
             const native = mapping.get(win.native.id);
-            return native ? [{ ...win, native, title: native.title,
+            return native && !requestedClose.current.has(native.id) ? [{ ...win, native, title: native.title,
               hidden: win.hidden || native.minimizeSerial > win.native.minimizeSerial }] : [];
           });
           const seen = new Set(retained.map(win => win.native?.id));
           for (const native of nativeWindows) {
-            if (seen.has(native.id)) continue;
+            if (seen.has(native.id) || requestedClose.current.has(native.id)) continue;
             const win: DesktopWindow = { ...makeWindow(retained, `native-${native.id}`, native.title, 'application', 'native', nativePositionGroup(native)), native };
-            const open = first ? restoreWindow(win) : win;
+            const start = current.find(item => item.id === `starting-${launchAssignments.get(native.id)}`);
+            const saved = positions.current[positionKey(win.positionGroup, win.positionSlot)];
+            const open = first ? restoreWindow(win) : start ? { ...win, ...(saved ? {} : { x: start.x, y: start.y }), z: start.z, hidden: start.hidden,
+              artwork: start.artwork, icon: start.icon } : win;
             retained.push({ ...open, hidden: Boolean(open.hidden || native.minimized) });
+          }
+          for (const launch of launches) {
+            const id = `starting-${launch.id}`;
+            if (launch.error || consumed.has(launch.id) || dismissedLaunches.current.has(launch.id) || retained.some(item => item.id === id)) continue;
+            retained.push(makeWindow(retained, id, launch.title, 'application', 'starting'));
           }
           return retained;
         });
         if (first) setRestored(current => ({ ...current, native: true }));
-      } catch { /* An expired session is handled centrally. */ }
-      if (active) next = setTimeout(poll, document.hidden ? 1600 : 400);
-    }
-    void poll();
-    return () => { active = false; clearTimeout(next); clearInterval(appTimer); };
-  }, [makeWindow, refreshApps, restoreWindow, savedSession]);
+    }, notify);
+    return () => { active = false; unsubscribe(); unsubscribeApps(); };
+  }, [makeWindow, restoreWindow, savedSession]);
 
   useEffect(() => {
     const ids = new Set(windows.flatMap(win => win.native ? [win.native.id] : []));
@@ -478,11 +536,21 @@ function Desktop({ user, signOut, initialLayout }: { user: Identity; signOut: ()
       }
       if (item.native) {
         const id = item.native.id;
-        requestedClose.current.set(id, Date.now() + 12000);
+        requestedClose.current.set(id, { title: item.title, started: Date.now() });
+        setClosing([...requestedClose.current.entries()]);
+        setWindows(current => current.filter(window => window.id !== item.id));
         void rpc('window', { id, action: 'close' }).catch(error => {
-          requestedClose.current.delete(id); notify(errorText(error));
+          if (!requestedClose.current.delete(id)) return;
+          setClosing([...requestedClose.current.entries()]);
+          if (previousNative.current.has(id)) setWindows(current => [...current, item]);
+          notify(errorText(error));
         });
         return;
+      }
+      if (item.app === 'starting') {
+        const id = item.id.slice('starting-'.length);
+        dismissedLaunches.current.add(id);
+        void rpc('launch-status', { id }).catch(() => {});
       }
       if (item.terminal) {
         delete restoredPositions.current[item.id];
@@ -494,8 +562,28 @@ function Desktop({ user, signOut, initialLayout }: { user: Identity; signOut: ()
     setWindows(current => current.map(window => window.id === item.id ? { ...window,
       hidden: action === 'minimize', maximized: action === 'maximize' ? !window.maximized : window.maximized } : window));
   }
+  async function startNative(title: string, icon: IconName, data: object, artwork?: string, password?: string) {
+    const launchId = crypto.randomUUID().replaceAll('-', '');
+    const id = `starting-${launchId}`;
+    pendingLaunches.current.add(launchId);
+    setWindows(current => [...current, { ...makeWindow(current, id, title, icon, 'starting'), artwork }]);
+    try {
+      const result = await rpc<{ passwordRequired?: boolean } | null>('launch', { ...data, launchId, password });
+      if (result?.passwordRequired) {
+        setWindows(current => current.filter(item => item.id !== id));
+        setDialog({ title: 'Запуск с правами sudo', message: title, label: 'Пароль sudo', inputType: 'password',
+          confirmText: 'Запустить', confirm: value => void startNative(title, icon, data, artwork, value) });
+      }
+    } catch (error) {
+      setWindows(current => current.filter(item => item.id !== id));
+      setProblem(errorText(error));
+    } finally {
+      pendingLaunches.current.delete(launchId);
+      if (dismissedLaunches.current.delete(launchId)) void rpc('launch-status', { id: launchId }).catch(() => {});
+    }
+  }
   function launch(app: InstalledApp, playback?: DefaultPlayback) {
-    if (!app.url) { void rpc('launch', { id: app.id }).catch(error => notify(errorText(error))); return; }
+    if (!app.url) { void startNative(app.name, applicationIcon(app), { id: app.id }, app.icon); return; }
     const id = `web-${app.id}`;
     setWindows(current => current.some(win => win.id === id)
       ? current.map(win => win.id === id ? { ...win, url: app.url, playback: playback ?? win.playback, hidden: false, z: ++order.current } : win)
@@ -513,14 +601,14 @@ function Desktop({ user, signOut, initialLayout }: { user: Identity; signOut: ()
       return;
     }
     if (target) void rpc('media', { action: 'release', id: target.file.token }).catch(() => {});
-    await rpc('launch', { path });
+    await startNative(path.split('/').at(-1) || path, fileIcon(path), { path });
   }
   function useSystemPlayer(playback: DefaultPlayback) {
     if (playingToken.current !== playback.token) return;
     playingToken.current = undefined;
     setWindows(current => current.filter(win => win.playback?.token !== playback.token));
     void rpc('media', { action: 'release', id: playback.token }).catch(() => {});
-    void rpc('launch', { path: playback.path }).catch(error => notify(errorText(error)));
+    void startNative(playback.path.split('/').at(-1) || playback.path, fileIcon(playback.path), { path: playback.path });
   }
   async function addShortcuts(targets: ShortcutTarget[]) {
     if (!targets.length) return [];
@@ -532,6 +620,7 @@ function Desktop({ user, signOut, initialLayout }: { user: Identity; signOut: ()
   }
   async function openShortcut(shortcut: ShortcutTarget) {
     try {
+      if (shortcut.kind === 'folder') { await open('files', shortcut.target); return; }
       if (shortcut.kind === 'file') { await openFile(shortcut.target); return; }
       const app = apps.find(app => app.id === shortcut.target) ??
         (await rpc<InstalledApp[]>('apps')).find(app => app.id === shortcut.target);
@@ -539,17 +628,34 @@ function Desktop({ user, signOut, initialLayout }: { user: Identity; signOut: ()
       else notify('Программа ярлыка недоступна');
     } catch (error) { notify(errorText(error)); }
   }
+  function removeShortcuts(ids: string[]) {
+    const items = desktopShortcuts.items.filter(item => ids.includes(shortcutId(item)));
+    if (!items.length) return;
+    setDialog({ title: 'Удаление ярлыков', message: items.length === 1 ? `${t('Удалить ярлык')} «${items[0].label}»?`
+      : `${t('Удалить выбранные элементы?')} (${items.length})`, confirmText: 'Удалить',
+      confirm: () => void desktopShortcuts.remove(items.map(shortcutId)).catch(error => setProblem(errorText(error))) });
+  }
+  function setWallpaper(path: string) {
+    void rpc<string>('wallpapers', { action: 'add', path }).then(wallpaperId => {
+      update({ wallpaper: 'custom', wallpaperId });
+      window.dispatchEvent(new Event('cld-wallpapers'));
+    }, error => setProblem(errorText(error)));
+  }
+  function launchSudo(app: InstalledApp) {
+    void startNative(app.name, applicationIcon(app), { id: app.id, sudo: true }, app.icon);
+  }
   const customIcons = desktopShortcuts.items.map(shortcut => {
     const id = shortcutId(shortcut);
     const app = shortcut.kind === 'program' ? apps.find(app => app.id === shortcut.target) : undefined;
     const label = app?.name ?? shortcut.label;
-    const icon = shortcut.kind === 'file' ? fileIcon(shortcut.target) : applicationIcon(app ?? { id: shortcut.target, terminal: false });
+    const icon = shortcut.kind !== 'program' ? fileIcon(shortcut.target, shortcut.kind === 'folder') : applicationIcon(app ?? { id: shortcut.target, terminal: false });
     return { id, label, artwork: app?.icon, icon,
       open: () => void openShortcut(shortcut), context: (x: number, y: number) => setContext({ x, y, title: label, commands: [
-        { label: 'Открыть', icon: <Icon name={icon} source={app?.icon} size={16}/>, action: () => void openShortcut(shortcut) }, 'divider',
-        { label: 'Удалить ярлык', icon: <Icon name="remove" size={16}/>, action: () => {
-          void desktopShortcuts.remove(id).catch(error => notify(errorText(error)));
-        } },
+        { label: 'Открыть', icon: <Icon name={icon} source={app?.icon} size={16}/>, action: () => void openShortcut(shortcut) },
+        ...(app && !app.url && !app.terminal ? [{ label: 'Запуск с правами sudo', action: () => launchSudo(app) }] : []),
+        ...(shortcut.kind === 'file' && icon === 'image' ? [{ label: 'Установить как обои',
+          icon: <Icon name="image" size={16}/>, action: () => setWallpaper(shortcut.target) }] : []),
+        'divider', { label: 'Удалить ярлык', icon: <Icon name="remove" size={16}/>, action: () => removeShortcuts([id]) },
       ] }) };
   });
 
@@ -564,10 +670,31 @@ function Desktop({ user, signOut, initialLayout }: { user: Identity; signOut: ()
       { label: 'Восстановить', action: () => item.maximized ? control(item, 'maximize') : focus(item.id), disabled: !item.hidden && !item.maximized },
       { label: 'Свернуть', action: () => control(item, 'minimize'), disabled: item.hidden },
       { label: 'Развернуть', action: () => control(item, 'maximize'), disabled: item.maximized || !canResizeWindow(item) },
+      { label: 'Сбросить положение и размер окна', icon: <Icon name="refresh" size={16}/>, action: () => resetWindow(item) },
       'divider', { label: 'Закрыть', action: () => control(item, 'close') },
     ] });
   }
-  return <main className="desktop"
+  function resetWindow(item: DesktopWindow) {
+    const frame = document.getElementById(`cld-window-${item.id}`);
+    const source = item.restore ?? item.native;
+    const native = source && item.native && constrainSize(item.native,
+      item.native.resizable ? Math.min(viewport.width - chrome.width, 800, source.width) : source.width,
+      item.native.resizable ? Math.min(viewport.height - chrome.height, 560, source.height) : source.height);
+    const fixed = !canResizeWindow(item);
+    const width = Math.min(viewport.width, native ? native.width + chrome.width : fixed ? frame?.offsetWidth || 610 : 690);
+    const height = Math.min(viewport.height, native ? native.height + chrome.height : fixed ? frame?.offsetHeight || 500 : 485);
+    const position = { x: Math.round((viewport.width - width) / 2), y: Math.round((viewport.height - height) / 2) };
+    if (native && item.native?.resizable) void rpc('window', { id: item.native.id, action: 'resize', ...native }).catch(error => notify(errorText(error)));
+    if (item.hidden && item.native) void rpc('window', { id: item.native.id, action: 'restore' }).catch(error => notify(errorText(error)));
+    setWindows(current => current.map(window => window.id === item.id ? { ...window, ...position, z: ++order.current,
+      hidden: false, maximized: false, restore: undefined, shellSize: fixed || native ? undefined : { width, height } } : window));
+    savePosition(item, position);
+  }
+  function forceClose(id: number, title: string) {
+    setDialog({ title: 'Принудительное закрытие', message: `${t('Принудительно закрыть программу? Несохранённые данные будут потеряны.')} «${title}»`,
+      confirmText: 'Закрыть', confirm: () => void rpc('window', { id, action: 'force-close' }).catch(error => setProblem(errorText(error))) });
+  }
+  return <main className={`desktop ${Cursor.Auto}`}
     onContextMenu={event => {
       if (event.target !== event.currentTarget && !(event.target as Element).classList.contains('desktop-icons')) return;
       event.preventDefault();
@@ -575,6 +702,7 @@ function Desktop({ user, signOut, initialLayout }: { user: Identity; signOut: ()
         { label: 'Создать ярлык', icon: <Icon name="shortcut" size={16}/>, children: [
           { label: 'Программа…', icon: <Icon name="application" size={16}/>, action: () => setShortcutPicker('program') },
           { label: 'Файл…', icon: <Icon name="file" size={16}/>, action: () => setShortcutPicker('file') },
+          { label: 'Папка…', icon: <Icon name="folder" size={16}/>, action: () => setShortcutPicker('folder') },
         ] }, 'divider',
         ...(['files', 'apps', 'settings'] as const).map(key => ({ label: shortcuts[key][0],
           icon: <Icon name={shortcuts[key][1]} size={16}/>, action: () => void open(key) })),
@@ -582,9 +710,13 @@ function Desktop({ user, signOut, initialLayout }: { user: Identity; signOut: ()
       ] });
     }}>
     <div className="desktop-brand" aria-hidden="true"><Brand/></div>
-    <DesktopIcons account={account} viewport={viewport} onDropShortcuts={addShortcuts}
+    <DesktopIcons account={account} viewport={viewport} onDropShortcuts={addShortcuts} onDelete={removeShortcuts}
       items={[...(['system', 'files', 'apps', 'terminal'] as const).map(key => ({ id: key, label: t(shortcuts[key][0]),
-        icon: shortcuts[key][1], open: () => void open(key) })), ...mounts.map(mount => ({
+        icon: shortcuts[key][1], open: () => void open(key),
+        context: (x: number, y: number) => setContext({ x, y, title: shortcuts[key][0], commands: [
+          { label: 'Открыть', icon: <Icon name={shortcuts[key][1]} size={16}/>, action: () => void open(key) },
+        ] }),
+      })), ...mounts.map(mount => ({
           id: `mount:${mount.path}`, label: mount.name, icon: 'disk' as const, open: () => void open('files', mount.path),
           context: (x: number, y: number) => setContext({ x, y, title: mount.path, commands: [
             { label: 'Открыть', icon: <Icon name="explorer" size={16}/>, action: () => void open('files', mount.path) },
@@ -597,11 +729,15 @@ function Desktop({ user, signOut, initialLayout }: { user: Identity; signOut: ()
       onShellResize={resizeShell}
       onResize={size => void rpc('window', { id: item.native?.id, action: 'resize', ...size }).catch(error => notify(errorText(error)))}
       onAction={action => control(item, action)}>
-      {item.app === 'files' && <Files home={user.home} location={item.location} onShortcut={addShortcuts} onOpen={openFile}/>}
-      {item.app === 'apps' && <Applications apps={apps} onLaunch={launch} onRefresh={refreshApps} onShortcut={target => addShortcuts([target])}/>}
+      {item.app === 'files' && <Files home={user.home} location={item.location} onShortcut={addShortcuts} onOpen={openFile}
+        onWallpaper={setWallpaper} onNavigate={path => setWindows(current => current.map(window =>
+          window.id === item.id ? { ...window, location: { path } } : window))}/>}
+      {item.app === 'apps' && <Applications apps={apps} onLaunch={launch} onRefresh={refreshApps} onSudo={launchSudo}
+        onShortcut={target => addShortcuts([target])}/>}
       {item.app === 'terminal' && item.terminal && <TerminalPane id={item.terminal} account={`${user.host}:${user.username}`}/>}
       {item.app === 'system' && <SystemPane user={user}/>}
-      {item.app === 'settings' && <SettingsPane/>}
+      {item.app === 'settings' && <SettingsPane home={user.home}/>}
+      {item.app === 'starting' && <StartingPane/>}
       {item.app === 'service' && user.admin && <ServiceSettings/>}
       {item.app === 'store' && <StorePane launch={launch} changed={refreshApps}/>}
       {item.app === 'power' && <PowerPane onLogout={signOut}/>}
@@ -619,7 +755,14 @@ function Desktop({ user, signOut, initialLayout }: { user: Identity; signOut: ()
       }}/>}
     </Frame>)}
     {notice && <RetroFrame className="toast" role="alert">{t(notice)}<Button square title={t('Закрыть уведомление')} onClick={() => notify('')}>×</Button></RetroFrame>}
-    <DesktopTaskbar active={top?.id} tasks={windows.map(item => ({ id: item.id, title: item.native ? item.title : t(item.title), icon: item.icon,
+    {!!closing.length && <RetroFrame className="closing-notices">
+      {closing.map(([id, item]) => <RetroFrame key={id} className="closing-notice" role="status">
+        <span>{t('Закрытие программы')} {item.title}…</span>
+        <Tooltip text={t('Принудительно закрыть')} tabIndex={-1}><Button square aria-label={t('Принудительно закрыть')}
+          onClick={() => forceClose(id, item.title)}><Icon name="remove" size={16}/></Button></Tooltip>
+      </RetroFrame>)}
+    </RetroFrame>}
+    <DesktopTaskbar user={user} active={top?.id} tasks={windows.map(item => ({ id: item.id, title: item.native ? item.title : t(item.title), icon: item.icon,
       source: artwork(item), image: <Icon name={item.icon} source={artwork(item)} size={16}/> }))}
       shortcuts={(['apps', 'store', 'files', 'terminal', 'system', 'settings', 'service', 'run', 'power'] as const)
         .filter(key => key !== 'service' || user.admin).map(key => ({
@@ -631,6 +774,8 @@ function Desktop({ user, signOut, initialLayout }: { user: Identity; signOut: ()
         const item = windows.find(window => window.id === id); if (item) windowMenu(item, x, y);
       }} onError={notify}/>
     <ContextMenu menu={context} close={closeContext}/>
+    <DesktopDialog request={dialog} close={() => setDialog(undefined)}/>
+    {problem && <ErrorAlert message={problem} close={() => setProblem('')}/>}
     {shortcutPicker === 'program' && <DesktopDialog close={() => setShortcutPicker(undefined)} request={{
       title: 'Ярлык программы', hideActions: true, children: <RetroFrame className="program-shortcut-picker">
         <Applications apps={apps} onRefresh={refreshApps} chooseLabel="Создать ярлык" onLaunch={app => {
@@ -639,9 +784,10 @@ function Desktop({ user, signOut, initialLayout }: { user: Identity; signOut: ()
         }}/>
       </RetroFrame>,
     }}/>}
-    {shortcutPicker === 'file' && <FilePicker home={user.home} picker={{ id: 'file-shortcut', title: 'Ярлык файла',
+    {(shortcutPicker === 'file' || shortcutPicker === 'folder') && <FilePicker home={user.home} picker={{
+      id: 'file-shortcut', title: shortcutPicker === 'folder' ? 'Ярлык папки' : 'Ярлык файла', directory: shortcutPicker === 'folder',
       accept: 'Создать ярлык', multiple: true, cancel: () => setShortcutPicker(undefined), choose: async paths => {
-        addShortcuts(paths.map(path => ({ kind: 'file', target: path, label: path.split('/').at(-1) || path })));
+        await addShortcuts(paths.map(path => ({ kind: shortcutPicker, target: path, label: path.split('/').at(-1) || path })));
         setShortcutPicker(undefined);
       } }}/>}
     {choosers[0] && <FilePicker key={choosers[0].id} home={user.home} picker={{ ...choosers[0],
@@ -659,7 +805,7 @@ function Desktop({ user, signOut, initialLayout }: { user: Identity; signOut: ()
 
 function App() {
   const [user, setUser] = useState<Identity | null>();
-  const [layout, setLayout] = useState<{ user: Identity; windows: WindowLayout }>();
+  const [layout, setLayout] = useState<{ user: Identity; windows: WindowLayout; session: SessionLayout }>();
   const [notice, setNotice] = useState('');
   useEffect(() => {
     void request<Identity>('/api/me').then(setUser, error => {
@@ -673,18 +819,18 @@ function App() {
   useEffect(() => {
     if (!user) return;
     let active = true;
-    void rpc<WindowLayout>('window-positions', { action: 'list' }).then(windows => {
-      if (active) setLayout({ user, windows });
-    }, error => {
+    void Promise.allSettled([rpc<WindowLayout>('window-positions', { action: 'list' }),
+      rpc<SessionLayout>('window-session', { action: 'list' })]).then(([positions, session]) => {
       if (!active) return;
-      setNotice(errorText(error));
-      setLayout({ user, windows: { saved: {}, live: {} } });
+      if (positions.status === 'rejected') setNotice(errorText(positions.reason));
+      setLayout({ user, windows: positions.status === 'fulfilled' ? positions.value : { saved: {}, live: {} },
+        session: session.status === 'fulfilled' ? session.value : {} });
     });
     return () => { active = false; };
   }, [user]);
   const account = user ? `${user.host}:${user.username}` : undefined;
   return <UiProvider key={account ?? 'login'} account={account}>
-    {user && layout?.user === user ? <Desktop user={user} initialLayout={layout.windows} signOut={() => {
+    {user && layout?.user === user ? <Desktop user={user} initialLayout={layout.windows} initialSession={layout.session} signOut={() => {
       void request('/api/logout', {}).then(() => setUser(null), error => setNotice(errorText(error)));
     }}/> : user === null ? <Login onLogin={setUser}/> : <main className="desktop login-desktop"><Brand/></main>}
     {notice && <RetroFrame className="toast" role="alert">{notice}<Button square onClick={() => setNotice('')}>×</Button></RetroFrame>}

@@ -1,18 +1,22 @@
 /// <reference types="vite/client" />
-import { useEffect, useRef, useState } from 'react';
-import type { DragEvent } from 'react';
+import { useEffect, useState } from 'react';
 import { RadioButton } from '@react95/core/RadioButton';
 import { Range } from '@react95/core/Range';
 import { Fieldset } from '@react95/core/Fieldset';
 import { Checkbox } from '@react95/core/Checkbox';
+import { Tabs } from '@react95/core/Tabs';
+import { Tab } from '@react95/core/Tab';
+import { Tooltip } from '@react95/core/Tooltip';
 import { Button, Frame } from './design';
 import { defaults, useUi } from './preferences';
-import type { Preferences } from './preferences';
 import { errorText, rpc } from './api';
+import { Icon } from './icons';
+import { DesktopDialog, ErrorAlert } from './dialog';
+import { FilePicker } from './explorer';
 import { version as sourceVersion } from '../package.json';
-const version = import.meta.env.VITE_CLD_VERSION || sourceVersion;
 
-const wallpapers = [['default', 'Стандартные'], ['teal', 'Бирюзовые'], ['navy', 'Синие'], ['custom', 'Свои обои']] as const;
+const version = import.meta.env.VITE_CLD_VERSION || sourceVersion;
+const wallpapers = [['default', 'Стандартные'], ['teal', 'Бирюзовые'], ['navy', 'Синие']] as const;
 type Graphics = { available: boolean; enabled: boolean };
 
 async function wallpaperPicture(file: File) {
@@ -26,94 +30,129 @@ async function wallpaperPicture(file: File) {
       canvas.height = Math.max(1, Math.round(image.height * scale));
       context.drawImage(image, 0, 0, canvas.width, canvas.height);
       const picture = canvas.toDataURL('image/webp', .88);
-      if (picture.length <= 2_000_000) return picture;
+      if (picture.length <= 2_000_000) return picture.split(',')[1];
       scale *= .75;
     }
   } finally { image.close(); }
 }
 
-export function SettingsPane() {
+export function SettingsPane({ home }: { home: string }) {
   const { preferences, update, t } = useUi();
-  const [status, setStatus] = useState('');
+  const [tab, setTab] = useState('Интерфейс');
+  const [pictures, setPictures] = useState<string[]>([]);
+  const [problem, setProblem] = useState('');
+  const [picker, setPicker] = useState(false);
+  const [removing, setRemoving] = useState<string>();
   const [graphics, setGraphics] = useState<Graphics>();
   const [changingGraphics, setChangingGraphics] = useState(false);
-  const latest = useRef({ update, t });
-  latest.current = { update, t };
-  const upload = useRef(0);
-  useEffect(() => () => { upload.current++; }, []);
+  const [uploading, setUploading] = useState(false);
   useEffect(() => {
     let active = true;
-    void rpc<Graphics>('stream-gpu', { action: 'get' }).then(result => {
-      if (active) setGraphics(result);
-    }, error => { if (active) setStatus(errorText(error)); });
-    return () => { active = false; };
+    const failure = (error: unknown) => { if (active) setProblem(errorText(error)); };
+    const refresh = () => { void rpc<string[]>('wallpapers', { action: 'list' }).then(items => {
+      if (active) setPictures(items);
+    }, failure); };
+    refresh();
+    void rpc<Graphics>('stream-gpu', { action: 'get' }).then(value => { if (active) setGraphics(value); }, failure);
+    window.addEventListener('cld-wallpapers', refresh);
+    return () => { active = false; window.removeEventListener('cld-wallpapers', refresh); };
   }, []);
   async function configureGraphics(enabled: boolean) {
-    if (!graphics?.available || changingGraphics) return;
     setChangingGraphics(true);
-    setStatus('');
-    try {
-      setGraphics(await rpc<Graphics>('stream-gpu', { action: 'set', enabled }));
-    } catch (error) { setStatus(errorText(error)); }
+    try { setGraphics(await rpc<Graphics>('stream-gpu', { action: 'set', enabled })); }
+    catch (error) { setProblem(errorText(error)); }
     finally { setChangingGraphics(false); }
   }
-  function save(values: Partial<Preferences>) { if (!update(values)) setStatus(t('Не удалось сохранить обои')); }
-  async function wallpaper(event: DragEvent<HTMLDivElement>) {
-    event.preventDefault();
-    const file = event.dataTransfer.files[0];
-    if (!file) return;
-    const attempt = ++upload.current;
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) && (file.type || !/\.(png|jpe?g|webp)$/i.test(file.name))) {
-      setStatus(t('Допустимы изображения PNG, JPEG и WebP'));
-      return;
-    }
-    setStatus('');
-    try {
-      const picture = await wallpaperPicture(file);
-      if (upload.current !== attempt) return;
-      const applied = latest.current.update({ wallpaper: 'custom', picture });
-      setStatus(latest.current.t(applied ? 'Обои загружены' : 'Не удалось сохранить обои'));
-    } catch (error) {
-      if (upload.current === attempt) setStatus(errorText(error));
-    }
+  async function savePicture(data: { image: string } | { path: string }) {
+    const wallpaperId = await rpc<string>('wallpapers', { action: 'add', ...data });
+    update({ wallpaper: 'custom', wallpaperId });
+    window.dispatchEvent(new Event('cld-wallpapers'));
   }
-  return <Frame className="pane scroll settings-pane">
-    <Fieldset legend={t('Язык интерфейса')}>
-      <RadioButton name="language" checked={preferences.language === 'ru'} onChange={() => save({ language: 'ru' })}>{t('Русский')}</RadioButton>
-      <RadioButton name="language" checked={preferences.language === 'en'} onChange={() => save({ language: 'en' })}>{t('Английский')}</RadioButton>
-    </Fieldset>
-    <Fieldset legend={t('Тема')}>
-      <RadioButton name="theme" checked={preferences.theme === 'light'} onChange={() => save({ theme: 'light' })}>{t('Светлая')}</RadioButton>
-      <RadioButton name="theme" checked={preferences.theme === 'dark'} onChange={() => save({ theme: 'dark' })}>{t('Тёмная')}</RadioButton>
-    </Fieldset>
-    <Fieldset className="settings-scale" legend={t('Масштаб текста')}>
-      <Range aria-label={t('Масштаб текста')} value={preferences.text} min={85} max={135} step={5}
-        onChange={event => save({ text: Number(event.target.value) })}/><span>{preferences.text}%</span>
-    </Fieldset>
-    <Fieldset className="settings-scale" legend={t('Масштаб значков')}>
-      <Range aria-label={t('Масштаб значков')} value={preferences.icons} min={70} max={150} step={5}
-        onChange={event => save({ icons: Number(event.target.value) })}/><span>{preferences.icons}%</span>
-    </Fieldset>
-    <Frame className="settings-wide settings-gpu" title={graphics?.available ? undefined : t(graphics ? 'Аппаратный кодировщик GPU недоступен' : 'Загрузка…')}>
-      <Checkbox label={t('GPU-ускорение стриминга')} checked={graphics?.enabled ?? false} disabled={!graphics?.available || changingGraphics}
-        onChange={event => void configureGraphics(event.currentTarget.checked)}/>
-    </Frame>
-    <Fieldset className="settings-wide" legend={t('Обои рабочего стола')}>
-      {wallpapers.map(([id, label]) => <RadioButton key={id} name="wallpaper" checked={preferences.wallpaper === id}
-        disabled={id === 'custom' && !preferences.picture} onChange={() => save({ wallpaper: id })}>{t(label)}</RadioButton>)}
-      <Frame className="upload-drop wallpaper-drop" aria-label={t('Загрузить обои')}
-        onDragOver={(event: DragEvent<HTMLDivElement>) => event.preventDefault()} onDrop={wallpaper}>
-        {t('Перетащите PNG, JPEG или WebP сюда')}
-      </Frame>
-    </Fieldset>
-    <Fieldset className="settings-wide" legend={t('О программе')}>
-      <strong>CLD/OS {version}</strong>
-      <div>{t('Разработчик')} · Victor Collins (DekimDev)</div>
-      <div>{t('Компоненты интерфейса')} · <a href="https://github.com/React95/React95" target="_blank" rel="noreferrer">React95</a></div>
-    </Fieldset>
-    <Frame className="settings-wide settings-footer"><span role="status">{status}</span><Button onClick={() => {
-      upload.current++; setStatus(''); save(defaults);
+  async function upload(file: File) {
+    setUploading(true);
+    try { await savePicture({ image: await wallpaperPicture(file) }); }
+    catch (error) { setProblem(errorText(error)); }
+    finally { setUploading(false); }
+  }
+  async function remove(id: string) {
+    try {
+      await rpc('wallpapers', { action: 'delete', id });
+      if (id === preferences.wallpaperId) update({ wallpaper: 'default', wallpaperId: undefined });
+      window.dispatchEvent(new Event('cld-wallpapers'));
+    } catch (error) { setProblem(errorText(error)); }
+  }
+  const sections = ['Интерфейс', 'Обои', 'Стриминг', 'О программе'];
+  return <Frame className="pane settings-pane tab-pane">
+    <Tabs className="shell-tabs" key={preferences.language} defaultActiveTab={t(tab)} aria-label={t('Разделы настроек')}
+      onChange={name => setTab(sections.find(section => t(section) === name) ?? sections[0])}>
+      <Tab title={t('Интерфейс')}><Frame className="settings-fields">
+        <Fieldset legend={t('Язык интерфейса')}>
+          <RadioButton name="language" checked={preferences.language === 'ru'} onChange={() => update({ language: 'ru' })}>{t('Русский')}</RadioButton>
+          <RadioButton name="language" checked={preferences.language === 'en'} onChange={() => update({ language: 'en' })}>{t('Английский')}</RadioButton>
+        </Fieldset>
+        <Fieldset legend={t('Тема')}>
+          <RadioButton name="theme" checked={preferences.theme === 'light'} onChange={() => update({ theme: 'light' })}>{t('Светлая')}</RadioButton>
+          <RadioButton name="theme" checked={preferences.theme === 'dark'} onChange={() => update({ theme: 'dark' })}>{t('Тёмная')}</RadioButton>
+        </Fieldset>
+        <Fieldset className="settings-scale" legend={t('Масштаб текста')}>
+          <Range aria-label={t('Масштаб текста')} value={preferences.text} min={85} max={135} step={5}
+            onChange={event => update({ text: Number(event.target.value) })}/><span>{preferences.text}%</span>
+        </Fieldset>
+        <Fieldset className="settings-scale" legend={t('Масштаб значков')}>
+          <Range aria-label={t('Масштаб значков')} value={preferences.icons} min={70} max={150} step={5}
+            onChange={event => update({ icons: Number(event.target.value) })}/><span>{preferences.icons}%</span>
+        </Fieldset>
+      </Frame></Tab>
+      <Tab title={t('Обои')}><Frame className="wallpaper-panel">
+        <Frame className="wallpaper-gallery" aria-label={t('Обои рабочего стола')}>
+          {wallpapers.map(([id, label]) => <Button key={id} className="wallpaper-choice" aria-pressed={preferences.wallpaper === id}
+            active={preferences.wallpaper === id} onClick={() => update({ wallpaper: id })}>
+            <span className={`wallpaper-preview wallpaper-${id}`} aria-hidden="true"/>{t(label)}
+          </Button>)}
+          {preferences.picture && <Button className="wallpaper-choice" aria-pressed={preferences.wallpaper === 'custom' && !preferences.wallpaperId}
+            onClick={() => update({ wallpaper: 'custom', wallpaperId: undefined })}>
+            <img className="wallpaper-preview" src={preferences.picture} alt=""/>{t('Свои обои')}
+          </Button>}
+          {pictures.map((id, index) => <Frame key={id} className="wallpaper-item">
+            <Button className="wallpaper-choice" aria-pressed={preferences.wallpaper === 'custom' && preferences.wallpaperId === id}
+              active={preferences.wallpaper === 'custom' && preferences.wallpaperId === id}
+              onClick={() => update({ wallpaper: 'custom', wallpaperId: id })}>
+              <img className="wallpaper-preview" src={`/api/wallpapers/${id}?preview=1`} alt="" loading="lazy"/>
+              {t('Свои обои')} {index + 1}
+            </Button>
+            <Tooltip text={t('Удалить обои')} tabIndex={-1}><Button square aria-label={t('Удалить обои')} onClick={() => setRemoving(id)}>
+              <Icon name="remove" size={16}/></Button></Tooltip>
+          </Frame>)}
+        </Frame>
+        <Button onClick={() => setPicker(true)}>{t('Выбрать на сервере…')}</Button>
+        <Frame className="upload-drop wallpaper-drop" aria-label={t('Загрузить обои')}
+          onDragOver={(event: React.DragEvent) => event.preventDefault()} onDrop={(event: React.DragEvent) => {
+            event.preventDefault(); const file = event.dataTransfer.files[0];
+            if (file && !uploading) void upload(file);
+          }}>{t(uploading ? 'Загрузка…' : 'Перетащите PNG, JPEG или WebP сюда')}</Frame>
+      </Frame></Tab>
+      <Tab title={t('Стриминг')}><Frame className="settings-gpu">
+        <Tooltip tabIndex={-1} text={t(graphics?.available ? 'Кодирование изображения на GPU хоста'
+          : graphics ? 'Аппаратный кодировщик GPU недоступен' : 'Загрузка…')}>
+          <Checkbox label={t('GPU-ускорение стриминга')} checked={graphics?.enabled ?? false} disabled={!graphics?.available || changingGraphics}
+            onChange={event => void configureGraphics(event.currentTarget.checked)}/>
+        </Tooltip>
+      </Frame></Tab>
+      <Tab title={t('О программе')}><Frame className="settings-about">
+        <strong><a href="https://github.com/QueenDekim/CLD-OS/tree/main" target="_blank" rel="noreferrer">CLD/OS {version}</a></strong>
+        <div>{t('Разработчик')} · Victor Collins (DekimDev)</div>
+        <div>{t('Компоненты интерфейса')} · <a href="https://github.com/React95/React95" target="_blank" rel="noreferrer">React95</a></div>
+      </Frame></Tab>
+    </Tabs>
+    <Frame className="settings-footer"><Button onClick={() => {
+      update({ ...defaults, wallpaperId: undefined });
       if (graphics?.available && !graphics.enabled) void configureGraphics(true);
     }}>{t('Сбросить настройки')}</Button></Frame>
+    {picker && <FilePicker home={home} picker={{ id: 'wallpaper', title: 'Выбрать обои', accept: 'Установить как обои',
+      filters: [[t('Изображения'), [[1, 'image/*']]]], cancel: () => setPicker(false),
+      choose: async ([path]) => { await savePicture({ path }); setPicker(false); } }}/>}
+    <DesktopDialog close={() => setRemoving(undefined)} request={removing ? { title: 'Удалить обои',
+      message: 'Удалить эти обои с сервера?', confirmText: 'Удалить', confirm: () => void remove(removing) } : undefined}/>
+    {problem && <ErrorAlert message={problem} close={() => setProblem('')}/>}
   </Frame>;
 }

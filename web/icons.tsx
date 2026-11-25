@@ -1,5 +1,7 @@
 import type { ComponentPropsWithoutRef } from 'react';
 import { Bat } from '@react95/icons/Bat';
+import { Back } from '@react95/icons/Back';
+import { ArrowLeft } from '@react95/icons/ArrowLeft';
 import { BatExec } from '@react95/icons/BatExec';
 import { Calculator } from '@react95/icons/Calculator';
 import { CdMusic } from '@react95/icons/CdMusic';
@@ -59,6 +61,7 @@ const icons = {
   rename: FilePencil, properties: FileSettings, upload: FileTransfer, download: Download, info: InfoBubble,
   processes: Taskman100, services: HardwareDiag, network: Network, disk: Shell328, user: User, groups: Keys, log: LogView,
   calculator: Calculator, notepad: Notepad, paint: Mspaint, clock: Time, characters: Charmap1,
+  back: Back, up: (props: ComponentPropsWithoutRef<'svg'>) => <ArrowLeft {...props} style={{ transform: 'rotate(90deg)' }}/>,
 };
 
 export type IconName = keyof typeof icons;

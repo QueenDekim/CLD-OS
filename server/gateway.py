@@ -46,6 +46,8 @@ class Session:
     expires: float = field(default_factory=lambda: time.monotonic() + MAX_AGE)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     streams: set = field(default_factory=set)
+    windows: dict = field(default_factory=dict)
+    subscriptions: int = 0
 
     async def call(self, data):
         async with self.lock:
@@ -77,7 +79,7 @@ LOGIN_SLOTS = asyncio.Semaphore(4)
 
 def expire():
     for token, session in list(SESSIONS.items()):
-        if session.writer.is_closing() or session.expires <= time.monotonic():
+        if session.writer.is_closing() or (not session.streams and not session.subscriptions and session.expires <= time.monotonic()):
             SESSIONS.pop(token).writer.close()
 
 
@@ -151,7 +153,7 @@ async def login(request):
         writer = None
         response = web.json_response(identity)
         response.set_cookie(COOKIE, token, httponly=True, secure=ORIGIN.startswith('https:'),
-                            samesite='Strict', max_age=MAX_AGE, path='/')
+                            samesite='Strict', path='/')
         return response
     except (TimeoutError, OSError, ValueError):
         raise web.HTTPServiceUnavailable(text='Служба входа недоступна')
@@ -189,19 +191,34 @@ async def rpc(request):
             raise ValueError
     except ValueError:
         raise web.HTTPBadRequest(text='Некорректный запрос')
+    if data.get('operation') == 'window-session':
+        if data.get('action') == 'list':
+            return web.json_response(session.windows)
+        stamp, windows = data.get('updated'), data.get('windows')
+        if (data.get('action') != 'save' or type(stamp) is not int or not isinstance(windows, dict)
+                or len(windows) > 256 or len(json.dumps(windows)) > 48000):
+            raise web.HTTPBadRequest(text='Некорректное состояние окон')
+        if stamp >= session.windows.get('updated', 0):
+            session.windows = {'updated': stamp, 'windows': windows}
+        return web.json_response(None)
+    if data.get('operation') == 'wallpapers' and data.get('action') == 'read':
+        raise web.HTTPBadRequest(text='Недопустимая операция с обоями')
     if data.get('operation') == 'media' and data.get('action') == 'default':
         return web.json_response(await default_media(session, data.get('path')))
     if data.get('operation') in ('audio', 'library') or (data.get('operation') == 'media' and data.get('action') not in ('open', 'release')):
         raise web.HTTPBadRequest(text='Недопустимая операция')
     if data.get('operation') == 'upload' and data.get('action') not in ('start', 'finish', 'cancel'):
         raise web.HTTPBadRequest(text='Недопустимая операция загрузки')
-    result = await asyncio.shield(session.call(data))
-    if data.get('operation') == 'apps':
-        result.extend(web_applications())
-        if STORE:
-            result.extend(await installed_apps(session))
-        result.sort(key=lambda app: app['name'].casefold())
+    result = await applications(session) if data.get('operation') == 'apps' else await asyncio.shield(session.call(data))
     return web.json_response(result)
+
+
+async def applications(session):
+    result = await asyncio.shield(session.call({'operation': 'apps'}))
+    result.extend(web_applications())
+    if STORE:
+        result.extend(await installed_apps(session))
+    return sorted(result, key=lambda app: app['name'].casefold())
 
 
 async def upload_chunk(request):
@@ -409,14 +426,17 @@ async def stream(request):
     keyframe = False
     sound_reader = sound_writer = None
     audio_codec = 'opus' if request.query.get('codec') == 'opus' else 'pcm'
+    terminal_offset = request.query.get('offset', '0')
+    terminal_offset = int(terminal_offset) if terminal_offset.isdecimal() and len(terminal_offset) < 16 else 0
+    terminal_history = request.query.get('history') == '1'
 
     async def output():
-        nonlocal keyframe, sent, bytes_in_flight
+        nonlocal keyframe, sent, bytes_in_flight, terminal_offset
         version = None
         popups = []
         loop = asyncio.get_running_loop()
         last_frame = -float('inf')
-        while not ws.closed and not session.writer.is_closing() and time.monotonic() < session.expires:
+        while not ws.closed and not session.writer.is_closing():
             if sound_reader is not None:
                 try:
                     async with asyncio.timeout(5):
@@ -442,6 +462,8 @@ async def stream(request):
                 keyframe = False
             sample = {'operation': operation, 'action': 'read', 'id': identifier, 'known': version, 'patches': patches,
                       'video': video and priority}
+            if operation == 'terminal':
+                sample['offset'] = terminal_offset
             data = await asyncio.shield(session.call(sample))
             if operation == 'frame' and priority:
                 while data.get('pending') and loop.time() - frame_start < .010:
@@ -449,6 +471,9 @@ async def stream(request):
                     data = await asyncio.shield(session.call(sample))
             if operation == 'terminal':
                 if data['data']:
+                    terminal_offset = data.get('offset', terminal_offset)
+                    if terminal_history:
+                        await ws.send_json({'offset': terminal_offset})
                     await ws.send_bytes(base64.b64decode(data['data']))
                 if data['closed']:
                     await ws.send_json({'closed': True})
@@ -521,6 +546,8 @@ async def stream(request):
                             continue
                     if motion and controls.full():
                         continue
+                    if pending_motion is not None and not motion:
+                        pending_motion['_discard'] = True
                     pending_motion = None
                     await controls.put(payload)
                     if motion:
@@ -534,6 +561,8 @@ async def stream(request):
             payload = await controls.get()
             if pending_motion is payload:
                 pending_motion = None
+            if payload.pop('_discard', False):
+                continue
             with contextlib.suppress(web.HTTPBadRequest):
                 await asyncio.shield(session.call({**payload, 'operation': 'window' if operation == 'frame' else operation,
                                                    'id': identifier}))
@@ -578,7 +607,60 @@ async def stream(request):
                 if video:
                     await asyncio.shield(session.call({'operation': 'frame', 'action': 'release', 'id': identifier}))
         session.streams.discard(slot)
+        session.expires = time.monotonic() + MAX_AGE
         await ws.close()
+
+
+async def events(request):
+    session = session_for(request)
+    feed = request.match_info['feed']
+    feeds = {'desktop': ({'operation': 'desktop'}, .35),
+             'mounts': ({'operation': 'mounts'}, 4),
+             'apps': ({'operation': 'apps'}, 5),
+             'logs': ({'operation': 'system', 'action': 'logs'}, 2)}
+    if feed not in feeds:
+        raise web.HTTPNotFound()
+    if session.subscriptions >= 12:
+        raise web.HTTPTooManyRequests()
+    query, interval = feeds[feed]
+    response = web.StreamResponse(headers={'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no'})
+    session.subscriptions += 1
+    try:
+        await response.prepare(request)
+        previous = None
+        heartbeat = 0
+        while not session.writer.is_closing() and request.transport and not request.transport.is_closing():
+            value = await applications(session) if feed == 'apps' else await asyncio.shield(session.call(query))
+            if value != previous:
+                await response.write(('data: ' + json.dumps(value) + '\n\n').encode())
+                previous = value
+                heartbeat = time.monotonic()
+            elif time.monotonic() - heartbeat > 10:
+                await response.write(b': heartbeat\n\n')
+                heartbeat = time.monotonic()
+            await asyncio.sleep(interval)
+    except ConnectionError:
+        pass
+    except web.HTTPException as exc:
+        with contextlib.suppress(ConnectionError):
+            await response.write(('event: problem\ndata: ' + json.dumps(exc.text) + '\n\n').encode())
+    finally:
+        session.subscriptions -= 1
+        session.expires = time.monotonic() + MAX_AGE
+    return response
+
+
+async def wallpaper(request):
+    session = session_for(request)
+    identifier = request.match_info['identifier']
+    if not re.fullmatch(r'[a-f0-9]{32}', identifier):
+        raise web.HTTPNotFound()
+    try:
+        contents = await asyncio.shield(session.call({'operation': 'wallpapers', 'action': 'read',
+            'id': identifier, 'preview': request.query.get('preview') == '1'}))
+    except web.HTTPBadRequest:
+        raise web.HTTPNotFound()
+    return web.Response(body=base64.b64decode(contents), content_type='image/webp')
 
 
 async def health(request):
@@ -652,6 +734,7 @@ if __name__ == '__main__':
     app.cleanup_ctx.append(cleanup)
     app.add_routes([web.get('/', index), web.get('/health', health), web.get('/api/me', me),
                     web.post('/api/login', login), web.post('/api/logout', logout), web.post('/api/rpc', rpc),
+                    web.get('/api/events/{feed}', events), web.get('/api/wallpapers/{identifier}', wallpaper),
                     web.post('/api/upload/{identifier}', upload_chunk),
                     web.get('/api/font/{identifier}', font), web.get('/api/media/{identifier}', media),
                     web.get('/api/store', store), web.post('/api/store', store),

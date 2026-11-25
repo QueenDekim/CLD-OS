@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ProgressBar } from '@react95/core/ProgressBar';
+import { Tree } from '@react95/core/Tree';
+import type { TreeProps } from '@react95/core/Tree';
+import { Tooltip } from '@react95/core/Tooltip';
 import type { DragEvent, MouseEvent, PointerEvent } from 'react';
 import { errorText, rpc, uploadFile } from './api';
 import type { FileEntry } from './api';
 import { ContextMenu } from './context-menu';
 import type { MenuItem, MenuState } from './context-menu';
 import { Button, Frame, TextInput } from './design';
-import { DesktopDialog } from './dialog';
+import { DesktopDialog, ErrorAlert } from './dialog';
 import type { DialogRequest } from './dialog';
 import { Icon, fileIcon } from './icons';
 import { useUi } from './preferences';
@@ -31,15 +34,20 @@ function filterPattern(pattern: string) {
   return new RegExp(`^${source}$`, 'i');
 }
 
-export function Files({ home, picker, onShortcut, onOpen, location }: {
+export function Files({ home, picker, onShortcut, onOpen, location, onNavigate, onWallpaper }: {
   home: string; picker?: Picker; onShortcut?: (targets: ShortcutTarget[]) => void; onOpen?: (path: string) => Promise<void>;
-  location?: { path: string };
+  location?: { path: string }; onNavigate?: (path: string) => void; onWallpaper?: (path: string) => void;
 }) {
   const { t, preferences, update } = useUi();
   const formatSize = (size: number) => `${new Intl.NumberFormat(preferences.language).format(size)} ${t('байт')}`;
   const [path, setPath] = useState(location?.path ?? picker?.folder ?? home);
   const [address, setAddress] = useState(path);
   const [previous, setPrevious] = useState<string[]>([]);
+  const directories = useRef(new Map<string, FileEntry[]>());
+  const directoryIds = useRef(new Map<string, number>());
+  const rememberedFocus = useRef(new Map<string, string>());
+  const restoreFocus = useRef<string>();
+  const listingBox = useRef<HTMLDivElement>(null);
   const [revision, setRevision] = useState(0);
   const [listing, setListing] = useState<{ path: string; revision: number; entries: FileEntry[] }>();
   const listed = listing?.path === path && listing.revision === revision;
@@ -54,45 +62,67 @@ export function Files({ home, picker, onShortcut, onOpen, location }: {
   const selection = useSelection(visible.map(entry => entry.path));
   const { replace } = selection;
   const selected = visible.filter(entry => selection.selected.has(entry.path));
-  const shortcuts = (files: FileEntry[]): ShortcutTarget[] => files.filter(file => !file.directory)
-    .map(file => ({ kind: 'file', target: file.path, label: file.name }));
+  const shortcuts = (files: FileEntry[]): ShortcutTarget[] => files
+    .map(file => ({ kind: file.directory ? 'folder' : 'file', target: file.path, label: file.name }));
   const [notice, setNotice] = useState('');
   const details = preferences.explorer === 'details';
   const setDetails = (value: boolean) => update({ explorer: value ? 'details' : 'icons' });
   const [menu, setMenu] = useState<MenuState>();
   const [dialog, setDialog] = useState<DialogRequest>();
   const [transfer, setTransfer] = useState<Transfer>();
+  const transferPercent = Math.round((transfer?.fraction ?? 0) * 100);
   const controller = useRef<AbortController>();
   const [clipboard, setClipboard] = useState<{ files: FileEntry[]; cut: boolean }>();
   const runningBatch = useRef(false);
   const closeMenu = useCallback(() => setMenu(undefined), []);
   const refresh = () => setRevision(value => value + 1);
   useEffect(() => () => controller.current?.abort(), []);
-  useEffect(() => { if (location) navigate(location.path); }, [location]);
+  useEffect(() => { if (location && location.path !== path) navigate(location.path); }, [location]);
 
   useEffect(() => {
     let active = true;
     replace([]);
     rpc<FileEntry[]>('files', { action: 'list', path, picker: Boolean(picker) }).then(result => {
-      if (active) setListing({ path, revision, entries: result });
+      if (!active) return;
+      directories.current.set(path, result.filter(entry => entry.directory));
+      setListing({ path, revision, entries: result });
+      const select = restoreFocus.current;
+      restoreFocus.current = undefined;
+      if (select && result.some(entry => entry.path === select)) {
+        replace([select]);
+        requestAnimationFrame(() => {
+          if (!active) return;
+          const element = Array.from(listingBox.current?.querySelectorAll<HTMLElement>('[data-selection-id]') ?? [])
+            .find(item => item.dataset.selectionId === select);
+          element?.focus();
+        });
+      }
     }, error => { if (active) setNotice(errorText(error)); });
     return () => { active = false; };
   }, [path, revision, replace]);
 
-  function navigate(target: string) {
-    if (target === path) return;
+  function rememberFocus() {
+    const item = selected.find(entry => entry.directory);
+    if (item) rememberedFocus.current.set(path, item.path);
+  }
+  function showDirectory(target: string, focus?: string) {
+    rememberFocus();
+    restoreFocus.current = focus ?? rememberedFocus.current.get(target);
     setNotice('');
-    setPrevious(items => [...items.slice(-49), path]);
     setPath(target);
     setAddress(target);
+    onNavigate?.(target);
+  }
+  function navigate(target: string, focus?: string) {
+    if (target === path) return;
+    setPrevious(items => [...items.slice(-49), path]);
+    showDirectory(target, focus);
   }
   function back() {
     const last = previous.at(-1);
     if (!last) return;
-    setNotice('');
     setPrevious(previous.slice(0, -1));
-    setPath(last);
-    setAddress(last);
+    showDirectory(last, parent(path) === last ? path : undefined);
   }
   const join = (name: string) => `${path.replace(/\/$/, '')}/${name}`;
   async function mutate(action: string, target: string, args: object = {}) {
@@ -209,8 +239,10 @@ export function Files({ home, picker, onShortcut, onOpen, location }: {
     });
   }
   function remove(files: FileEntry[]) {
-    setDialog({ title: 'Удаление', message: files.length === 1 ? `Удалить «${files[0].name}»?` : `${t('Удалить выбранные элементы?')} (${files.length})`,
-      confirmText: 'Удалить', confirm: () => void applyFiles(files, entry => rpc('files', { action: 'delete', path: entry.path })) });
+    const question = files.length === 1 ? t(`Удалить «${files[0].name}»?`) : `${t('Удалить выбранные элементы?')} (${files.length})`;
+    setDialog({ title: 'Удаление', message: files.some(entry => entry.directory)
+      ? `${question} ${t('Содержимое папок тоже будет удалено.')}` : question,
+      confirmText: 'Удалить', confirm: () => void applyFiles(files, entry => rpc('files', { action: 'delete', path: entry.path, recursive: entry.directory })) });
   }
   function permissions(entry: FileEntry) {
     setDialog({ title: 'Свойства', message: `${entry.name} · ${entry.directory ? 'Папка' : formatSize(entry.size)} · ${entry.mode}`,
@@ -246,6 +278,8 @@ export function Files({ home, picker, onShortcut, onOpen, location }: {
       { label: 'Открыть', action: () => open(entry), icon: <Icon name={entry.directory ? 'folderOpen' : fileIcon(entry.name)} size={16}/> },
       { label: 'Скачать', icon: <Icon name="download" size={16}/>, disabled: entry.directory, action: () => void download(entry) },
       ...shortcut,
+      ...(!entry.directory && onWallpaper && (entry.mime?.startsWith('image/') || fileIcon(entry.name) === 'image')
+        ? [{ label: 'Установить как обои', icon: <Icon name="image" size={16}/>, action: () => onWallpaper(entry.path) }] : []),
       'divider',
       ...clipboardCommands(files),
       { ...pasteHere, disabled: !clipboard || !entry.directory, action: () => paste(entry.path) },
@@ -270,9 +304,23 @@ export function Files({ home, picker, onShortcut, onOpen, location }: {
     setMenu({ x: bounds.left, y: bounds.bottom, title, commands });
   }
   const ancestors: string[] = [];
-  for (let item = path; item !== '/' && ancestors.length < 8; item = parent(item)) ancestors.unshift(item);
+  for (let item = path; item !== '/' && ancestors.length < 24; item = parent(item)) ancestors.unshift(item);
+  function treeNode(directory: string, label: string, depth: number): NonNullable<TreeProps['data']>[number] {
+    if (!directoryIds.current.has(directory)) directoryIds.current.set(directory, directoryIds.current.size + 1);
+    const children = new Map((directories.current.get(directory) ?? []).map(entry => [entry.path, entry.name]));
+    const next = ancestors.find(ancestor => parent(ancestor) === directory);
+    if (next) children.set(next, next.split('/').at(-1)!);
+    return { id: directoryIds.current.get(directory)!, label, className: path === directory ? 'current-path' : undefined,
+      icon: <Icon name={path === directory ? 'folderOpen' : 'folder'} size={16}/>, onClick: () => navigate(directory),
+      children: children.size && depth < 24 ? [...children].slice(0, 256)
+        .map(([child, name]) => treeNode(child, name, depth + 1)) : undefined };
+  }
+  const rootFolders = new Map((directories.current.get('/') ?? []).map(entry => [entry.path, entry.name]));
+  if (ancestors[0]) rootFolders.set(ancestors[0], ancestors[0].slice(1));
+  const treeData = [...rootFolders].slice(0, 256).map(([directory, name]) => treeNode(directory, name, 0));
 
   return <Frame className={`pane explorer${picker ? ' picker-explorer' : ''}`} onKeyDown={(event: React.KeyboardEvent) => {
+    if (event.defaultPrevented) return;
     const target = event.target as HTMLElement;
     if (event.key === 'F5' && target.closest('.explorer') && !target.matches('input')) {
       event.preventDefault(); setNotice(''); refresh();
@@ -281,7 +329,7 @@ export function Files({ home, picker, onShortcut, onOpen, location }: {
     if (!picker || picker.multiple || event.key === 'Escape') selection.keydown(event);
     if (picker) return;
     if (event.key === 'F2' && selected.length === 1) { event.preventDefault(); rename(selected[0]); }
-    if (event.key === 'Delete' && selected.length) { event.preventDefault(); remove(selected); }
+    if (event.key === 'Delete' && !event.repeat && selected.length && !dialog && !notice) { event.preventDefault(); remove(selected); }
     if (event.ctrlKey || event.metaKey) {
       const key = event.code.startsWith('Key') ? event.code.slice(3).toLowerCase() : event.key.toLowerCase();
       if ((key === 'c' && canCopy(selected)) || (key === 'x' && selected.length)) {
@@ -307,20 +355,22 @@ export function Files({ home, picker, onShortcut, onOpen, location }: {
       <Button onClick={event => openMenu(event, 'Вид', views)}>{t('Вид')}</Button>
     </Frame>
     <form className="explorer-address" onSubmit={event => { event.preventDefault(); navigate(address); }}>
-      <Button disabled={!previous.length} onClick={back}>{t('Назад')}</Button>
-      <Button disabled={path === '/'} onClick={() => navigate(parent(path))}>{t('Вверх')}</Button>
+      <Tooltip text={t('Назад')} tabIndex={-1}><Button square aria-label={t('Назад')} disabled={!previous.length} onClick={back}>
+        <Icon name="back" size={16}/></Button></Tooltip>
+      <Tooltip text={t('Вверх')} tabIndex={-1}><Button square aria-label={t('Вверх')} disabled={path === '/'}
+        onClick={() => navigate(parent(path), path)}><Icon name="up" size={16}/></Button></Tooltip>
       <label htmlFor="explorer-path">{t('Адрес')}</label>
       <TextInput id="explorer-path" value={address} onChange={event => setAddress(event.target.value)} fullWidth />
     </form>
     <Frame className="explorer-body fill">
       <Frame className="inset explorer-tree" aria-label={t('Папки')}>
-        <Button onClick={() => navigate('/')}><Icon name="computer" size={18}/> {t('Мой компьютер')}</Button>
-        <Button onClick={() => navigate(home)}><Icon name="folderOpen" size={18}/> {t('Домашняя папка')}</Button>
-        {ancestors.map((directory, index) => <Button key={directory} className={path === directory ? 'current-path' : ''}
-          style={{ paddingLeft: 8 + index * 9 }} onClick={() => navigate(directory)}>
-          <Icon name={path === directory ? 'folderOpen' : 'folder'} size={16}/><span>{directory.split('/').at(-1)}</span></Button>)}
+        <Tree aria-label={t('Папки')} root={{ id: 0, label: t('Мой компьютер'), icon: <Icon name="computer" size={16}/>,
+          onClick: () => navigate('/') }} data={[
+          { id: -1, label: t('Домашняя папка'), icon: <Icon name="folderOpen" size={16}/>, onClick: () => navigate(home) },
+          ...treeData,
+        ]}/>
       </Frame>
-      <Frame className={`inset fill scroll ${details ? 'explorer-details' : 'explorer-grid'}`} aria-label={t('Содержимое папки')}
+      <Frame ref={listingBox} className={`inset fill scroll ${details ? 'explorer-details' : 'explorer-grid'}`} aria-label={t('Содержимое папки')}
         tabIndex={0} onPointerDown={(event: PointerEvent<HTMLElement>) => {
           if (!(event.target as HTMLElement).closest('.explorer-item, .explorer-columns')) {
             if (!picker || picker.multiple) selection.start(event);
@@ -331,8 +381,8 @@ export function Files({ home, picker, onShortcut, onOpen, location }: {
         onContextMenu={(event: MouseEvent) => picker ? event.preventDefault() : context(event)}>
         {details && <Frame className="explorer-columns"><span>{t('Имя')}</span><span>{t('Размер')}</span><span>{t('Тип')}</span></Frame>}
         {visible.map(entry => <Button key={entry.path} className="explorer-item" data-selection-id={entry.path}
-          draggable={Boolean(onShortcut) && !entry.directory} onDragStart={event => {
-            if (onShortcut && !entry.directory) beginShortcutDrag(event.dataTransfer,
+          draggable={Boolean(onShortcut)} onDragStart={event => {
+            if (onShortcut) beginShortcutDrag(event.dataTransfer,
               shortcuts(selection.selected.has(entry.path) ? selected : [entry]));
           }}
           aria-pressed={selection.selected.has(entry.path)} onClick={event => {
@@ -350,10 +400,11 @@ export function Files({ home, picker, onShortcut, onOpen, location }: {
         {selection.marquee}
       </Frame>
     </Frame>
-    <Frame className="status explorer-status" role="status"><span>{t(notice || `Объектов: ${visible.length}`)}</span>
+    <Frame className="status explorer-status" role="status"><span>{t(`Объектов: ${visible.length}`)}</span>
       {selected.length > 0 && <span>{selected.length > 1 ? selectedTitle(selected) : selected[0].directory ? selected[0].name : formatSize(selected[0].size)}</span>}</Frame>
     <ContextMenu menu={menu} close={closeMenu}/>
     <DesktopDialog request={dialog} close={() => setDialog(undefined)}/>
+    {notice && <ErrorAlert message={notice} close={() => setNotice('')}/>}
     {picker && <Frame className="picker-actions">
       {picker.save && <label>{t('Имя файла')} <TextInput value={fileName} onChange={event => {
         setFileName(event.target.value); selection.replace([]);
@@ -371,8 +422,8 @@ export function Files({ home, picker, onShortcut, onOpen, location }: {
       dismissText: transfer.stage === 'done' || transfer.stage === 'error' ? 'Закрыть' : 'Отмена',
       children: <>
         <span className="transfer-name">{transfer.name}</span>
-        <ProgressBar width="100%" percent={Math.floor(transfer.fraction * 100)} role="progressbar" aria-label={t('Загрузка')}
-          aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.floor(transfer.fraction * 100)}/>
+        <ProgressBar w="100%" percent={transferPercent} role="progressbar" aria-label={t('Загрузка')}
+          aria-valuemin={0} aria-valuemax={100} aria-valuenow={transferPercent}/>
         <span role="status">{t(transfer.error || ({ sending: `${formatSize(Math.round(transfer.total * transfer.fraction))} ${t('из')} ${formatSize(transfer.total)}`,
           writing: 'Ожидание записи на сервер…', done: 'Файл загружен', error: 'Ошибка загрузки' })[transfer.stage])}</span>
       </> }}/>}

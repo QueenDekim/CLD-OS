@@ -1,12 +1,12 @@
-export type Identity = { username: string; home: string; host: string; workspace: string; admin?: boolean };
+export type Identity = { username: string; home: string; host: string; workspace: string; os?: string; avatar?: string; admin?: boolean };
 export type InstalledApp = { id: string; name: string; description: string; terminal: boolean; url?: string; icon?: string; wmClass?: string;
-  store?: boolean; version?: string };
+  store?: boolean; version?: string; categories?: string[] };
 export type NativeSize = { width: number; height: number };
 export type NativeWindow = NativeSize & {
   id: number; title: string; x: number; y: number; resizable: boolean;
   minWidth: number; minHeight: number; maxWidth: number; maxHeight: number;
   minimizeSerial: number; minimized: boolean; icon?: string; wmClass: string[];
-  transientFor?: number; modal: boolean; pointerGrab?: boolean;
+  transientFor?: number; modal: boolean; pointerGrab?: boolean; pid?: number;
 };
 export type PopupSurface = NativeSize & { id: number; x: number; y: number; icon: string };
 export type TrayState = { icons: { id: number | string; title: string; icon?: string }[]; popups: PopupSurface[] };
@@ -89,6 +89,13 @@ export function stream(kind: string, id: string | number, parameters?: boolean |
   const socket = new WebSocket(url);
   socket.binaryType = 'arraybuffer';
   return socket;
+}
+
+export function subscribe<T>(feed: 'desktop' | 'mounts' | 'logs' | 'apps', consume: (data: T) => void, problem?: (message: string) => void) {
+  const events = new EventSource(`/api/events/${feed}`);
+  events.onmessage = event => consume(JSON.parse(event.data));
+  events.addEventListener('problem', event => problem?.(JSON.parse(event.data)));
+  return () => events.close();
 }
 
 export const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);

@@ -1,4 +1,5 @@
 import { List } from '@react95/core/List';
+import { Cursor } from '@react95/core/Cursor';
 import { createPortal } from 'react-dom';
 import { useLayoutEffect, useRef } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
@@ -31,7 +32,8 @@ export function ContextMenu({ menu, close }: { menu?: MenuState; close: () => vo
 
   function render(commands: MenuState['commands']) {
     return commands.map((command, index) => command === 'divider' ? <List.Divider key={index}/> :
-      <List.Item key={index} icon={command.icon} aria-disabled={command.disabled || undefined} onClick={(event: MouseEvent) => {
+      <List.Item key={index} icon={command.icon} className={command.disabled ? Cursor.NotAllowed : Cursor.Pointer}
+        aria-disabled={command.disabled || undefined} onClick={(event: MouseEvent) => {
         event.stopPropagation();
         if (!command.disabled && command.action && !command.children?.length) { close(); command.action(); }
       }}>{t(command.label)}{!!command.children?.length && <List>{render(command.children)}</List>}</List.Item>);

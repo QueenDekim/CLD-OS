@@ -15,8 +15,8 @@ def validate(entry):
     if not isinstance(entry, dict):
         raise ValueError('Некорректный ярлык')
     kind, target, label = entry.get('kind'), entry.get('target'), entry.get('label')
-    if (kind not in ('program', 'file') or not isinstance(target, str) or not 0 < len(target) <= 4096
-            or '\0' in target or (kind == 'file' and not target.startswith('/'))
+    if (kind not in ('program', 'file', 'folder') or not isinstance(target, str) or not 0 < len(target) <= 4096
+            or '\0' in target or (kind != 'program' and not target.startswith('/'))
             or not isinstance(label, str) or not 0 < len(label) <= 4096 or '\0' in label):
         raise ValueError('Некорректный ярлык')
     return {'kind': kind, 'target': target, 'label': label}
@@ -40,7 +40,11 @@ def desktop_shortcuts(home, action, data):
         return list(read().values())
     if action == 'add' and isinstance(data.get('entries'), list):
         additions = [validate(entry) for entry in data['entries']]
-    elif action != 'remove' or not isinstance(data.get('id'), str):
+    elif action == 'remove':
+        ids = data.get('ids', [data.get('id')])
+        if not isinstance(ids, list) or len(ids) > 2048 or any(not isinstance(key, str) for key in ids):
+            raise ValueError('Некорректные ярлыки')
+    else:
         raise ValueError('Неизвестное действие с ярлыками')
 
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -55,7 +59,8 @@ def desktop_shortcuts(home, action, data):
                     records[key] = entry
                     created.append(key)
         else:
-            records.pop(data['id'], None)
+            for key in ids:
+                records.pop(key, None)
         items = list(records.values())
         descriptor, temporary = tempfile.mkstemp(prefix='.desktop-shortcuts-', dir=directory)
         try:
