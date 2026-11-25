@@ -23,10 +23,10 @@ STATE = Path('/var/lib/cld-os-config')
 PENDING = STATE / 'pending.json'
 FIELDS = {
     'origin': 'CLD_ORIGIN', 'additional_origins': 'CLD_ADDITIONAL_ORIGINS', 'bind': 'CLD_BIND', 'port': 'CLD_PORT',
-    'tls_cert': 'CLD_TLS_CERT', 'tls_key': 'CLD_TLS_KEY', 'store_url': 'CLD_STORE_URL', 'login_group': 'CLD_LOGIN_GROUP',
+    'tls_cert': 'CLD_TLS_CERT', 'tls_key': 'CLD_TLS_KEY', 'login_group': 'CLD_LOGIN_GROUP',
 }
 DEFAULTS = dict(origin='https://localhost:18443', additional_origins='', bind='127.0.0.1', port='18443',
-                tls_cert='', tls_key='', store_url='', login_group='cld-os-login')
+                tls_cert='', tls_key='', login_group='cld-os-login')
 
 
 def command(*args, capture=False):
@@ -99,7 +99,7 @@ def validate(values, check_files=True):
     values['port'] = str(int(values['port']))
     origins = {origin(item) for item in (values['origin'], *values['additional_origins'].split())}
     values['additional_origins'] = ' '.join(values['additional_origins'].split())
-    if values['store_url'] and origin(values['store_url']) in origins:
+    if origin('https://cld-store.dekimdev.ru') in origins:
         raise ValueError('The app store must use a separate HTTPS origin')
     if not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', values['login_group']):
         raise ValueError('A Linux login group is required')
@@ -147,7 +147,9 @@ def atomic(path, body, mode):
 
 def pending():
     try:
-        return json.loads(PENDING.read_text(encoding='utf-8'))
+        values = json.loads(PENDING.read_text(encoding='utf-8'))
+        values.pop('store_url', None)
+        return values
     except FileNotFoundError:
         return None
 

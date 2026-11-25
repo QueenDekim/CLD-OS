@@ -40,7 +40,9 @@ const appCategories = [
   ['Office', 'Офис'], ['Science', 'Наука'], ['Settings', 'Настройки'], ['System', 'Системные'], ['Utility', 'Стандартные программы'],
 ] as const;
 const groupsFor = (app: InstalledApp) => app.categories ?? ({
-  'store:media-player': ['AudioVideo'], 'store:paint': ['Graphics'], 'store:association-editor': ['Settings'],
+  'store:media-player': ['AudioVideo'], 'store:internet-radio': ['AudioVideo'], 'store:paint': ['Graphics'],
+  'store:association-editor': ['Settings'], 'store:host-administration': ['System'],
+  'store:minesweeper': ['Game'], 'store:markdown-editor': ['Office'], 'store:function-plotter': ['Science'],
 }[app.id] ?? (app.store ? ['Utility'] : []));
 
 export function Applications({ apps, onLaunch, onRefresh, onShortcut, onSudo, chooseLabel, instance }: {
@@ -275,9 +277,11 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
   const debug = useRef(false);
   const quality = useRef(preferences.streamQuality);
   const paintedFrames = useRef(0);
+  const idleFrame = useRef(0);
   const [frameRate, setFrameRate] = useState(0);
   const [debugCursor, setDebugCursor] = useState<{ x: number; y: number } | null>(null);
   const [debugBitrate, setDebugBitrate] = useState<number>();
+  const [idle, setIdle] = useState(false);
   function send<T extends { action: string; button?: number }>(data: T) {
     if (wire.current?.readyState === WebSocket.OPEN) wire.current.send(JSON.stringify(data));
     else if (visible && data.action === 'paste') {
@@ -322,7 +326,7 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
       });
     }
     function connect() {
-      const connection = stream('frame', window.id, { patch: '1', ack: '1', heartbeat: '1', video: videoAllowed ? '1' : '0' });
+      const connection = stream('frame', window.id, { patch: '1', ack: '1', heartbeat: '1', idle: '1', video: videoAllowed ? '1' : '0' });
       const pending: { data: ArrayBuffer; sequence: number }[] = [];
       const video = new StreamVideo();
       let received = 0;
@@ -378,6 +382,11 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
           const message = JSON.parse(data);
           if (message.popups) setPopups(message.popups);
           else if (message.error) setStatus(message.error);
+          else if (message.idle && !needsFrame && !decoding && canvas.current) {
+            const target = canvas.current;
+            target.getContext('2d')?.drawImage(target, 0, 0, 1, 1, 0, 0, 1, 1);
+            idleFrame.current = performance.now();
+          }
           else if (debug.current && 'cursor' in message) {
             const cursor = message.cursor;
             setDebugCursor(current => current?.x === cursor?.x && current?.y === cursor?.y ? current : cursor);
@@ -386,6 +395,7 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
           return;
         }
         const sequence = ++received;
+        if (!videoAllowed && isVideoPacket(data)) { acknowledge(sequence); return; }
         if (!isPatch(data)) { pending.length = 0; needsFrame = false; }
         else if (needsFrame) { acknowledge(sequence); return; }
         if (pending.length >= 5) {
@@ -445,8 +455,12 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
             } finally { frame.close(); }
           } catch {
             if (current()) {
-              if (encodedVideo) videoAllowed = false;
-              if (encodedVideo || ++failures >= 2) connection.close();
+              if (encodedVideo) {
+                videoAllowed = false;
+                video.close();
+                connection.send(JSON.stringify({ action: 'video-fallback' }));
+                requestFrame();
+              } else if (++failures >= 2) connection.close();
               else requestFrame();
             }
           }
@@ -483,14 +497,19 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
     debug.current = visible && preferences.streamDebug;
     send({ action: 'debug', enabled: debug.current });
     setFrameRate(0);
+    setIdle(false);
     setDebugCursor(null);
     setDebugBitrate(undefined);
     paintedFrames.current = 0;
+    idleFrame.current = 0;
     if (!debug.current) return;
     let measured = performance.now();
     const timer = setInterval(() => {
       const now = performance.now();
-      setFrameRate(Math.round(paintedFrames.current * 1000 / (now - measured)));
+      const staticFrame = !paintedFrames.current && idleFrame.current > 0 && now - idleFrame.current < 2500;
+      setIdle(staticFrame);
+      setFrameRate(staticFrame ? 1 : Math.round(paintedFrames.current * 1000 / (now - measured)));
+      if (paintedFrames.current) idleFrame.current = 0;
       paintedFrames.current = 0;
       measured = now;
     }, 1000);
@@ -579,6 +598,7 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
     {visible && preferences.streamDebug && <Frame className="native-debug" aria-label={t('Отладка стриминга')}>
       {frameRate} FPS · X {debugCursor?.x ?? '—'} · Y {debugCursor?.y ?? '—'}
       {debugBitrate !== undefined && ` · ${debugBitrate} ${t('кбит/с')}`}
+      {idle && ` · ${t('Простой')}`}
     </Frame>}
     {active && !status && (lock.locked || window.pointerGrab) && <Frame className="native-pointer-lock">
       {lock.locked ? <span role="status">{t('Освободить мышь: Ctrl+Alt+M')}</span> :

@@ -10,16 +10,17 @@ function avcCodec(bytes: Uint8Array) {
 
 export class StreamVideo {
   private decoder?: VideoDecoder;
-  private codec?: string;
+  private configuration?: string;
   private pending?: { resolve: (frame: VideoFrame) => void; reject: (error: Error) => void };
   private timestamp = 0;
 
   async decode(data: ArrayBuffer) {
     const payload = new Uint8Array(data, 8);
     const codec = avcCodec(payload);
-    if (!this.decoder || this.codec !== codec) {
+    const configuration = `${codec}:${new DataView(data).getUint32(4)}`;
+    if (!this.decoder || this.configuration !== configuration || this.decoder.state === 'closed') {
       this.close();
-      this.codec = codec;
+      this.configuration = configuration;
       this.decoder = new VideoDecoder({
         output: frame => {
           const pending = this.pending;
@@ -38,7 +39,8 @@ export class StreamVideo {
     return new Promise<VideoFrame>((resolve, reject) => {
       this.pending = { resolve, reject };
       try {
-        decoder.decode(new EncodedVideoChunk({ type: 'key', timestamp: this.timestamp++ * 33333, data: payload }));
+        this.timestamp = Math.max(this.timestamp + 1, Math.round(performance.now() * 1000));
+        decoder.decode(new EncodedVideoChunk({ type: 'key', timestamp: this.timestamp, data: payload }));
       } catch (error) {
         this.pending = undefined;
         reject(error);

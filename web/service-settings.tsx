@@ -7,7 +7,7 @@ import { useUi } from './preferences';
 const fields = {
   origin: 'Публичный HTTPS-адрес', additional_origins: 'Дополнительные HTTPS-адреса', bind: 'IP-адрес прослушивания',
   port: 'Порт прослушивания', tls_cert: 'Путь к сертификату TLS', tls_key: 'Путь к ключу TLS',
-  store_url: 'HTTPS-адрес магазина', login_group: 'Группа входа Linux',
+  login_group: 'Группа входа Linux',
 };
 type Configuration = Record<keyof typeof fields, string>;
 type Snapshot = { active: Configuration; pending: Configuration | null; services: Record<string, string> };

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from urllib.parse import urlsplit
 
 
 def shortcut_id(entry):
@@ -15,10 +16,14 @@ def validate(entry):
     if not isinstance(entry, dict):
         raise ValueError('Некорректный ярлык')
     kind, target, label = entry.get('kind'), entry.get('target'), entry.get('label')
-    if (kind not in ('program', 'file', 'folder') or not isinstance(target, str) or not 0 < len(target) <= 4096
-            or '\0' in target or (kind != 'program' and not target.startswith('/'))
+    if (kind not in ('program', 'file', 'folder', 'web') or not isinstance(target, str) or not 0 < len(target) <= 4096
+            or '\0' in target or (kind in ('file', 'folder') and not target.startswith('/'))
             or not isinstance(label, str) or not 0 < len(label) <= 4096 or '\0' in label):
         raise ValueError('Некорректный ярлык')
+    if kind == 'web':
+        address = urlsplit(target)
+        if address.scheme != 'https' or not address.hostname or address.username is not None or '\\' in target or any(c.isspace() for c in target):
+            raise ValueError('Укажите HTTPS-адрес веб-приложения')
     return {'kind': kind, 'target': target, 'label': label}
 
 

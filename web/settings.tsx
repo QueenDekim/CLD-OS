@@ -12,7 +12,7 @@ import { Winhlp324001 } from '@react95/icons/Winhlp324001';
 import { Button, Frame, TextInput } from './design';
 import { defaults, useUi } from './preferences';
 import type { StreamQuality } from './preferences';
-import { errorText, rpc } from './api';
+import { errorText, rpc, toBase64 } from './api';
 import { Icon } from './icons';
 import { DesktopDialog, ErrorAlert } from './dialog';
 import { FilePicker } from './explorer';
@@ -24,6 +24,10 @@ const wallpapers = [['default', 'Стандартные'], ['teal', 'Бирюз�
 type Graphics = { available: boolean; enabled: boolean };
 
 async function wallpaperPicture(file: File) {
+  if (file.type === 'image/gif' || /\.gif$/i.test(file.name)) {
+    if (file.size > 4 * 1024 * 1024) throw new Error('Слишком большой файл обоев');
+    return toBase64(new Uint8Array(await file.arrayBuffer()));
+  }
   const image = await createImageBitmap(file);
   try {
     const canvas = document.createElement('canvas');
@@ -52,17 +56,18 @@ export function SettingsPane({ home, instance }: { home: string; instance?: stri
     if (value !== quality.bitrate) updateQuality({ bitrate: value });
   }
   const [tab, setTab, tabReady] = useWindowState(instance, 'tab', 'Интерфейс');
-  const [pictures, setPictures] = useState<string[]>([]);
+  const [pictures, setPictures] = useState<{ id: string; name: string }[]>([]);
   const [problem, setProblem] = useState('');
   const [picker, setPicker] = useState(false);
   const [removing, setRemoving] = useState<string>();
+  const [renaming, setRenaming] = useState<{ id: string; name: string }>();
   const [graphics, setGraphics] = useState<Graphics>();
   const [changingGraphics, setChangingGraphics] = useState(false);
   const [uploading, setUploading] = useState(false);
   useEffect(() => {
     let active = true;
     const failure = (error: unknown) => { if (active) setProblem(errorText(error)); };
-    const refresh = () => { void rpc<string[]>('wallpapers', { action: 'list' }).then(items => {
+    const refresh = () => { void rpc<{ id: string; name: string }[]>('wallpapers', { action: 'list' }).then(items => {
       if (active) setPictures(items);
     }, failure); };
     refresh();
@@ -89,8 +94,21 @@ export function SettingsPane({ home, instance }: { home: string; instance?: stri
   }
   async function remove(id: string) {
     try {
+      if (!id) {
+        update({ picture: '', ...(preferences.wallpaper === 'custom' && !preferences.wallpaperId ? { wallpaper: 'default' } : {}) });
+        return;
+      }
       await rpc('wallpapers', { action: 'delete', id });
       if (id === preferences.wallpaperId) update({ wallpaper: 'default', wallpaperId: undefined });
+      window.dispatchEvent(new Event('cld-wallpapers'));
+    } catch (error) { setProblem(errorText(error)); }
+  }
+  async function rename(id: string, name: string) {
+    try {
+      const active = preferences.wallpaper === 'custom' && !preferences.wallpaperId;
+      const stored = id || await rpc<string>('wallpapers', { action: 'add', image: preferences.picture.split(',')[1] });
+      await rpc('wallpapers', { action: 'rename', id: stored, name });
+      if (!id) update({ picture: '', ...(active ? { wallpaperId: stored } : {}) });
       window.dispatchEvent(new Event('cld-wallpapers'));
     } catch (error) { setProblem(errorText(error)); }
   }
@@ -122,19 +140,19 @@ export function SettingsPane({ home, instance }: { home: string; instance?: stri
             active={preferences.wallpaper === id} onClick={() => update({ wallpaper: id })}>
             <span className={`wallpaper-preview wallpaper-${id}`} aria-hidden="true"/>{t(label)}
           </Button>)}
-          {preferences.picture && <Button className="wallpaper-choice" aria-pressed={preferences.wallpaper === 'custom' && !preferences.wallpaperId}
-            onClick={() => update({ wallpaper: 'custom', wallpaperId: undefined })}>
-            <img className="wallpaper-preview" src={preferences.picture} alt=""/>{t('Свои обои')}
-          </Button>}
-          {pictures.map((id, index) => <Frame key={id} className="wallpaper-item">
-            <Button className="wallpaper-choice" aria-pressed={preferences.wallpaper === 'custom' && preferences.wallpaperId === id}
-              active={preferences.wallpaper === 'custom' && preferences.wallpaperId === id}
-              onClick={() => update({ wallpaper: 'custom', wallpaperId: id })}>
-              <img className="wallpaper-preview" src={`/api/wallpapers/${id}?preview=1`} alt="" loading="lazy"/>
-              {t('Свои обои')} {index + 1}
+          {[...(preferences.picture ? [{ id: '', name: '' }] : []), ...pictures].map(({ id, name }, index) => <Frame key={id} className="wallpaper-item">
+            <Button className="wallpaper-choice" aria-pressed={preferences.wallpaper === 'custom' && (preferences.wallpaperId ?? '') === id}
+              active={preferences.wallpaper === 'custom' && (preferences.wallpaperId ?? '') === id}
+              onClick={() => update({ wallpaper: 'custom', wallpaperId: id || undefined })}>
+              <img className="wallpaper-preview" src={id ? `/api/wallpapers/${id}?preview=1` : preferences.picture} alt="" loading="lazy"/>
+              <span title={name || undefined}>{name || `${t('Свои обои')} ${index + 1}`}</span>
             </Button>
-            <Tooltip text={t('Удалить обои')} tabIndex={-1}><Button square aria-label={t('Удалить обои')} onClick={() => setRemoving(id)}>
-              <Icon name="remove" size={16}/></Button></Tooltip>
+            <Frame className="wallpaper-tools">
+              <Tooltip text={t('Переименовать обои')} tabIndex={-1}><Button square aria-label={t('Переименовать обои')}
+                onClick={() => setRenaming({ id, name })}><Icon name="rename" size={16}/></Button></Tooltip>
+              <Tooltip text={t('Удалить обои')} tabIndex={-1}><Button square aria-label={t('Удалить обои')}
+                onClick={() => setRemoving(id)}><Icon name="remove" size={16}/></Button></Tooltip>
+            </Frame>
           </Frame>)}
         </Frame>
         <Button onClick={() => setPicker(true)}>{t('Выбрать на сервере…')}</Button>
@@ -142,7 +160,7 @@ export function SettingsPane({ home, instance }: { home: string; instance?: stri
           onDragOver={(event: React.DragEvent) => event.preventDefault()} onDrop={(event: React.DragEvent) => {
             event.preventDefault(); const file = event.dataTransfer.files[0];
             if (file && !uploading) void upload(file);
-          }}>{t(uploading ? 'Загрузка…' : 'Перетащите PNG, JPEG или WebP сюда')}</Frame>
+          }}>{t(uploading ? 'Загрузка…' : 'Перетащите PNG, JPEG, WebP или GIF сюда')}</Frame>
       </Frame></Tab>
       <Tab title={t('Стриминг')}><Frame className="settings-gpu">
         <Frame className="stream-quality-fields">
@@ -150,7 +168,7 @@ export function SettingsPane({ home, instance }: { home: string; instance?: stri
           <Dropdown id="stream-depth" options={['24', '16', '8']} value={String(quality.depth)}
             onChange={event => updateQuality({ depth: Number(event.currentTarget.value) })}/>
           <label htmlFor="stream-fps">{t('Лимит кадров (FPS)')}</label>
-          <Dropdown id="stream-fps" options={Array.from({ length: 26 }, (_, index) => String(5 + index))}
+          <Dropdown id="stream-fps" options={Array.from({ length: 56 }, (_, index) => String(5 + index))}
             value={String(quality.fps)} onChange={event => updateQuality({ fps: Number(event.currentTarget.value) })}/>
           <label htmlFor="stream-bitrate">{t('Битрейт (кбит/с)')}</label>
           <TextInput id="stream-bitrate" type="number" min={256} max={24000} value={bitrate}
@@ -178,8 +196,10 @@ export function SettingsPane({ home, instance }: { home: string; instance?: stri
     {picker && <FilePicker home={home} picker={{ id: 'wallpaper', title: 'Выбрать обои', accept: 'Установить как обои',
       filters: [[t('Изображения'), [[1, 'image/*']]]], cancel: () => setPicker(false),
       choose: async ([path]) => { await savePicture({ path }); setPicker(false); } }}/>}
-    <DesktopDialog close={() => setRemoving(undefined)} request={removing ? { title: 'Удалить обои',
-      message: 'Удалить эти обои с сервера?', confirmText: 'Удалить', confirm: () => void remove(removing) } : undefined}/>
+    <DesktopDialog close={() => setRemoving(undefined)} request={removing !== undefined ? { title: 'Удалить обои',
+      message: removing ? 'Удалить эти обои с сервера?' : 'Удалить эти обои?', confirmText: 'Удалить', confirm: () => void remove(removing) } : undefined}/>
+    <DesktopDialog close={() => setRenaming(undefined)} request={renaming ? { title: 'Переименовать обои',
+      label: 'Название', initial: renaming.name, confirmText: 'Сохранить', confirm: value => void rename(renaming.id, value.trim()) } : undefined}/>
     {problem && <ErrorAlert message={problem} close={() => setProblem('')}/>}
   </Frame>;
 }

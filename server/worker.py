@@ -36,7 +36,7 @@ from pacing import application_pacing
 from stream_quality import StreamQuality
 from status_notifier import StatusNotifier
 from service_admin import exchange as service_admin
-from service_config import administrator
+from service_config import administrator, atomic
 from uploads import UPLOAD_ID, Uploads, rename_noreplace
 from web_library import Media, library
 from desktop_shortcuts import desktop_shortcuts
@@ -586,6 +586,8 @@ class Session:
             return self.apps()
         if operation == 'service-config':
             return service_admin({'action': action, 'values': data.get('values')})
+        if operation == 'host-admin':
+            return service_admin({'action': 'tool', 'payload': data.get('payload')})
         if operation == 'mounts':
             return mounted_media()
         if operation == 'stream-gpu':
@@ -642,6 +644,18 @@ class Session:
             return desktop_shortcuts(self.home, action, data)
         if operation == 'wallpapers':
             return wallpapers(self.home, action, data)
+        if operation == 'audio-volume':
+            volume = Path(self.home) / '.local/share/cld-os/volume'
+            if action == 'get':
+                with contextlib.suppress(OSError, ValueError):
+                    return max(0, min(100, int(volume.read_text(encoding='ascii'))))
+                return 100
+            level = data.get('value')
+            if action != 'set' or type(level) is not int or not 0 <= level <= 100:
+                raise ValueError('Некорректная громкость')
+            volume.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            atomic(volume, f'{level}\n', 0o600)
+            return level
         if operation == 'profile':
             return self.account_profile.perform(action, data)
         if operation == 'associations':

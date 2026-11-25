@@ -114,12 +114,18 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
   source.searchParams.set('shell', location.origin);
   const { language, theme, text, icons } = preferences;
   const editImage = appId === 'store:paint';
-  const editsDocument = editImage || appId === 'store:notepad';
+  const editsDocument = editImage || ['store:notepad', 'store:markdown-editor'].includes(appId);
 
   useLayoutEffect(() => {
     function receive(event: MessageEvent) {
       if (event.origin !== origin || event.source !== iframe.current?.contentWindow) return;
       if (event.data?.kind === 'cld:ready') { setReady(true); sendSettings(); }
+      if (visible && appId === 'store:host-administration' && event.data?.kind === 'cld:host-admin') {
+        const { id, payload } = event.data;
+        if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id) || !payload || typeof payload !== 'object') return;
+        const reply = (result: object) => iframe.current?.contentWindow?.postMessage({ kind: 'cld:host-admin-result', id, ...result }, origin);
+        void rpc('host-admin', { payload }).then(value => reply({ value }), error => reply({ error: t(errorText(error)) }));
+      }
       if (appId === 'store:association-editor' && event.data?.kind === 'cld:associations') {
         const { id, action, query, mime, desktopId } = event.data;
         if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id) || !['search', 'get', 'set'].includes(action)) return;

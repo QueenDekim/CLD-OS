@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { errorText, rpc } from './api';
 
-export type ShortcutTarget = { kind: 'program' | 'file' | 'folder'; target: string; label: string };
+export type ShortcutTarget = { kind: 'program' | 'file' | 'folder' | 'web'; target: string; label: string };
 export const shortcutMime = 'application/x-cld-shortcut+json';
 export const shortcutId = (shortcut: ShortcutTarget) => `shortcut:${shortcut.kind}:${shortcut.target}`;
 
 function targets(value: unknown): ShortcutTarget[] {
   if (!Array.isArray(value)) return [];
   return value.filter((entry): entry is ShortcutTarget => Boolean(entry && typeof entry.label === 'string' && entry.label &&
-    typeof entry.target === 'string' && entry.target && (entry.kind === 'program' ||
+    typeof entry.target === 'string' && entry.target && (entry.kind === 'program' || (entry.kind === 'web' && entry.target.startsWith('https://')) ||
       (['file', 'folder'].includes(entry.kind) && entry.target.startsWith('/')))));
 }
 

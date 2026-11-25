@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Systray220 } from '@react95/icons/Systray220';
 import { Systray221 } from '@react95/icons/Systray221';
+import { Range } from '@react95/core/Range';
 import { Button } from './design';
-import { errorText, stream } from './api';
+import { errorText, rpc, stream } from './api';
 import { useUi } from './preferences';
 
-type Playback = { context: AudioContext; socket?: WebSocket; output?: AudioWorkletNode; decoder?: AudioDecoder };
+type Playback = { context: AudioContext; socket?: WebSocket; output?: AudioWorkletNode; gain?: GainNode; decoder?: AudioDecoder };
 const opusConfig = { codec: 'opus', sampleRate: 48000, numberOfChannels: 2 };
 
 export function SessionSound({ onError }: { onError: (text: string) => void }) {
@@ -14,6 +15,26 @@ export function SessionSound({ onError }: { onError: (text: string) => void }) {
   const preferPcm = useRef(false);
   const [enabled, setEnabled] = useState(false);
   const [opening, setOpening] = useState(false);
+  const [volume, setVolume] = useState(100);
+  const level = useRef(100);
+  const pending = useRef<number>();
+  const timer = useRef<number>();
+
+  function applyVolume(value: number) {
+    level.current = value;
+    setVolume(value);
+    if (playback.current?.gain) {
+      const { gain, context } = playback.current;
+      gain.gain.setTargetAtTime(value / 100, context.currentTime, .015);
+    }
+  }
+
+  function saveVolume() {
+    window.clearTimeout(timer.current);
+    const value = pending.current;
+    pending.current = undefined;
+    if (value !== undefined) void rpc('audio-volume', { action: 'set', value }, true).catch(error => onError(errorText(error)));
+  }
 
   function stop(play = playback.current) {
     if (!play || playback.current !== play) return;
@@ -21,10 +42,23 @@ export function SessionSound({ onError }: { onError: (text: string) => void }) {
     play.socket?.close();
     if (play.decoder && play.decoder.state !== 'closed') play.decoder.close();
     play.output?.disconnect();
+    play.gain?.disconnect();
     void play.context.close().catch(() => {});
   }
 
-  useEffect(() => () => stop(), []);
+  useEffect(() => {
+    let mounted = true;
+    void rpc<number>('audio-volume', { action: 'get' }).then(value => {
+      if (mounted && pending.current === undefined) applyVolume(value);
+    }).catch(() => {});
+    window.addEventListener('pagehide', saveVolume);
+    return () => {
+      mounted = false;
+      window.removeEventListener('pagehide', saveVolume);
+      saveVolume();
+      stop();
+    };
+  }, []);
 
   async function toggle() {
     if (playback.current) {
@@ -43,8 +77,11 @@ export function SessionSound({ onError }: { onError: (text: string) => void }) {
       await context.audioWorklet.addModule(new URL('./audio-worklet.js', import.meta.url));
       if (playback.current !== play) return;
       const output = new AudioWorkletNode(context, 'cld-session-mixer', { numberOfInputs: 0, outputChannelCount: [2] });
-      output.connect(context.destination);
+      const gain = context.createGain();
+      gain.gain.value = level.current / 100;
+      output.connect(gain).connect(context.destination);
       play.output = output;
+      play.gain = gain;
       const current = play;
       let ready = false;
       function opened() {
@@ -109,6 +146,16 @@ export function SessionSound({ onError }: { onError: (text: string) => void }) {
 
   const label = t(opening ? 'Подключение звука' : enabled ? 'Выключить звук' : 'Включить звук');
   const SoundIcon = enabled ? Systray220 : Systray221;
-  return <Button className="tray-icon sound-icon" title={label} aria-label={label} aria-pressed={enabled}
-    onClick={() => void toggle()}><SoundIcon variant="16x16_4" aria-hidden="true"/></Button>;
+  return <>
+    <Button className="tray-icon sound-icon" title={label} aria-label={label} aria-pressed={enabled}
+      onClick={() => void toggle()}><SoundIcon variant="16x16_4" aria-hidden="true"/></Button>
+    <Range className="tray-volume" title={`${t('Громкость')} ${volume}%`} aria-label={t('Громкость')}
+      value={volume} min={0} max={100} disabled={!enabled} onChange={event => {
+        const value = Number(event.currentTarget.value);
+        applyVolume(value);
+        pending.current = value;
+        window.clearTimeout(timer.current);
+        timer.current = window.setTimeout(saveVolume, 250);
+      }}/>
+  </>;
 }

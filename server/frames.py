@@ -80,7 +80,7 @@ class Frames:
             if geometry.width * geometry.height > 12000000:
                 raise ValueError('Слишком большое окно приложения')
             raw = pixels(window, geometry)
-        except (error.BadMatch, error.BadDrawable, error.BadWindow, AttributeError):
+        except (error.XError, AttributeError):
             return known, None
         size = geometry.width, geometry.height
         if quality.depth != 24:

@@ -81,7 +81,9 @@ Sign in with a regular Linux account. CLD/OS authenticates through PAM and check
 
 ## Administration and configuration
 
-In the WebGUI, open **Start → CLD/OS Service**. Set the bind address, port, public HTTPS origins, TLS certificate and key paths, store URL, or login group. Stage the changes, then apply them to restart the service.
+In the WebGUI, open **Start → CLD/OS Service**. Set the bind address, port, public HTTPS origins, TLS certificate and key paths, or login group. Stage the changes, then apply them to restart the service.
+
+The package installs `/etc/cld-os/web-apps.json` as an empty JSON array. To share a web app across accounts, add an object with `name` and `url`. Use a separate HTTPS origin that allows your CLD/OS origin to frame it.
 
 ### CLI
 
@@ -101,10 +103,6 @@ Configure a browser-trusted HTTPS certificate on the proxy and enable WebSocket 
 For a reverse proxy on the same host, an HTTP upstream uses a loopback listener. Set `--bind 127.0.0.1 --tls-cert '' --tls-key ''` and configure the proxy to use HTTP. Keep the browser-facing origin on HTTPS.
 
 For Nginx Proxy Manager in Docker, use the `deploy/setup-npm-bridge.sh` helper from the source checkout with the default local HTTPS listener on port 18443. Pass the container name, its Docker network, and the public hostname. The helper configures the systemd bridge and grants the public origin access to the gateway. In Nginx Proxy Manager, set the upstream to HTTPS at the Docker network's IPv4 gateway on port 18443.
-
-## App store
-
-Set the store URL in **CLD/OS Service** or stage it using `sudo cld-os config set --store-url STORE_HTTPS_ORIGIN`, then apply the configuration. Use a different HTTPS origin from the shell. Allow the shell's origin in the registry and use same-site origins for media playback. The hosted registry's catalog is available at [`/v1/apps`](https://cld-store.dekimdev.ru/v1/apps).
 
 ## Verify the installation
 

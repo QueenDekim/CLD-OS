@@ -3,12 +3,13 @@ import { List } from '@react95/core/List';
 import { TaskBar } from '@react95/core/TaskBar';
 import { Avatar } from '@react95/core/Avatar';
 import { Cursor } from '@react95/core/Cursor';
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { MouseEvent, ReactElement } from 'react';
 import { Button, Frame } from './design';
 import { NativeTray } from './native-overlays';
 import { SessionSound } from './session-sound';
 import { useUi } from './preferences';
+import { escapeKeyboard } from './pointer-lock';
 import type { Identity } from './api';
 
 export const taskbarHeight = 28;
@@ -27,6 +28,9 @@ export function DesktopTaskbar({ user, tasks, active, shortcuts, restore, minimi
   const registered = useRef(new Map<string, Task>());
   const handlers = useRef({ restore, minimize });
   handlers.current = { restore, minimize };
+  const current = useRef({ tasks, active });
+  current.current = { tasks, active };
+  const [layout, setLayout] = useState('EN');
   const { add, remove, focus, subscribe } = useModal();
 
   useEffect(() => {
@@ -55,6 +59,47 @@ export function DesktopTaskbar({ user, tasks, active, shortcuts, restore, minimi
   }, [add, remove, tasks]);
 
   useEffect(() => { focus(active ?? ''); }, [active, focus]);
+
+  useEffect(() => {
+    const keyboard = escapeKeyboard();
+    const sync = () => {
+      if (document.fullscreenElement) {
+        void keyboard?.lock(['Escape', 'MetaLeft', 'MetaRight', 'AltLeft', 'AltRight', 'Tab']).catch(() => {});
+      } else keyboard?.unlock();
+    };
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.type === 'keydown' && /^\p{L}$/u.test(event.key)) {
+        if (/^[а-яё]$/i.test(event.key)) setLayout('RU');
+        else if (/^[a-z]$/i.test(event.key)) setLayout('EN');
+      }
+      if (!document.fullscreenElement) return;
+      const start = event.key === 'Meta' || event.code === 'MetaLeft' || event.code === 'MetaRight';
+      if (!start && !(event.altKey && event.code === 'Tab')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.type !== 'keydown' || event.repeat) return;
+      if (start) {
+        bar.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')?.click();
+        return;
+      }
+      const { tasks, active } = current.current;
+      if (tasks.length) {
+        const index = tasks.findIndex(task => task.id === active);
+        const next = index < 0 ? 0 : (index + (event.shiftKey ? -1 : 1) + tasks.length) % tasks.length;
+        handlers.current.restore(tasks[next].id);
+      }
+    };
+    document.addEventListener('fullscreenchange', sync);
+    document.addEventListener('keydown', shortcut, true);
+    document.addEventListener('keyup', shortcut, true);
+    sync();
+    return () => {
+      keyboard?.unlock();
+      document.removeEventListener('fullscreenchange', sync);
+      document.removeEventListener('keydown', shortcut, true);
+      document.removeEventListener('keyup', shortcut, true);
+    };
+  }, []);
 
   useEffect(() => {
     const openStart = () => bar.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"][aria-expanded="true"]');
@@ -115,6 +160,8 @@ export function DesktopTaskbar({ user, tasks, active, shortcuts, restore, minimi
         </List>
       </Frame>
     </Frame>}/>
-    <Frame ref={tray} className="taskbar-tray" aria-label={t('Область уведомлений')}><NativeTray/><SessionSound onError={onError}/></Frame>
+    <Frame ref={tray} className="taskbar-tray" aria-label={t('Область уведомлений')}>
+      <NativeTray/><SessionSound onError={onError}/><span className="keyboard-layout" title={t('Раскладка клавиатуры')}>{layout}</span>
+    </Frame>
   </Frame>;
 }

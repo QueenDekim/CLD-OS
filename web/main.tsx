@@ -28,6 +28,8 @@ import type { ShortcutTarget } from './desktop-shortcuts';
 import { ContextMenu } from './context-menu';
 import type { MenuState } from './context-menu';
 import { WebSessionFrame } from './workspace-state';
+import { NetworkStatus } from './network-status';
+import { MonitorWidget } from './monitor-widget';
 import { escapeKeyboard } from './pointer-lock';
 import './style.css';
 
@@ -84,6 +86,13 @@ function nativePositionGroup(window: NativeWindow) {
 function constrainSize(window: NativeWindow, width: number, height: number): NativeSize {
   return { width: Math.max(window.minWidth, Math.min(window.maxWidth, Math.round(width))),
     height: Math.max(window.minHeight, Math.min(window.maxHeight, Math.round(height))) };
+}
+
+function maximizedSize(window: NativeWindow, viewport: NativeSize): NativeSize {
+  const width = Math.max(1, viewport.width - chrome.width);
+  const height = Math.max(1, viewport.height - chrome.height);
+  const scale = Math.min(1, window.maxWidth / width, window.maxHeight / height);
+  return constrainSize(window, width * scale, height * scale);
 }
 
 function Brand() { return <span className="brand"><Icon name="start" size={36}/><span>CLD<span className="brand-slash">/</span>OS</span></span>; }
@@ -173,7 +182,7 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
   const maximizeLabel = t(item.maximized ? 'Восстановить' : 'Развернуть');
   const title = item.native ? item.title : t(item.title);
   const Maximize = item.maximized ? TitleBar.Restore : TitleBar.Maximize;
-  return <RetroFrame ref={frame} id={`cld-window-${item.id}`} role="dialog" aria-label={title} className={`window-frame desk-window ${item.app} ${item.maximized && !item.native ? 'maximized' : ''}`} hidden={item.hidden}
+  return <RetroFrame ref={frame} id={`cld-window-${item.id}`} role="dialog" aria-label={title} className={`window-frame desk-window ${item.app} ${item.maximized ? 'maximized' : ''}`} hidden={item.hidden}
     style={{ left, top, zIndex: item.z, width: contentWidth === undefined ? item.shellSize?.width : contentWidth + chrome.width,
       height: contentHeight === undefined ? item.shellSize?.height : contentHeight + chrome.height }} onPointerDown={onFocus}
     data-native-width={item.native?.width} data-native-height={item.native?.height} data-resizable={item.app === 'settings' ? false : item.native?.resizable}>
@@ -235,7 +244,7 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
 function Desktop({ user, signOut, initialLayout, initialSession }: {
   user: Identity; signOut: () => void; initialLayout: WindowLayout; initialSession: SessionLayout;
 }) {
-  const { t, update } = useUi();
+  const { t, update, preferences } = useUi();
   const account = `${user.host}:${user.username}`;
   const [profile, setProfile] = useState({ displayName: user.displayName || user.username,
     avatar: user.avatar ?? null, customAvatar: !!user.customAvatar });
@@ -519,7 +528,7 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
     if (action === 'maximize' && !canResizeWindow(item)) return;
     if (action === 'maximize' && item.native) {
       const size = item.maximized && item.restore ? item.restore
-        : constrainSize(item.native, viewport.width - chrome.width, viewport.height - chrome.height);
+        : maximizedSize(item.native, viewport);
       void rpc('window', { id: item.native.id, action: 'resize', ...size }).then(() => {
         setWindows(current => current.map(window => window.id === item.id ? { ...window, maximized: !item.maximized,
           restore: item.maximized || !item.native ? undefined : { width: item.native.width, height: item.native.height } } : window));
@@ -628,11 +637,24 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
     try {
       if (shortcut.kind === 'folder') { await open('files', shortcut.target); return; }
       if (shortcut.kind === 'file') { await openFile(shortcut.target); return; }
-      const app = apps.find(app => app.id === shortcut.target) ??
-        (await rpc<InstalledApp[]>('apps')).find(app => app.id === shortcut.target);
+      const matches = (app: InstalledApp) => shortcut.kind === 'web' ? app.url === shortcut.target : app.id === shortcut.target;
+      const app = apps.find(matches) ?? (await rpc<InstalledApp[]>('apps')).find(matches);
       if (app) launch(app);
       else notify('Программа ярлыка недоступна');
     } catch (error) { notify(errorText(error)); }
+  }
+  function createWebShortcut() {
+    let name = '';
+    setDialog({ title: 'Ярлык веб-приложения', label: 'HTTPS-адрес', initial: 'https://', confirmText: 'Создать',
+      children: <label>{t('Название')}<TextInput fullWidth onChange={event => { name = event.currentTarget.value; }}/></label>,
+      confirm(value) {
+        try {
+          const address = new URL(value.trim());
+          if (address.protocol !== 'https:' || address.origin === location.origin || address.username || address.password) throw new Error();
+          void addShortcuts([{ kind: 'web', target: address.href, label: name.trim() || address.hostname }]);
+        } catch { setProblem('Укажите HTTPS-адрес веб-приложения'); }
+      },
+    });
   }
   function removeShortcuts(ids: string[]) {
     const items = desktopShortcuts.items.filter(item => ids.includes(shortcutId(item)));
@@ -654,7 +676,8 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
     const id = shortcutId(shortcut);
     const app = shortcut.kind === 'program' ? apps.find(app => app.id === shortcut.target) : undefined;
     const label = app?.name ?? shortcut.label;
-    const icon = shortcut.kind !== 'program' ? fileIcon(shortcut.target, shortcut.kind === 'folder') : applicationIcon(app ?? { id: shortcut.target, terminal: false });
+    const icon = shortcut.kind === 'web' ? 'network' : shortcut.kind !== 'program'
+      ? fileIcon(shortcut.target, shortcut.kind === 'folder') : applicationIcon(app ?? { id: shortcut.target, terminal: false });
     return { id, label, artwork: app?.icon, icon,
       open: () => void openShortcut(shortcut), context: (x: number, y: number) => setContext({ x, y, title: label, commands: [
         { label: 'Открыть', icon: <Icon name={icon} source={app?.icon} size={16}/>, action: () => void openShortcut(shortcut) },
@@ -709,9 +732,12 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
           { label: 'Программа…', icon: <Icon name="application" size={16}/>, action: () => setShortcutPicker('program') },
           { label: 'Файл…', icon: <Icon name="file" size={16}/>, action: () => setShortcutPicker('file') },
           { label: 'Папка…', icon: <Icon name="folder" size={16}/>, action: () => setShortcutPicker('folder') },
+          { label: 'Веб-приложение…', icon: <Icon name="network" size={16}/>, action: createWebShortcut },
         ] }, 'divider',
         ...(['files', 'apps', 'settings'] as const).map(key => ({ label: shortcuts[key][0],
           icon: <Icon name={shortcuts[key][1]} size={16}/>, action: () => void open(key) })),
+        { label: preferences.monitor ? 'Скрыть мониторинг' : 'Мониторинг сервера', icon: <Icon name="processes" size={16}/>,
+          action: () => update({ monitor: !preferences.monitor }) },
         ...(document.fullscreenEnabled && escapeKeyboard() ? [{
           label: document.fullscreenElement ? 'Выйти из полноэкранного режима' : 'Полноэкранный режим',
           icon: <Icon name="computer" size={16}/>,
@@ -769,6 +795,8 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
         });
       }}/>}
     </Frame>)}
+    <MonitorWidget/>
+    <NetworkStatus/>
     {notice && <RetroFrame className="toast" role="alert">{t(notice)}<Button square title={t('Закрыть уведомление')} onClick={() => notify('')}>×</Button></RetroFrame>}
     {!!closing.length && <RetroFrame className="closing-notices">
       {closing.map(([id, item]) => <RetroFrame key={id} className="closing-notice" role="status">

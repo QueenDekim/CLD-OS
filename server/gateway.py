@@ -5,6 +5,7 @@ import base64
 from collections import deque
 import contextlib
 from dataclasses import dataclass, field
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -27,18 +28,15 @@ ORIGINS = frozenset([ORIGIN, *(value.rstrip('/') for value in os.getenv('CLD_ADD
 SOCKET = os.getenv('CLD_SOCKET', '/run/cld-os/broker.sock')
 DIST = Path(os.getenv('CLD_DIST', '/usr/share/cld-os/web')).resolve()
 WEB_APPS = Path(os.getenv('CLD_WEB_APPS', '/etc/cld-os/web-apps.json'))
-STORE = os.getenv('CLD_STORE_URL', '').rstrip('/')
-if STORE:
-    store_url = urlsplit(STORE)
-    if (store_url.scheme != 'https' or not store_url.hostname or store_url.username or store_url.path or store_url.query or
-            store_url.fragment or any(store_url.netloc == urlsplit(origin).netloc for origin in ORIGINS)):
-        raise ValueError('CLD_STORE_URL must be a separate HTTPS origin')
+STORE = 'https://cld-store.dekimdev.ru'
+if any(urlsplit(STORE).netloc == urlsplit(origin).netloc for origin in ORIGINS):
+    raise ValueError('The app store must use a separate HTTPS origin')
 COOKIE_AGE = 400 * 24 * 60 * 60
 SESSION_TOKEN = re.compile(r'[A-Za-z0-9_-]{43}')
 APP_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,62}')
 VERSION = re.compile(r'[0-9]{1,6}(?:\.[0-9]{1,6}){2}')
 STATEFUL_RELEASES = {'calculator': (1, 0, 1), 'character-map': (1, 0, 3), 'clock': (1, 0, 1),
-                     'notepad': (1, 0, 2), 'paint': (1, 0, 2), 'media-player': (1, 2, 1)}
+                     'notepad': (1, 0, 2), 'paint': (1, 0, 2), 'media-player': (1, 2, 2)}
 
 
 @dataclass
@@ -51,6 +49,7 @@ class Session:
     subscriptions: int = 0
     store_retry: float = 0
     store_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    next_probe: float = 0
 
     async def call(self, data):
         async with self.lock:
@@ -224,6 +223,8 @@ async def rpc(request):
         raise web.HTTPBadRequest(text='Некорректный запрос')
     if data.get('operation') == 'wallpapers' and data.get('action') == 'read':
         raise web.HTTPBadRequest(text='Недопустимая операция с обоями')
+    if data.get('operation') == 'network-probe':
+        return web.json_response(await network_probe(session, data))
     if data.get('operation') == 'app-state' and data.get('action') != 'drop':
         raise web.HTTPBadRequest(text='Недопустимая операция со снимком состояния')
     if data.get('operation') == 'media' and data.get('action') == 'default':
@@ -236,9 +237,57 @@ async def rpc(request):
     return web.json_response(result)
 
 
+async def network_probe(session, data):
+    started = time.monotonic()
+    if started < session.next_probe:
+        raise web.HTTPTooManyRequests(text='Подождите перед следующей проверкой')
+    session.next_probe = started + 4
+    target = data.get('target')
+    if not isinstance(target, str) or not 0 < len(target) < 512 or any(c.isspace() for c in target):
+        raise web.HTTPBadRequest(text='Некорректный адрес проверки')
+    try:
+        if data.get('action') == 'http':
+            address = urlsplit(target)
+            if address.scheme not in ('http', 'https') or not address.hostname or address.username is not None:
+                raise ValueError
+            async with ClientSession(timeout=ClientTimeout(total=3)) as client:
+                async with client.get(target, allow_redirects=False) as response:
+                    return {'ok': 200 <= response.status < 400, 'status': response.status,
+                            'milliseconds': round((time.monotonic() - started) * 1000)}
+        if data.get('action') == 'icmp' and re.fullmatch(r'[A-Za-z0-9:][A-Za-z0-9.:-]{0,252}', target):
+            process = await asyncio.create_subprocess_exec('/usr/bin/ping', '-n', '-c', '1', '-W', '2', '--', target,
+                                                           stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            try:
+                async with asyncio.timeout(3):
+                    output, _ = await process.communicate()
+            finally:
+                if process.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        process.kill()
+                    await process.wait()
+            match = re.search(rb'time[=<]([0-9.]+)', output)
+            return {'ok': process.returncode == 0, 'milliseconds': round(float(match[1]), 1) if match else None}
+        raise ValueError
+    except (ClientError, TimeoutError):
+        return {'ok': False}
+    except FileNotFoundError:
+        return {'ok': False, 'missing': 'iputils-ping'}
+    except ValueError:
+        raise web.HTTPBadRequest(text='Некорректный адрес проверки') from None
+
+
 async def applications(session):
     result = await asyncio.shield(session.call({'operation': 'apps'}))
     result.extend(web_applications())
+    shortcuts = await asyncio.shield(session.call({'operation': 'desktop-shortcuts', 'action': 'list'}))
+    for shortcut in shortcuts:
+        if shortcut['kind'] == 'web':
+            url = shortcut['target']
+            identifier = hashlib.sha256(url.encode()).hexdigest()[:24]
+            try:
+                result.append(web_application(shortcut['label'], url, f'web:personal:{identifier}'))
+            except ValueError:
+                continue
     if STORE:
         result.extend(await installed_apps(session))
     return sorted(result, key=lambda app: app['name'].casefold())
@@ -423,23 +472,23 @@ def web_applications():
         raise web.HTTPBadRequest(text='Не удалось прочитать каталог веб-приложений')
     if not isinstance(records, list):
         raise web.HTTPBadRequest(text='Каталог веб-приложений должен содержать список')
-    shells = [urlsplit(origin) for origin in ORIGINS]
     result = []
     for index, record in enumerate(records):
         try:
-            address = urlsplit(record['url'])
-            name = record['name']
-            same_origin = any(address.hostname == shell.hostname and (address.port or 443) == (shell.port or 443)
-                              for shell in shells)
-            if address.scheme != 'https' or not address.hostname or address.username or same_origin:
-                raise ValueError
-            if not isinstance(name, str) or not name.strip():
-                raise ValueError
-            result.append({'id': f'web:{index}', 'name': name, 'description': address.hostname,
-                           'terminal': False, 'url': address.geturl()})
+            result.append(web_application(record['name'], record['url'], f'web:{index}'))
         except (KeyError, TypeError, ValueError, AttributeError):
             raise web.HTTPBadRequest(text=f'Некорректное веб-приложение в позиции {index + 1}')
     return result
+
+
+def web_application(name, url, identifier):
+    address = urlsplit(url)
+    shells = [urlsplit(origin) for origin in ORIGINS]
+    same_origin = any(address.hostname == shell.hostname and (address.port or 443) == (shell.port or 443) for shell in shells)
+    if (address.scheme != 'https' or not address.hostname or address.username is not None or same_origin
+            or '\\' in url or any(c.isspace() for c in url) or not isinstance(name, str) or not name.strip()):
+        raise ValueError
+    return {'id': identifier, 'name': name, 'description': address.hostname, 'terminal': False, 'url': address.geturl()}
 
 
 async def stream(request):
@@ -459,9 +508,11 @@ async def stream(request):
     debug = False
     quality = AdaptiveBitrate()
     patches = operation == 'frame' and request.query.get('patch') == '1'
-    video = operation == 'frame' and request.query.get('video') == '1'
+    video_requested = operation == 'frame' and request.query.get('video') == '1'
+    video = video_requested
     acknowledgements = operation == 'frame' and request.query.get('ack') == '1'
     keep_stream_alive = operation == 'frame' and request.query.get('heartbeat') == '1'
+    idle_updates = operation == 'frame' and request.query.get('idle') == '1'
     in_flight = deque()
     bytes_in_flight = 0
     frame_timeout = 7
@@ -484,7 +535,10 @@ async def stream(request):
         loop = asyncio.get_running_loop()
         last_frame = -float('inf')
         cursor_sample = -float('inf')
+        debug_sample = None
+        debug_sent = -float('inf')
         heartbeat = loop.time()
+        last_idle = heartbeat
         while not ws.closed and not session.writer.is_closing():
             if sound_reader is not None:
                 try:
@@ -503,7 +557,7 @@ async def stream(request):
             frame_start = loop.time()
             wake.clear()
             if operation == 'frame':
-                fps = quality.quality.fps if priority else min(quality.quality.fps, 8 if acknowledgements else 15)
+                fps = quality.quality.fps
                 age = frame_start - in_flight[0][2] if in_flight else 0
                 quality.adjust(frame_start, fps, len(in_flight), age)
             if in_flight and frame_start - in_flight[0][2] >= frame_timeout:
@@ -521,7 +575,7 @@ async def stream(request):
                 version = None
                 keyframe = False
             sample = {'operation': operation, 'action': 'read', 'id': identifier, 'known': version, 'patches': patches,
-                      'video': video and priority, 'foreground': priority}
+                      'video': video, 'foreground': priority}
             if operation == 'terminal':
                 sample['offset'] = terminal_offset
             else:
@@ -531,13 +585,17 @@ async def stream(request):
                 sample['debugPointer'] = True
             data = await asyncio.shield(session.call(sample))
             if sample.pop('debugPointer', False) and debug:
-                async with asyncio.timeout(frame_timeout):
-                    await ws.send_json({'cursor': data.get('cursor'), 'bitrate': quality.bitrate})
-            if operation == 'frame' and priority:
+                current_debug = {'cursor': data.get('cursor'), 'bitrate': quality.bitrate}
+                if current_debug != debug_sample or frame_start - debug_sent >= 2:
+                    debug_sample = current_debug
+                    debug_sent = frame_start
+                    async with asyncio.timeout(frame_timeout):
+                        await ws.send_json(current_debug)
+            if operation == 'frame':
                 # A frame that takes longer than one short poll can still be sent in this interval.
-                deadline = frame_start + min(.1, 1 / fps)
-                while data.get('pending') and loop.time() < deadline:
-                    await asyncio.sleep(.003)
+                deadline = frame_start + 1 / fps
+                while data.get('pending') and loop.time() < deadline and not keyframe:
+                    await asyncio.sleep(.003 if priority else .006)
                     data = await asyncio.shield(session.call(sample))
             if operation == 'terminal':
                 if data['data']:
@@ -555,7 +613,7 @@ async def stream(request):
                     async with asyncio.timeout(frame_timeout):
                         await ws.send_json({'popups': popups})
                 version = data['version']
-                if priority and data.get('pending'):
+                if data.get('pending') or keyframe:
                     continue
                 if data['data']:
                     delay = last_frame + 1 / fps - loop.time()
@@ -570,17 +628,20 @@ async def stream(request):
                     quality.sent += 1
                     async with asyncio.timeout(frame_timeout):
                         await ws.send_bytes(frame)
+                elif idle_updates and version is not None and frame_start - max(last_frame, last_idle) >= 1:
+                    last_idle = heartbeat = frame_start
+                    async with asyncio.timeout(frame_timeout):
+                        await ws.send_json({'idle': True})
                 while True:
-                    next_fps = quality.quality.fps if priority else min(quality.quality.fps, 8 if acknowledgements else 15)
-                    remaining = frame_start + 1 / next_fps - loop.time()
-                    if remaining <= 0:
+                    remaining = frame_start + 1 / quality.quality.fps - loop.time()
+                    if remaining <= 0 or keyframe:
                         break
                     with contextlib.suppress(TimeoutError):
                         await asyncio.wait_for(wake.wait(), remaining)
                     wake.clear()
 
     async def inputs():
-        nonlocal priority, keyframe, bytes_in_flight, pending_motion, debug, painted
+        nonlocal priority, keyframe, bytes_in_flight, pending_motion, debug, painted, video
         async for message in ws:
             if message.type == WSMsgType.TEXT and operation != 'audio':
                 try:
@@ -607,6 +668,12 @@ async def stream(request):
                         continue
                     if patches and action == 'keyframe':
                         keyframe = True
+                        wake.set()
+                        continue
+                    if video and action == 'video-fallback':
+                        video = False
+                        keyframe = True
+                        quality.reset_sample(asyncio.get_running_loop().time())
                         wake.set()
                         continue
                     if operation == 'frame' and action == 'priority':
@@ -700,7 +767,7 @@ async def stream(request):
         if operation == 'frame' and not session.writer.is_closing():
             with contextlib.suppress(web.HTTPException):
                 await asyncio.shield(session.call({'operation': 'window', 'action': 'blur', 'id': identifier}))
-                if video:
+                if video_requested:
                     await asyncio.shield(session.call({'operation': 'frame', 'action': 'release', 'id': identifier}))
         session.streams.discard(slot)
         try:
@@ -759,7 +826,8 @@ async def wallpaper(request):
             'id': identifier, 'preview': request.query.get('preview') == '1'}))
     except web.HTTPBadRequest:
         raise web.HTTPNotFound()
-    return web.Response(body=base64.b64decode(contents), content_type='image/webp')
+    image = base64.b64decode(contents)
+    return web.Response(body=image, content_type='image/gif' if image.startswith((b'GIF87a', b'GIF89a')) else 'image/webp')
 
 
 async def application_state(request):

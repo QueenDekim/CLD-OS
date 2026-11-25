@@ -13,6 +13,7 @@ from smoke import BASE, SSL, client_session
 
 FIXTURE = """import random
 import time
+from pathlib import Path
 from Xlib import X, display
 connection = display.Display()
 screen = connection.screen()
@@ -24,14 +25,19 @@ paint = window.create_gc()
 random = random.Random(123)
 frames = [random.randbytes(width * height * 4) for _ in range(31)]
 index = 0
+slow = Path(__file__).with_suffix('.slow')
+idle = Path(__file__).with_suffix('.idle')
 while True:
+    if idle.exists():
+        time.sleep(.1)
+        continue
     data = frames[index % len(frames)]
     index += 1
     for row in range(0, height, 50):
         window.put_image(paint, 0, row, width, 50, X.ZPixmap, screen.root_depth, 0,
                          data[row * width * 4:(row + 50) * width * 4])
     connection.flush()
-    time.sleep(.022)
+    time.sleep(.1 if slow.exists() else .012)
 """
 
 
@@ -57,14 +63,14 @@ async def main():
                 await asyncio.sleep(.1)
 
         loop = asyncio.get_running_loop()
-        uri = BASE + f"/api/stream/frame/{window['id']}?ack=1&video=1"
+        uri = BASE + f"/api/stream/frame/{window['id']}?ack=1&video=1&idle=1"
         async with client.ws_connect(uri, ssl=SSL) as stream:
             await stream.send_json({'action': 'priority', 'active': True})
             await stream.send_json({'action': 'debug', 'enabled': True})
             sequence = 0
 
-            async def configure(bitrate, depth=24, adaptive=False):
-                await stream.send_json({'action': 'quality', 'fps': 12, 'depth': depth, 'bitrate': bitrate, 'adaptive': adaptive})
+            async def configure(bitrate, depth=24, adaptive=False, fps=12):
+                await stream.send_json({'action': 'quality', 'fps': fps, 'depth': depth, 'bitrate': bitrate, 'adaptive': adaptive})
 
             async def collect(count, pending_limit=0):
                 nonlocal sequence
@@ -105,15 +111,39 @@ async def main():
             assert low_depth_h264 >= 8, low_depth_h264
             print(f'Configured 12 FPS delivered {fps:.2f} FPS, lower bitrate cut H.264 frame bytes to {ratio:.0%}, and 8-bit capture worked.', flush=True)
 
-            await configure(6000, adaptive=True)
+            await stream.send_json({'action': 'priority', 'active': False})
+            await configure(6000, fps=60)
+            fast, _, fast_h264 = await collect(46)
+            background_fps = (len(fast) - 7) / (fast[-1][0] - fast[6][0])
+            assert fast_h264 >= 30 and 34 <= background_fps <= 61.5, (fast_h264, background_fps)
+            print(f'60 FPS can be selected out of focus; delivered {background_fps:.2f} FPS.', flush=True)
+
+            await configure(6000, adaptive=True, fps=30)
             _, pressured, _ = await collect(48, pending_limit=3)
             assert min(pressured) < 6000, pressured
             # The last congested sample can arrive while the backlog is draining.
+            await rpc('files', action='write', path=path.removesuffix('.py') + '.slow', content='MQ==')
             _, recovered, _ = await collect(72)
             floor = min(pressured + recovered)
             final_rate = recovered[-1]
             assert floor < final_rate <= 6000, (floor, recovered)
-            print(f'Adaptive bitrate reacted to queued acknowledgements ({floor} kbps) and recovered to {final_rate} kbps.')
+            print(f'Adaptive bitrate dropped to {floor} kbps and recovered to {final_rate} kbps below the requested FPS.')
+            await rpc('files', action='write', path=path.removesuffix('.py') + '.idle', content='MQ==')
+            ticks = 0
+            wait_until = loop.time() + 3.5
+            while loop.time() < wait_until:
+                async with asyncio.timeout(2.5):
+                    message = await stream.receive()
+                if message.type == WSMsgType.TEXT:
+                    status = json.loads(message.data)
+                    ticks += status.get('idle') is True
+                    assert status.get('bitrate', final_rate) >= final_rate, status
+                else:
+                    assert message.type == WSMsgType.BINARY, message.type
+                    sequence += 1
+                    await stream.send_json({'action': 'ack', 'sequence': sequence, 'painted': sequence})
+            assert 2 <= ticks <= 5, ticks
+            print('Static windows sent only small idle updates and did not reduce bitrate.')
 
 
 if __name__ == '__main__':

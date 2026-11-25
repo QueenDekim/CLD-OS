@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 from service_config import administrator, schedule_apply, snapshot, stage
+from host_admin import run_host_admin
 
 SOCKET = '/run/cld-os-admin/config.sock'
 MAX_REQUEST = 32768
@@ -46,6 +47,8 @@ def handle():
                 result = stage(request['values'])
             elif action == 'apply':
                 result = schedule_apply()
+            elif action == 'tool':
+                result = run_host_admin(request.get('payload'))
             else:
                 raise ValueError('Unknown administrator operation')
         return {'ok': result}

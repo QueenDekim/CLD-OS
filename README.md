@@ -1,10 +1,16 @@
+<p align="center">
+  <img src="docs/logo.png" width="128" height="128" alt="CLD/OS">
+</p>
+
 # CLD/OS
 
 CLD/OS provides a browser desktop for Debian and Ubuntu hosts. It uses the React95 Win95 theme and icons for its Start menu, taskbar, Explorer, terminal, settings, and system tools. Users sign in through Linux PAM, and their applications and file operations run with their Linux UID and groups. The host can run headless using a per-account Xvfb display.
 
 ## Install and administer
 
-Install the `amd64` package on Debian 12 or Ubuntu 24.04 from the signed APT archive or a standalone `.deb`. The package includes the WebGUI and the `cld-os` administration command. [Installation and configuration guide](docs/install.md)
+Install the `amd64` package on Debian-based distributions from the signed APT archive or a standalone `.deb`. The package includes the WebGUI and the `cld-os` administration command. [Installation and configuration guide](docs/install.md)
+
+***Tested on Ubuntu 24.04 and Debian 12***
 
 Use `cld-os` for local administration or open **Start → CLD/OS Service** in the WebGUI as a member of `cld-os-admin`. Both interfaces can stage, validate, and apply service configuration.
 
@@ -22,7 +28,9 @@ Click the account name or avatar in **Start** to open the profile. CLD/OS uses t
 
 **Programs** discovers user and system freedesktop entries through GIO, including Flatpak and Snap launchers. It groups apps by their desktop-entry categories and uses their installed icons when available. Refresh the list after installing or removing host apps. Use **Start → Run** for executables without a launcher. The **Run with sudo** action follows the host's sudo policy.
 
-Native applications use their existing X11 windows, including compatible Qt, GTK, and Electron applications. CLD/OS streams each window over WebSocket. HTTPS web apps that allow framing can be added to `/etc/cld-os/web-apps.json`. They render in the browser, as do installed WebGUI store apps.
+Native applications use their existing X11 windows, including compatible Qt, GTK, and Electron applications. CLD/OS streams each window over WebSocket. Windows that start maximised or fullscreen are returned to windowed mode during startup. Maximising a window in WebGUI fills the workspace up to the taskbar.
+
+HTTPS web apps that allow framing can be shared in `/etc/cld-os/web-apps.json` or added to a personal desktop from **Create shortcut → Web app…**. They render in the browser, as do installed WebGUI store apps.
 
 ```json
 [{ "name": "Example app", "url": "https://apps.example.org/tools/" }]
@@ -34,17 +42,19 @@ Native windows open at their measured geometry. Resizable windows can be resized
 
 The focused window captures the pointer when the application requests confinement and the browser permits pointer lock. Click **Capture mouse** if the browser requires a gesture. **Ctrl+Alt+M** releases the pointer and clears focus so capture can resume when you return to the window. On browsers with Keyboard Lock, choose **Full screen** from the desktop context menu to send short **Esc** presses to the application during capture. The browser retains its emergency escape gesture. Native input supports Russian keyboard input and text clipboard integration.
 
-The speaker button connects the browser to the workspace's PulseAudio stream. The browser receives Opus when supported and PCM otherwise. CLD/OS stops forwarding audio from identified applications after their last window closes.
+The speaker button connects the browser to the workspace's PulseAudio stream. The browser receives Opus when supported and PCM otherwise. CLD/OS stops forwarding audio from identified applications after their last window closes. The tray volume control saves the level to the Linux account's profile. The tray also shows the last detected English or Russian keyboard layout.
 
 ### Streaming
 
-In **WebGUI Settings → Streaming**, set the foreground cap from 5 to 30 FPS, the color depth to 24, 16, or 8 bits, and the target bitrate from 256 to 24,000 kbps. Color depth controls the precision of the pixels before compression. The optional MangoHud package caps compatible OpenGL and Vulkan applications at 30 FPS on the host.
+In **WebGUI Settings → Streaming**, set the cap for visible windows from 5 to 60 FPS (30 FPS by default), the color depth to 24, 16, or 8 bits, and the target bitrate from 256 to 24,000 kbps. Color depth controls the precision of the pixels before compression. The optional MangoHud package caps compatible OpenGL and Vulkan applications at 60 FPS on the host.
 
-**Adaptive bitrate** uses frame acknowledgements and browser rendering progress to lower the encoding target when frames start backing up. It gradually raises the target toward the configured rate after delivery recovers. The frame cap sets an upper bound. Actual frame rate depends on the application, encoder, and connection. Capture and encoding run separately from input, and the stream can send changed regions and recover from stalled decoding or connections.
+**Adaptive bitrate** uses frame acknowledgements and browser rendering progress to lower the encoding target when frames stay backed up. It gradually raises the target toward the configured rate after delivery recovers, including when the application renders below the cap. Actual frame rate depends on the application, encoder, and connection. Capture and encoding run separately from input, and the stream can send changed regions and recover from stalled decoding or connections.
 
-Enable **Streaming debug overlay** to see each native stream's painted frame rate, target bitrate, and X11 cursor coordinates in pixels relative to the application window.
+Enable **Streaming debug overlay** to see each native stream's painted frame rate, target bitrate, and X11 cursor coordinates in pixels relative to the application window. A static window uses a one-pixel idle update about once a second. Idle updates do not affect adaptive bitrate. A desktop notification reports degraded or interrupted connectivity based on repeated checks of the browser's connection to CLD/OS.
 
-The package depends on FFmpeg. For supported foreground streams, H.264 uses NVENC or VA-API when **WebGUI Settings → Streaming → GPU acceleration for streaming** is enabled, and uses `libx264` for software encoding. The GPU option defaults to enabled when a working hardware encoder is detected. JPEG and changed-region updates cover cases where video encoding or WebCodecs decoding is unavailable and small or localized updates suit still-frame capture.
+In fullscreen mode, the Windows or Super key opens Start, and Alt+Tab switches windows when the browser and operating system deliver those keys to the page.
+
+The package depends on FFmpeg. For supported streams, H.264 uses NVENC or VA-API when **WebGUI Settings → Streaming → GPU acceleration for streaming** is enabled, and uses `libx264` for software encoding. The GPU option defaults to enabled when a working hardware encoder is detected. JPEG and changed-region updates cover cases where video encoding or WebCodecs decoding is unavailable and small or localized updates suit still-frame capture. A browser decoder failure switches the active connection to image frames.
 
 ## Desktop tools
 
@@ -54,7 +64,9 @@ Create shortcuts to apps, files, or folders by dragging to the desktop or using 
 
 The XDG FileChooser portal opens the WebGUI Explorer for compatible file dialogs. Qt applications can use the corresponding `qt5-xdgdesktopportal-platformtheme` or `qt6-xdgdesktopportal-platformtheme` package. Applications with their own file browsers display those dialogs in their native windows.
 
-**WebGUI Settings** has tabs for the interface, wallpapers, streaming, and About. Choose English or Russian labels, light or dark themes, and text and icon scales. Upload PNG, JPEG, or WebP wallpapers, or select an image on the host. Custom wallpapers are saved separately in the user's home directory and can be deleted from the wallpaper gallery. The Explorer context menu also offers **Set as wallpaper** for images.
+**WebGUI Settings** has tabs for the interface, wallpapers, streaming, and About. Choose English or Russian labels, light or dark themes, and text and icon scales. Upload PNG, JPEG, WebP or animated GIF wallpapers, or select an image on the host. Custom wallpapers are saved separately in the user's home directory and can be renamed or deleted from the wallpaper gallery. The Explorer context menu also offers **Set as wallpaper** for images.
+
+Enable **Server monitor** from the desktop context menu to show load, memory use, and an optional HTTP or ICMP check directly on the desktop. The ICMP check uses `iputils-ping`.
 
 In the terminal, open **Font…** from the context menu to select a font from the host's fontconfig catalog. The selected font is loaded on demand. The **My Server** window shows processes, services, packages, logs, networking, storage, and account information. System actions use the host's authorization policy.
 
@@ -64,7 +76,9 @@ The store in the Start menu installs web apps into the Linux account's library a
 
 With Media Player installed, browser-supported audio and video files open in it by default. The player reads authorized files using HTTP range requests and starts playback when the browser allows autoplay. FFmpeg prepares seekable copies of fragmented MP4s by remuxing the audio and video tracks without transcoding them. Files the browser cannot play open through the host's MIME association.
 
-Configure the catalog as a separate HTTPS origin in **CLD/OS Service** or with `cld-os config set --store-url`. The registry needs to allow the shell's origin, and both origins should be on the same site for media playback. [Hosted catalog](https://cld-store.dekimdev.ru/v1/apps)
+The app store uses the CLD/OS catalog at `https://cld-store.dekimdev.ru`. It includes Internet Radio, Markdown Editor, Minesweeper, Function Plotter, and Host Administration in addition to the standard desktop apps. [Hosted catalog](https://cld-store.dekimdev.ru/v1/apps)
+
+Host Administration requires membership in `cld-os-admin`. It covers common web, SSH, FTP, SMB, SMTP and IMAP services, installed packages from APT, Snap and system Flatpak, Docker container and libvirt guest lifecycle controls, disk usage and SMART reports, firewall inspection and basic UFW or firewalld port rules, and Samba DC inspection when the corresponding tools are installed.
 
 ## Verify
 

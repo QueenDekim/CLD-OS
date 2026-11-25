@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-FPS_LIMIT = 30
+FPS_LIMIT = 60
 
 
 def application_pacing():

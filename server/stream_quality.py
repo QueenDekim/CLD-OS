@@ -7,11 +7,12 @@ from pacing import FPS_LIMIT
 
 MIN_BITRATE = 256
 MAX_BITRATE = 24000
+DEFAULT_FPS = 30
 
 
 @dataclass(frozen=True)
 class StreamQuality:
-    fps: int = FPS_LIMIT
+    fps: int = DEFAULT_FPS
     depth: int = 24
     bitrate: int = 6000
     adaptive: bool = False
@@ -20,7 +21,7 @@ class StreamQuality:
     def read(cls, data):
         if not isinstance(data, dict):
             raise ValueError('Invalid stream quality')
-        fps = data.get('fps', FPS_LIMIT)
+        fps = data.get('fps', DEFAULT_FPS)
         depth = data.get('depth', 24)
         bitrate = data.get('bitrate', 6000)
         adaptive = data.get('adaptive', False)
@@ -43,6 +44,7 @@ class AdaptiveBitrate:
         self.bitrate = quality.bitrate
         self.minimum_delay = None
         self.healthy_intervals = 0
+        self.congested_intervals = 0
         self.reset_sample(now)
 
     def reset_sample(self, now):
@@ -64,13 +66,19 @@ class AdaptiveBitrate:
         dropped = self.acked >= 4 and self.painted < self.acked * .8
         behind = self.sent >= fps * elapsed * .75 and self.painted < fps * elapsed * .75 and pending >= 3
         if congested or dropped or behind:
-            self.bitrate = max(MIN_BITRATE, int(self.bitrate * .7) // 64 * 64)
             self.healthy_intervals = 0
-        elif self.painted >= fps * elapsed * .7 and self.painted >= self.acked * .9 and pending <= 2:
-            self.healthy_intervals += 1
-            if self.healthy_intervals >= 2:
-                self.bitrate = min(self.quality.bitrate, self.bitrate + max(64, self.bitrate // 8))
-                self.healthy_intervals = 0
+            self.congested_intervals += 1
+            if self.congested_intervals >= 2 or age >= baseline + 1:
+                self.bitrate = max(MIN_BITRATE, int(self.bitrate * .7) // 64 * 64)
+                self.congested_intervals = 0
         else:
-            self.healthy_intervals = 0
+            self.congested_intervals = 0
+            # The app may itself render below the requested cap. Delivery can still be healthy.
+            if pending <= 2 and self.acked and self.painted >= self.acked * .9:
+                self.healthy_intervals += 1
+                if self.healthy_intervals >= 2:
+                    self.bitrate = min(self.quality.bitrate, self.bitrate + max(64, self.bitrate // 5))
+                    self.healthy_intervals = 0
+            else:
+                self.healthy_intervals = 0
         self.reset_sample(now)

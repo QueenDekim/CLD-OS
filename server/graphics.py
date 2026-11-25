@@ -33,7 +33,7 @@ class Graphics:
         self.connection = None
         self.keyboard = None
         self.windows = {}
-        self.restoring = set()
+        self.first_seen = {}
         self.pressed = set()
         self.keycodes = {}
         self.focused = None
@@ -109,12 +109,15 @@ class Graphics:
         current = {}
         records = []
         decorations = set()
+        now = time.monotonic()
         for xid in clients.value if clients else []:
             window = self.windows.get(xid) or self.connection.create_resource_object('window', xid)
+            first_seen = self.first_seen.setdefault(xid, now)
             try:
-                if xid not in self.windows and xid not in self.restoring and self.restore_initial_state(window):
-                    self.restoring.add(xid)
-                    continue
+                state = window.get_full_property(self.atoms['_NET_WM_STATE'], Xatom.ATOM)
+                if now - first_seen < 5 and self.restore_initial_state(window, state):
+                    if xid not in self.windows:
+                        continue
                 geometry = window.get_geometry()
                 position = self.root.translate_coords(window, 0, 0)
                 self.keep_on_screen(window, geometry, position)
@@ -126,7 +129,6 @@ class Graphics:
                         break
                     ancestor = parent
                     decorations.add(parent.id)
-                state = window.get_full_property(self.atoms['_NET_WM_STATE'], Xatom.ATOM)
                 types = window.get_full_property(self.atoms['_NET_WM_WINDOW_TYPE'], Xatom.ATOM)
                 self.sync_minimization(window, state)
                 parent = window.get_wm_transient_for()
@@ -169,7 +171,7 @@ class Graphics:
         for record in records:
             record['pointerGrab'] = record['id'] in grabbed and not (record['dialog'] or record['modal'] or record['minimized'])
         self.decoration_ids = decorations | current.keys()
-        self.restoring.intersection_update(clients.value if clients else [])
+        self.first_seen = {xid: self.first_seen[xid] for xid in (clients.value if clients else [])}
         self.iconic.intersection_update(current)
         self.web_minimized.intersection_update(current)
         self.minimize = {xid: count for xid, count in self.minimize.items() if xid in current}
@@ -235,8 +237,7 @@ class Graphics:
         else:
             self.iconic.discard(window.id)
 
-    def restore_initial_state(self, window):
-        state = window.get_full_property(self.atoms['_NET_WM_STATE'], Xatom.ATOM)
+    def restore_initial_state(self, window, state):
         if not state:
             return False
         maximum_h = self.atoms['_NET_WM_STATE_MAXIMIZED_HORZ']
@@ -251,22 +252,26 @@ class Graphics:
     def size_limits(self, window, geometry):
         hints = window.get_wm_normal_hints()
         flags = hints.flags if hints else 0
+        screen = self.connection.screen()
+        limit_width, limit_height = screen.width_in_pixels, screen.height_in_pixels
         min_width = max(1, hints.min_width) if flags & Xutil.PMinSize else 1
         min_height = max(1, hints.min_height) if flags & Xutil.PMinSize else 1
-        max_width = max(min_width, hints.max_width) if flags & Xutil.PMaxSize else 1850
-        max_height = max(min_height, hints.max_height) if flags & Xutil.PMaxSize else 1120
+        max_width = max(min_width, hints.max_width) if flags & Xutil.PMaxSize else limit_width
+        max_height = max(min_height, hints.max_height) if flags & Xutil.PMaxSize else limit_height
         actions = window.get_full_property(self.atoms['_NET_WM_ALLOWED_ACTIONS'], Xatom.ATOM)
         resizable = ((min_width < max_width or min_height < max_height)
                      and (actions is None or self.atoms['_NET_WM_ACTION_RESIZE'] in actions.value))
         return {
             'resizable': resizable, 'minWidth': min_width if resizable else geometry.width,
             'minHeight': min_height if resizable else geometry.height,
-            'maxWidth': max(min_width, min(1850, max_width)) if resizable else geometry.width,
-            'maxHeight': max(min_height, min(1120, max_height)) if resizable else geometry.height,
+            'maxWidth': max(min_width, min(limit_width, max_width)) if resizable else geometry.width,
+            'maxHeight': max(min_height, min(limit_height, max_height)) if resizable else geometry.height,
         }
 
     def frame(self, xid, known=None, patches=False, video=None, foreground=False, quality=StreamQuality()):
-        window = self.windows[xid]
+        window = self.windows.get(xid)
+        if window is None:
+            return known, None, [], False
         self.surfaces.drain()
         menus = self.surfaces.popup_list(xid, self.decoration_ids, window) if self.surfaces.owner == xid and self.surfaces.mapped else []
         version, contents, pending = self.frames.poll(xid, known, patches, video, foreground, quality)

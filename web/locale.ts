@@ -103,7 +103,16 @@ const en: Record<string, string> = {
   'Полноэкранный режим': 'Full screen', 'Выйти из полноэкранного режима': 'Exit full screen',
   'Отладка стриминга': 'Streaming debug overlay',
   'Битность цвета': 'Color depth', 'Лимит кадров (FPS)': 'Frame rate limit (FPS)',
-  'Битрейт (кбит/с)': 'Bitrate (kbps)', 'Адаптивный битрейт': 'Adaptive bitrate', 'кбит/с': 'kbps',
+  'Битрейт (кбит/с)': 'Bitrate (kbps)', 'Адаптивный битрейт': 'Adaptive bitrate', 'кбит/с': 'kbps', 'Простой': 'Idle',
+  'Нестабильное соединение с сервером': 'Unstable connection to the server', 'Сетевое соединение потеряно': 'Network connection lost',
+  'Переименовать обои': 'Rename wallpaper', 'Удалить эти обои?': 'Delete this wallpaper?',
+  'Раскладка клавиатуры': 'Keyboard layout', 'Громкость': 'Volume', 'Слишком большой файл обоев': 'Wallpaper file is too large',
+  'Ярлык веб-приложения': 'Web app shortcut', 'Веб-приложение…': 'Web app…', 'HTTPS-адрес': 'HTTPS address',
+  'Укажите HTTPS-адрес веб-приложения': 'Enter the HTTPS address of the web app',
+  'Мониторинг сервера': 'Server monitor', 'Тип проверки': 'Probe type', 'Адрес проверки': 'Probe address', 'Проверить': 'Probe',
+  'Скрыть мониторинг': 'Hide monitor',
+  'Доступен': 'Available', 'Недоступен': 'Unavailable', 'Не установлен пакет': 'Package is not installed',
+  'Перетащите PNG, JPEG, WebP или GIF сюда': 'Drop PNG, JPEG, WebP or GIF files here',
 };
 
 export function translate(language: 'ru' | 'en', text: string): string {
