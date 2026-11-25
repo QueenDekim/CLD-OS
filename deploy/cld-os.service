@@ -1,0 +1,24 @@
+[Unit]
+Description=CLD/OS web desktop
+BindsTo=cld-os-broker.service
+After=cld-os-broker.service
+
+[Service]
+User=cld-os
+Group=cld-os
+EnvironmentFile=-/etc/cld-os/cld-os.env
+EnvironmentFile=-/etc/cld-os/service.env
+ExecStart=/usr/bin/python3 -E /usr/lib/cld-os/gateway.py
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

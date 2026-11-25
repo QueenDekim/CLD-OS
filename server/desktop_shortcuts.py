@@ -1,0 +1,69 @@
+"""Keep desktop shortcuts in the authenticated Linux user's profile."""
+
+import fcntl
+import json
+import os
+from pathlib import Path
+import tempfile
+
+
+def shortcut_id(entry):
+    return f"shortcut:{entry['kind']}:{entry['target']}"
+
+
+def validate(entry):
+    if not isinstance(entry, dict):
+        raise ValueError('Некорректный ярлык')
+    kind, target, label = entry.get('kind'), entry.get('target'), entry.get('label')
+    if (kind not in ('program', 'file') or not isinstance(target, str) or not 0 < len(target) <= 4096
+            or '\0' in target or (kind == 'file' and not target.startswith('/'))
+            or not isinstance(label, str) or not 0 < len(label) <= 4096 or '\0' in label):
+        raise ValueError('Некорректный ярлык')
+    return {'kind': kind, 'target': target, 'label': label}
+
+
+def desktop_shortcuts(home, action, data):
+    directory = Path(home) / '.local/share/cld-os'
+    path = directory / 'desktop-shortcuts.json'
+
+    def read():
+        try:
+            with path.open(encoding='utf-8') as source:
+                entries = json.load(source)
+        except FileNotFoundError:
+            return {}
+        if not isinstance(entries, list):
+            raise ValueError('Некорректный файл ярлыков')
+        return {shortcut_id(entry): entry for entry in map(validate, entries)}
+
+    if action == 'list':
+        return list(read().values())
+    if action == 'add' and isinstance(data.get('entries'), list):
+        additions = [validate(entry) for entry in data['entries']]
+    elif action != 'remove' or not isinstance(data.get('id'), str):
+        raise ValueError('Неизвестное действие с ярлыками')
+
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (directory / '.desktop-shortcuts.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        records = read()
+        created = []
+        if action == 'add':
+            for entry in additions:
+                key = shortcut_id(entry)
+                if key not in records:
+                    records[key] = entry
+                    created.append(key)
+        else:
+            records.pop(data['id'], None)
+        items = list(records.values())
+        descriptor, temporary = tempfile.mkstemp(prefix='.desktop-shortcuts-', dir=directory)
+        try:
+            with os.fdopen(descriptor, 'w', encoding='utf-8') as destination:
+                json.dump(items, destination, ensure_ascii=True)
+                destination.flush()
+                os.fsync(destination.fileno())
+            os.replace(temporary, path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+    return {'items': items, 'created': created}

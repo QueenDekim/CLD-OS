@@ -1,0 +1,10 @@
+[Unit]
+Description=CLD/OS upstream for the Docker-hosted Nginx Proxy Manager
+Requires=docker.service
+After=docker.service
+
+[Socket]
+FreeBind=yes
+
+[Install]
+WantedBy=sockets.target

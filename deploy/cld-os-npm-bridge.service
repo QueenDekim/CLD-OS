@@ -1,0 +1,13 @@
+[Unit]
+Description=Forward Docker bridge traffic to the CLD/OS HTTPS listener
+Requires=cld-os.service
+After=cld-os.service
+
+[Service]
+EnvironmentFile=-/etc/cld-os/cld-os.env
+EnvironmentFile=-/etc/cld-os/service.env
+ExecStart=/usr/lib/cld-os/npm-proxy.sh
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes

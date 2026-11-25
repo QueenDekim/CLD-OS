@@ -1,0 +1,106 @@
+import { ModalEvents, useModal } from '@react95/core';
+import { List } from '@react95/core/List';
+import { TaskBar } from '@react95/core/TaskBar';
+import { useEffect, useLayoutEffect, useRef } from 'react';
+import type { ReactElement } from 'react';
+import { Frame } from './design';
+import { NativeTray } from './native-overlays';
+import { SessionSound } from './session-sound';
+import { useUi } from './preferences';
+
+export const taskbarHeight = 28;
+
+type Task = { id: string; title: string; icon: string; source?: string; image: ReactElement };
+type Start = { label: string; image: ReactElement; action: () => void };
+
+export function DesktopTaskbar({ tasks, active, shortcuts, restore, minimize, context, onError }: {
+  tasks: Task[]; active?: string; shortcuts: Start[]; restore: (id: string) => void; minimize: (id: string) => void;
+  context: (id: string, x: number, y: number) => void;
+  onError: (message: string) => void;
+}) {
+  const { t } = useUi();
+  const bar = useRef<HTMLDivElement>(null);
+  const tray = useRef<HTMLDivElement>(null);
+  const registered = useRef(new Map<string, Task>());
+  const handlers = useRef({ restore, minimize });
+  handlers.current = { restore, minimize };
+  const { add, remove, focus, subscribe } = useModal();
+
+  useEffect(() => {
+    const offRestore = subscribe(ModalEvents.RestoreModal, ({ id }) => { if (id) handlers.current.restore(id); });
+    const offMinimize = subscribe(ModalEvents.MinimizeModal, ({ id }) => { if (id) handlers.current.minimize(id); });
+    const records = registered.current;
+    return () => {
+      offRestore(); offMinimize();
+      for (const id of records.keys()) remove(id);
+      records.clear();
+    };
+  }, [remove, subscribe]);
+
+  useEffect(() => {
+    const next = new Set(tasks.map(task => task.id));
+    for (const id of registered.current.keys()) {
+      if (!next.has(id)) { remove(id); registered.current.delete(id); }
+    }
+    for (const task of tasks) {
+      const previous = registered.current.get(task.id);
+      if (!previous || previous.title !== task.title || previous.icon !== task.icon || previous.source !== task.source) {
+        registered.current.set(task.id, task);
+        add({ id: task.id, title: task.title, icon: task.image, hasButton: true });
+      }
+    }
+  }, [add, remove, tasks]);
+
+  useEffect(() => { focus(active ?? ''); }, [active, focus]);
+
+  useEffect(() => {
+    const openStart = () => bar.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"][aria-expanded="true"]');
+    const dismissOutside = (event: Event) => {
+      const start = openStart();
+      if (!start || !(event.target instanceof Node)) return;
+      const menu = bar.current?.querySelector('.desktop-start-menu');
+      if (!start.contains(event.target) && !menu?.contains(event.target)) start.click();
+    };
+    const dismissOnBlur = () => openStart()?.click();
+    document.addEventListener('pointerdown', dismissOutside, true);
+    document.addEventListener('click', dismissOutside, true);
+    window.addEventListener('blur', dismissOnBlur);
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside, true);
+      document.removeEventListener('click', dismissOutside, true);
+      window.removeEventListener('blur', dismissOnBlur);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const shell = bar.current, icons = tray.current;
+    const clock = shell?.lastElementChild;
+    if (!shell || !icons || !clock) return;
+    const layout = () => {
+      const width = icons.getBoundingClientRect().width;
+      shell.style.setProperty('--tray-space', `${width}px`);
+      icons.style.right = `${clock.getBoundingClientRect().width + 2}px`;
+    };
+    const observer = new ResizeObserver(layout);
+    observer.observe(clock);
+    observer.observe(icons);
+    layout();
+    return () => observer.disconnect();
+  }, []);
+
+  return <Frame className="desktop-taskbar" onContextMenu={(event: React.MouseEvent) => {
+    const shell = bar.current;
+    const target = (event.target as HTMLElement).closest('button');
+    if (!shell || !target) return;
+    const strip = shell.children.item(shell.children.length - 2);
+    const position = strip ? Array.from(strip.children).indexOf(target) : -1;
+    const id = [...registered.current.keys()][position];
+    if (id) { event.preventDefault(); context(id, event.clientX, event.clientY); }
+  }}>
+    <TaskBar ref={bar} className="shell-taskbar" list={<List className="desktop-start-menu" aria-label={t('Пуск')}>
+      {shortcuts.map(({ label, image, action }) => <List.Item key={label} icon={image} onClick={action}>
+        {label}</List.Item>)}
+    </List>}/>
+    <Frame ref={tray} className="taskbar-tray" aria-label={t('Область уведомлений')}><NativeTray/><SessionSound onError={onError}/></Frame>
+  </Frame>;
+}

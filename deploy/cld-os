@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/python3 -E /usr/lib/cld-os/cld_cli.py "$@"

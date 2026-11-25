@@ -1,0 +1,17 @@
+[Unit]
+Description=CLD/OS PAM broker and Linux sessions
+After=systemd-user-sessions.service
+
+[Service]
+Type=simple
+Environment=CLD_LOGIN_GROUP=cld-os-login
+EnvironmentFile=-/etc/cld-os/cld-os.env
+EnvironmentFile=-/etc/cld-os/service.env
+ExecStart=/usr/bin/python3 -E /usr/lib/cld-os/broker.py
+RuntimeDirectory=cld-os
+RuntimeDirectoryMode=0755
+Restart=on-failure
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,440 @@
+"""Headless X11 application windows. Never capture the root window."""
+
+import os
+from contextlib import suppress
+from pathlib import Path
+import select
+import socket
+import struct
+import subprocess
+import time
+
+from PIL import Image
+from Xlib import X, XK, Xatom, Xutil, display, error, protocol
+from Xlib.ext import composite, xtest
+from frames import Frames
+from keyboard import Keyboard
+from pointer_grabs import PointerGrabs
+from xsurfaces import AuxiliarySurfaces, png_url
+
+
+KEYS = {
+    'Backspace': 'BackSpace', 'Enter': 'Return', 'ArrowUp': 'Up', 'ArrowDown': 'Down',
+    'ArrowLeft': 'Left', 'ArrowRight': 'Right', 'Control': 'Control_L', 'Shift': 'Shift_L',
+    'Alt': 'Alt_L', 'Meta': 'Super_L', 'PageUp': 'Page_Up', 'PageDown': 'Page_Down', ' ': 'space',
+}
+
+
+class Graphics:
+    def __init__(self, runtime):
+        self.runtime = runtime
+        self.processes = []
+        self.connection = None
+        self.keyboard = None
+        self.windows = {}
+        self.restoring = set()
+        self.pressed = set()
+        self.keycodes = {}
+        self.focused = None
+        self.frames = None
+        self.decoration_ids = set()
+        self.minimize = {}
+        self.iconic = set()
+        self.web_minimized = set()
+        self.app_icons = {}
+        self.app_pids = {}
+        self.position_requests = {}
+        self.pointer_grabs = None
+
+    def start(self):
+        if self.connection:
+            return
+        authority = self.runtime / 'Xauthority'
+        cookie = os.urandom(16)
+        fields = [socket.gethostname().encode(), b'', b'MIT-MAGIC-COOKIE-1', cookie]
+        authority.write_bytes(b'\x01\x00' + b''.join(struct.pack('!H', len(value)) + value for value in fields))
+        reader, writer = os.pipe()
+        try:
+            try:
+                xvfb = subprocess.Popen(
+                    ['Xvfb', '-displayfd', str(writer), '-auth', str(authority), '-nolisten', 'tcp',
+                     '-noreset', '-screen', '0', '1920x1200x24'], pass_fds=(writer,),
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                )
+                self.processes.append(xvfb)
+            finally:
+                os.close(writer)
+            if not select.select([reader], [], [], 8)[0]:
+                raise RuntimeError('Виртуальный дисплей не запустился')
+            number = int(os.read(reader, 32).strip())
+            fields[1] = str(number).encode()
+            authority.write_bytes(b'\x01\x00' + b''.join(struct.pack('!H', len(value)) + value for value in fields))
+            os.environ.update(DISPLAY=f':{number}', XAUTHORITY=str(authority), XDG_SESSION_TYPE='x11',
+                              LIBGL_ALWAYS_SOFTWARE='1', GDK_BACKEND='x11', QT_QPA_PLATFORM='xcb',
+                              QT_QPA_PLATFORMTHEME='xdgdesktopportal')
+            self.connection = display.Display()
+            self.keyboard = Keyboard()
+            self.root = self.connection.screen().root
+            self.atoms = {name: self.connection.intern_atom(name) for name in (
+                '_NET_CLIENT_LIST', '_NET_WM_NAME', 'UTF8_STRING', '_NET_ACTIVE_WINDOW',
+                '_NET_CLOSE_WINDOW', '_NET_MOVERESIZE_WINDOW', '_NET_WM_STATE', '_NET_WM_STATE_MAXIMIZED_HORZ',
+                '_NET_WM_STATE_MAXIMIZED_VERT', '_NET_WM_STATE_FULLSCREEN', '_NET_WM_ALLOWED_ACTIONS',
+                '_NET_WM_ACTION_RESIZE', '_NET_WM_STATE_HIDDEN', '_NET_WM_ICON', '_NET_WM_STATE_MODAL', '_NET_WM_PID')}
+            config = Path(__file__).with_name('openbox.xml')
+            self.processes.append(subprocess.Popen(['openbox', '--config-file', str(config)],
+                                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL))
+            for _ in range(80):
+                if self.root.get_full_property(self.connection.intern_atom('_NET_SUPPORTING_WM_CHECK'), Xatom.WINDOW):
+                    self.surfaces = AuxiliarySurfaces(self.connection, self.root)
+                    self.frames = Frames()
+                    with suppress(error.XError, error.DisplayError, OSError):
+                        self.pointer_grabs = PointerGrabs(self.connection)
+                    return
+                time.sleep(0.05)
+            raise RuntimeError('Менеджер виртуальных окон не запустился')
+        except Exception:
+            self.close()
+            raise
+        finally:
+            os.close(reader)
+
+    def list(self):
+        if not self.connection:
+            return []
+        self.surfaces.drain()
+        clients = self.root.get_full_property(self.atoms['_NET_CLIENT_LIST'], Xatom.WINDOW)
+        current = {}
+        records = []
+        decorations = set()
+        for xid in clients.value if clients else []:
+            window = self.windows.get(xid) or self.connection.create_resource_object('window', xid)
+            try:
+                if xid not in self.windows and xid not in self.restoring and self.restore_initial_state(window):
+                    self.restoring.add(xid)
+                    continue
+                geometry = window.get_geometry()
+                position = self.root.translate_coords(window, 0, 0)
+                self.keep_on_screen(window, geometry, position)
+                limits = self.size_limits(window, geometry)
+                ancestor = window
+                for _ in range(5):
+                    parent = ancestor.query_tree().parent
+                    if not parent or parent.id == self.root.id:
+                        break
+                    ancestor = parent
+                    decorations.add(parent.id)
+                state = window.get_full_property(self.atoms['_NET_WM_STATE'], Xatom.ATOM)
+                self.sync_minimization(window, state)
+                parent = window.get_wm_transient_for()
+                if xid not in self.windows:
+                    window.composite_redirect_window(composite.RedirectAutomatic)
+                title = window.get_full_property(self.atoms['_NET_WM_NAME'], self.atoms['UTF8_STRING'])
+                title = title.value.decode('utf-8', errors='replace') if title else window.get_wm_name()
+                if xid not in self.app_icons:
+                    self.app_icons[xid] = self.window_icon(window)
+                if xid not in self.app_pids:
+                    pid = window.get_property(self.atoms['_NET_WM_PID'], Xatom.CARDINAL, 0, 1)
+                    if pid and len(pid.value) and pid.value[0] > 1:
+                        self.app_pids[xid] = int(pid.value[0])
+                wm_class = list(window.get_wm_class() or ())
+            except error.XError:
+                continue
+            current[xid] = window
+            records.append({'id': xid, 'title': str(title or 'Приложение')[:256],
+                            'x': position.x, 'y': position.y, 'width': geometry.width,
+                            'height': geometry.height, 'minimizeSerial': self.minimize.get(xid, 0),
+                            'minimized': xid in self.web_minimized, 'transientFor': parent.id if parent else None,
+                            'modal': bool(state and self.atoms['_NET_WM_STATE_MODAL'] in state.value),
+                            'icon': self.app_icons[xid], 'wmClass': wm_class, **limits})
+        self.windows = current
+        grabbed = set()
+        if self.pointer_grabs:
+            for xid in self.pointer_grabs.windows():
+                target = self.connection.create_resource_object('window', xid)
+                with suppress(error.XError):
+                    for _ in range(12):
+                        if not target or target.id == self.root.id:
+                            break
+                        if target.id in current:
+                            grabbed.add(target.id)
+                            break
+                        target = target.query_tree().parent
+        for record in records:
+            record['pointerGrab'] = record['id'] in grabbed
+        self.decoration_ids = decorations | current.keys()
+        self.restoring.intersection_update(clients.value if clients else [])
+        self.iconic.intersection_update(current)
+        self.web_minimized.intersection_update(current)
+        self.minimize = {xid: count for xid, count in self.minimize.items() if xid in current}
+        self.app_icons = {xid: icon for xid, icon in self.app_icons.items() if xid in current}
+        self.app_pids = {xid: pid for xid, pid in self.app_pids.items() if xid in current}
+        self.frames.retain(current)
+        self.position_requests = {xid: position for xid, position in self.position_requests.items() if xid in current}
+        self.connection.flush()
+        return records
+
+    def keep_on_screen(self, window, geometry, position):
+        screen = self.connection.screen()
+        maximum_x = max(0, screen.width_in_pixels - geometry.width)
+        maximum_y = max(0, screen.height_in_pixels - geometry.height)
+        x, y = max(0, min(position.x, maximum_x)), max(0, min(position.y, maximum_y))
+        if (x, y) == (position.x, position.y):
+            self.position_requests.pop(window.id, None)
+            return
+        observed = (position.x, position.y, geometry.width, geometry.height)
+        if self.position_requests.get(window.id) != observed:
+            self.position_requests[window.id] = observed
+            self.message(window, '_NET_MOVERESIZE_WINDOW', [X.StaticGravity | (3 << 8) | (2 << 12), x, y, 0, 0])
+
+    def window_icon(self, window):
+        raw = window.get_property(self.atoms['_NET_WM_ICON'], Xatom.CARDINAL, 0, 65536)
+        if not raw:
+            return None
+        icons = []
+        offset = 0
+        while offset + 2 <= len(raw.value):
+            width, height = raw.value[offset:offset + 2]
+            end = offset + 2 + width * height
+            if not width or not height or end > len(raw.value):
+                break
+            if width <= 512 and height <= 512:
+                icons.append((abs(width - 32) + abs(height - 32), width, height, offset + 2, end))
+            offset = end
+        if not icons:
+            return None
+        _, width, height, start, end = min(icons)
+        data = struct.pack(f'<{end - start}I', *raw.value[start:end])
+        image = Image.frombytes('RGBA', (width, height), data, 'raw', 'BGRA')
+        image.thumbnail((32, 32))
+        return png_url(image)
+
+    def sync_minimization(self, window, hidden):
+        state = window.get_wm_state()
+        if (state and state.state == Xutil.IconicState) or (hidden and self.atoms['_NET_WM_STATE_HIDDEN'] in hidden.value):
+            if window.id not in self.iconic:
+                self.minimize[window.id] = self.minimize.get(window.id, 0) + 1
+                self.iconic.add(window.id)
+                self.web_minimized.add(window.id)
+                if self.focused == window.id:
+                    self.control(window.id, 'blur', {})
+                window.map()
+        else:
+            self.iconic.discard(window.id)
+
+    def restore_initial_state(self, window):
+        state = window.get_full_property(self.atoms['_NET_WM_STATE'], Xatom.ATOM)
+        if not state:
+            return False
+        maximum_h = self.atoms['_NET_WM_STATE_MAXIMIZED_HORZ']
+        maximum_v = self.atoms['_NET_WM_STATE_MAXIMIZED_VERT']
+        fullscreen = self.atoms['_NET_WM_STATE_FULLSCREEN']
+        if fullscreen in state.value:
+            self.message(window, '_NET_WM_STATE', [0, fullscreen, 0, 2, 0])
+        if maximum_h in state.value or maximum_v in state.value:
+            self.message(window, '_NET_WM_STATE', [0, maximum_h, maximum_v, 2, 0])
+        return fullscreen in state.value or maximum_h in state.value or maximum_v in state.value
+
+    def size_limits(self, window, geometry):
+        hints = window.get_wm_normal_hints()
+        flags = hints.flags if hints else 0
+        min_width = max(1, hints.min_width) if flags & Xutil.PMinSize else 1
+        min_height = max(1, hints.min_height) if flags & Xutil.PMinSize else 1
+        max_width = max(min_width, hints.max_width) if flags & Xutil.PMaxSize else 1850
+        max_height = max(min_height, hints.max_height) if flags & Xutil.PMaxSize else 1120
+        actions = window.get_full_property(self.atoms['_NET_WM_ALLOWED_ACTIONS'], Xatom.ATOM)
+        resizable = ((min_width < max_width or min_height < max_height)
+                     and (actions is None or self.atoms['_NET_WM_ACTION_RESIZE'] in actions.value))
+        return {
+            'resizable': resizable, 'minWidth': min_width if resizable else geometry.width,
+            'minHeight': min_height if resizable else geometry.height,
+            'maxWidth': max(min_width, min(1850, max_width)) if resizable else geometry.width,
+            'maxHeight': max(min_height, min(1120, max_height)) if resizable else geometry.height,
+        }
+
+    def frame(self, xid, known=None, patches=False, video=None):
+        window = self.windows[xid]
+        self.surfaces.drain()
+        menus = self.surfaces.popup_list(xid, self.decoration_ids, window) if self.surfaces.owner == xid and self.surfaces.mapped else []
+        version, contents, pending = self.frames.poll(xid, known, patches, video)
+        return version, contents, menus, pending
+
+    def tray(self):
+        if not self.connection:
+            return {'icons': [], 'popups': []}
+        icons = self.surfaces.tray_list()
+        menus = self.surfaces.popup_list('tray', self.decoration_ids) if self.surfaces.owner == 'tray' else []
+        return {'icons': icons, 'popups': menus}
+
+    def dismiss_popups(self, owner):
+        if not self.connection:
+            return
+        self.surfaces.drain()
+        if not any(mapped_owner == owner and xid in self.surfaces.popups and xid not in self.decoration_ids
+                   for xid, (_, mapped_owner) in self.surfaces.mapped.items()):
+            return
+        code = self.connection.keysym_to_keycode(XK.XK_Escape)
+        xtest.fake_input(self.connection, X.KeyPress, code)
+        xtest.fake_input(self.connection, X.KeyRelease, code)
+        self.connection.flush()
+
+    def message(self, window, name, values):
+        event = protocol.event.ClientMessage(window=window, client_type=self.atoms[name], data=(32, values))
+        self.root.send_event(event, event_mask=X.SubstructureNotifyMask | X.SubstructureRedirectMask)
+        self.connection.flush()
+
+    def chord(self, letter):
+        self.keyboard.select(0)
+        control = self.connection.keysym_to_keycode(XK.XK_Control_L)
+        code = self.connection.keysym_to_keycode(ord(letter))
+        held = (X.KeyRelease, control) in self.pressed
+        if not held:
+            xtest.fake_input(self.connection, X.KeyPress, control)
+        xtest.fake_input(self.connection, X.KeyPress, code)
+        xtest.fake_input(self.connection, X.KeyRelease, code)
+        if not held:
+            xtest.fake_input(self.connection, X.KeyRelease, control)
+        self.connection.flush()
+
+    def control(self, xid, kind, data):
+        window = self.windows[xid]
+        if kind == 'close':
+            self.message(window, '_NET_CLOSE_WINDOW', [X.CurrentTime, 2, 0, 0, 0])
+            return
+        if kind == 'restore':
+            self.web_minimized.discard(xid)
+            self.message(window, '_NET_ACTIVE_WINDOW', [2, X.CurrentTime, 0, 0, 0])
+            return
+        if kind == 'dismiss':
+            if self.surfaces.owner == xid:
+                self.dismiss_popups(xid)
+            return
+        if kind == 'resize':
+            current = window.get_geometry()
+            limits = self.size_limits(window, current)
+            if not limits['resizable']:
+                raise ValueError('Размер этого окна задан приложением')
+            width = max(limits['minWidth'], min(limits['maxWidth'], int(data['width'])))
+            height = max(limits['minHeight'], min(limits['maxHeight'], int(data['height'])))
+            if (current.width, current.height) != (width, height):
+                self.message(window, '_NET_MOVERESIZE_WINDOW', [1 | (3 << 10) | (2 << 12), 0, 0, width, height])
+            return
+        if kind in ('blur', 'capture-end'):
+            if self.focused == xid:
+                for device, code in self.pressed:
+                    xtest.fake_input(self.connection, device, code)
+                self.pressed.clear()
+                self.keycodes.clear()
+                self.focused = None
+                if kind == 'capture-end':
+                    self.root.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
+                self.connection.flush()
+            return
+        self.surfaces.drain()
+        if self.focused != xid and 'popup' not in data:
+            if self.focused in self.windows:
+                self.control(self.focused, 'blur', {})
+            self.message(window, '_NET_ACTIVE_WINDOW', [2, X.CurrentTime, 0, 0, 0])
+            window.set_input_focus(X.RevertToParent, X.CurrentTime)
+            self.focused = xid
+        self.surfaces.owner = xid
+        if kind in ('pointer', 'relative-pointer'):
+            button = int(data.get('button', 0))
+            if kind == 'relative-pointer':
+                dx, dy = data.get('dx', 0), data.get('dy', 0)
+                if type(dx) is not int or type(dy) is not int or max(abs(dx), abs(dy)) > 32767:
+                    raise ValueError('Некорректное относительное движение мыши')
+                if dx or dy:
+                    xtest.fake_input(self.connection, X.MotionNotify, detail=1, x=dx, y=dy)
+            else:
+                target = window
+                if 'popup' in data:
+                    try:
+                        target = self.surfaces.popup(xid, data['popup'])
+                    except ValueError:
+                        if data.get('down') is False and (X.ButtonRelease, button) in self.pressed:
+                            xtest.fake_input(self.connection, X.ButtonRelease, button)
+                            self.pressed.discard((X.ButtonRelease, button))
+                            self.connection.flush()
+                            return
+                        raise
+                geometry = target.get_geometry()
+                position = self.root.translate_coords(target, 0, 0)
+                frame_width = max(1, min(12000000, int(data.get('viewWidth', geometry.width))))
+                frame_height = max(1, min(12000000, int(data.get('viewHeight', geometry.height))))
+                x = position.x + min(geometry.width - 1, max(0, int(data['x']) * geometry.width // frame_width))
+                y = position.y + min(geometry.height - 1, max(0, int(data['y']) * geometry.height // frame_height))
+                screen = self.connection.screen()
+                xtest.fake_input(self.connection, X.MotionNotify, root=self.root, x=max(0, min(x, screen.width_in_pixels - 1)),
+                                 y=max(0, min(y, screen.height_in_pixels - 1)))
+            if button in (1, 2, 3, 4, 5):
+                if data.get('down'):
+                    xtest.fake_input(self.connection, X.ButtonPress, button)
+                    if 'popup' in data:
+                        self.surfaces.popup_buttons[button] = int(data['popup'])
+                    self.pressed.add((X.ButtonRelease, button))
+                else:
+                    xtest.fake_input(self.connection, X.ButtonRelease, button)
+                    self.surfaces.popup_buttons.pop(button, None)
+                    self.pressed.discard((X.ButtonRelease, button))
+        elif kind == 'key':
+            key = data['key']
+            physical = data.get('code', key)
+            shortcut = any((X.KeyRelease, self.connection.keysym_to_keycode(symbol)) in self.pressed
+                           for symbol in (XK.XK_Control_L, XK.XK_Control_R))
+            if data.get('down'):
+                key = self.keyboard.resolve(key, physical, shortcut)
+            name = KEYS.get(key, key)
+            symbol = XK.string_to_keysym(name)
+            if not symbol and len(key) == 1:
+                symbol = ord(key) if ord(key) < 256 else (0x01000000 | ord(key))
+            mapping = list(self.connection.keysym_to_keycodes(symbol)) if symbol else []
+            if data.get('down') and mapping:
+                code, _ = mapping[0]
+                self.keycodes[physical] = code
+                xtest.fake_input(self.connection, X.KeyPress, code)
+                self.pressed.add((X.KeyRelease, code))
+            elif not data.get('down') and physical in self.keycodes:
+                code = self.keycodes.pop(physical)
+                xtest.fake_input(self.connection, X.KeyRelease, code)
+                self.pressed.discard((X.KeyRelease, code))
+        elif kind == 'paste':
+            text = data['text']
+            if not isinstance(text, str) or len(text) > 65536:
+                raise ValueError('Слишком большой буфер обмена')
+            subprocess.run(['xclip', '-selection', 'clipboard', '-i'], input=text.encode(), check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+            self.chord('v')
+        elif kind == 'copy':
+            if data.get('capture'):
+                self.control(xid, 'blur', {})
+                self.control(xid, 'focus', {})
+                self.chord('c')
+                time.sleep(0.06)
+            return subprocess.run(['xclip', '-selection', 'clipboard', '-o'], stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, timeout=3, check=True).stdout[:65536].decode(errors='replace')
+        elif kind != 'focus':
+            raise ValueError('Неизвестное событие окна')
+        self.connection.flush()
+
+    def close(self):
+        if self.pointer_grabs:
+            self.pointer_grabs.close()
+            self.pointer_grabs = None
+        if self.frames:
+            self.frames.close()
+            self.frames = None
+        if self.keyboard:
+            self.keyboard.close()
+            self.keyboard = None
+        if self.connection:
+            self.connection.close()
+            self.connection = None
+        for process in reversed(self.processes):
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+        self.processes.clear()

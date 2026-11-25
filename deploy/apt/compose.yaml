@@ -1,0 +1,18 @@
+services:
+  archive:
+    image: nginx:1.28-alpine
+    container_name: cld-os-apt
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: '101:101'
+    tmpfs: [/tmp]
+    volumes:
+      - /var/lib/cld-os-apt/public:/archive:ro
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    command: [nginx, -g, 'daemon off;']
+    networks: [npm-network]
+networks:
+  npm-network:
+    external: true

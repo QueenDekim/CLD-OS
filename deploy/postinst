@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+if [ "$1" = configure ]; then
+    if ! getent passwd cld-os >/dev/null; then
+        adduser --quiet --system --group --home /nonexistent --no-create-home cld-os
+    fi
+    if ! getent group cld-os-login >/dev/null; then
+        addgroup --quiet --system cld-os-login
+    fi
+    if ! getent group cld-os-admin >/dev/null; then
+        addgroup --quiet --system cld-os-admin
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        restart_gateway=no
+        if systemctl is-active --quiet cld-os.service; then restart_gateway=yes; fi
+        systemctl try-restart cld-os-broker.service
+        if [ "$restart_gateway" = yes ]; then
+            systemctl enable --now cld-os-admin.socket
+            systemctl start cld-os.service
+        fi
+    fi
+fi

@@ -1,0 +1,196 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Button, Frame } from './design';
+import { errorText, request, rpc, toBase64 } from './api';
+import type { InstalledApp } from './api';
+import { FilePicker } from './explorer';
+import { Icon, applicationIcon } from './icons';
+import { useUi } from './preferences';
+
+type Release = { id: string; name: string; description: string; version: string };
+type Catalog = { available: Release[]; installed: InstalledApp[]; origin: string };
+export type MediaFile = { token: string; name: string; type: string; preparing?: boolean };
+export type DefaultPlayback = MediaFile & { path: string };
+const mediaUrl = (token: string) => `${location.origin}/api/media/${token}`;
+
+export function supportsMedia(file: MediaFile) {
+  const probe = document.createElement('video');
+  if (!probe.canPlayType(file.type)) return Promise.resolve(false);
+  if (file.preparing) return Promise.resolve(true);
+  return new Promise<boolean>(resolve => {
+    function finish(supported: boolean) {
+      clearTimeout(timeout);
+      probe.onloadedmetadata = probe.onerror = null;
+      probe.removeAttribute('src');
+      probe.load();
+      resolve(supported);
+    }
+    const timeout = window.setTimeout(() => finish(true), 8000);
+    probe.onloadedmetadata = () => finish(true);
+    probe.onerror = () => finish(false);
+    probe.preload = 'metadata';
+    probe.src = mediaUrl(file.token);
+  });
+}
+const newer = (candidate: string, current: string) => {
+  const old = current.split('.').map(Number);
+  const comparison = candidate.split('.').map((part, index) => Number(part) - old[index]);
+  return (comparison.find(value => value !== 0) ?? 0) > 0;
+};
+
+export function StorePane({ launch, changed }: { launch: (app: InstalledApp) => void; changed: () => void }) {
+  const { t } = useUi();
+  const [catalog, setCatalog] = useState<Catalog>();
+  const [status, setStatus] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function refresh() {
+    setBusy(true); setStatus('');
+    try { setCatalog(await request<Catalog>('/api/store')); }
+    catch (error) { setStatus(errorText(error)); }
+    finally { setBusy(false); }
+  }
+  useEffect(() => { void refresh(); }, []);
+
+  async function modify(action: 'install' | 'remove', id: string, version?: string) {
+    setBusy(true); setStatus('');
+    try {
+      const installed = await request<InstalledApp[]>('/api/store', { action, id, version });
+      setCatalog(current => current && { ...current, installed });
+      changed();
+    } catch (error) { setStatus(errorText(error)); }
+    finally { setBusy(false); }
+  }
+
+  const listing = catalog?.available ?? [];
+  const delisted = (catalog?.installed ?? []).filter(app => !listing.some(release => app.id === `store:${release.id}`));
+  return <Frame className="pane store-pane">
+    <Frame className="control-strip"><Button disabled={busy} onClick={() => void refresh()}>{t('Обновить каталог')}</Button></Frame>
+    <Frame className="inset scroll fill store-catalog">
+      {listing.map(release => {
+        const installed = catalog?.installed.find(app => app.id === `store:${release.id}`);
+        const update = installed?.version && newer(release.version, installed.version);
+        return <Frame className="store-release" key={release.id}>
+          <Icon name={applicationIcon({ id: `store:${release.id}`, terminal: false, url: catalog?.origin })} size={32}/>
+          <div><strong>{t(release.name)}</strong><div>{t(release.description)}</div><small>{t('Версия')} {release.version}
+            {installed && ` · ${t('Установлена')} ${installed.version}`}</small></div>
+          <Frame className="store-actions">
+            {(!installed || update) && <Button disabled={busy} onClick={() => void modify('install', release.id, release.version)}>
+              {t(installed ? 'Обновить' : 'Установить')}</Button>}
+            {installed && <><Button onClick={() => launch(installed)}>{t('Открыть')}</Button>
+              <Button disabled={busy} onClick={() => void modify('remove', release.id)}>{t('Удалить')}</Button></>}
+          </Frame>
+        </Frame>;
+      })}
+      {delisted.map(app => <Frame className="store-release" key={app.id}><Icon name={applicationIcon(app)} size={32}/><strong>{t(app.name)}</strong>
+        <Frame className="store-actions"><Button onClick={() => launch(app)}>{t('Открыть')}</Button>
+          <Button disabled={busy} onClick={() => void modify('remove', app.id.slice(6))}>{t('Удалить')}</Button></Frame></Frame>)}
+    </Frame>
+    <Frame className="status" role="status">{t(status || (busy ? 'Загрузка…' : 'Готово'))}</Frame>
+  </Frame>;
+}
+
+type DocumentRequest = { id: string } & ({ action: 'open' } | { action: 'save'; name: string; contents: ArrayBuffer });
+const documentLimit = 4 * 1024 * 1024;
+
+export function StoreFrame({ appId, url, title, home, visible, playback, onUnsupported }: {
+  appId: string; url: string; title: string; home: string; visible: boolean; playback?: DefaultPlayback;
+  onUnsupported: (playback: DefaultPlayback) => void;
+}) {
+  const { preferences, t } = useUi();
+  const iframe = useRef<HTMLIFrameElement>(null);
+  const manualMedia = useRef<string>();
+  useEffect(() => () => {
+    if (manualMedia.current) void rpc('media', { action: 'release', id: manualMedia.current }).catch(() => {});
+  }, []);
+  const [picker, setPicker] = useState(false);
+  const [documentRequest, setDocumentRequest] = useState<DocumentRequest>();
+  const pendingDocument = useRef<string>();
+  const lastFolder = useRef(home);
+  const [ready, setReady] = useState(false);
+  const current = useRef({ playback, onUnsupported });
+  current.current = { playback, onUnsupported };
+  const origin = new URL(url).origin;
+  const source = new URL(url);
+  source.searchParams.set('shell', location.origin);
+  const { language, theme, text, icons } = preferences;
+  const editImage = appId === 'store:paint';
+  const editsDocument = editImage || appId === 'store:notepad';
+
+  useLayoutEffect(() => {
+    function receive(event: MessageEvent) {
+      if (event.origin !== origin || event.source !== iframe.current?.contentWindow) return;
+      if (event.data?.kind === 'cld:ready') { setReady(true); sendSettings(); }
+      if (visible && appId === 'store:media-player' && event.data?.kind === 'cld:open-media') setPicker(true);
+      if (visible && editsDocument && event.data?.kind === 'cld:document' && !pendingDocument.current) {
+        const { id, action, name, contents } = event.data;
+        if (typeof id === 'string' && /^[\w-]{1,64}$/.test(id)) {
+          if (action === 'open') { pendingDocument.current = id; setDocumentRequest({ id, action }); }
+          if (action === 'save') {
+            if (typeof name !== 'string' || !name.length || name.length > 255 || /[\/\0]/.test(name) || !(contents instanceof ArrayBuffer)) return;
+            if (contents.byteLength > documentLimit) {
+              iframe.current?.contentWindow?.postMessage({ kind: 'cld:document-result', id, error: t('Максимальный размер файла — 4 МиБ') }, origin);
+              return;
+            }
+            pendingDocument.current = id;
+            setDocumentRequest({ id, action, name, contents });
+          }
+        }
+      }
+      const file = current.current.playback;
+      if (file && event.data?.kind === 'cld:media-unsupported' && event.data.url === mediaUrl(file.token)) {
+        current.current.onUnsupported(file);
+      }
+    }
+    function sendSettings() { iframe.current?.contentWindow?.postMessage({ kind: 'cld:settings', language, theme, text, icons }, origin); }
+    addEventListener('message', receive);
+    sendSettings();
+    return () => removeEventListener('message', receive);
+  }, [origin, language, theme, text, icons, visible, editsDocument, appId, t]);
+
+  useEffect(() => {
+    if (ready && playback) {
+      if (manualMedia.current) void rpc('media', { action: 'release', id: manualMedia.current }).catch(() => {});
+      manualMedia.current = undefined;
+      iframe.current?.contentWindow?.postMessage({ kind: 'cld:file',
+        url: mediaUrl(playback.token), name: playback.name, autoplay: true }, origin);
+    }
+  }, [origin, playback, ready]);
+
+  function finishDocument(data: object, transfers: Transferable[] = []) {
+    if (!documentRequest || pendingDocument.current !== documentRequest.id) return;
+    iframe.current?.contentWindow?.postMessage({ kind: 'cld:document-result', id: documentRequest.id, ...data }, origin, transfers);
+    pendingDocument.current = undefined;
+    setDocumentRequest(undefined);
+  }
+
+  return <>
+    <iframe ref={iframe} className="web-app fill" src={source.href} title={title} sandbox="allow-scripts allow-same-origin"
+      allow={appId === 'store:character-map' ? 'clipboard-write' : 'autoplay'} referrerPolicy="no-referrer"/>
+    {documentRequest && <FilePicker home={home} picker={{ id: documentRequest.id, folder: lastFolder.current,
+      title: documentRequest.action === 'save' ? 'Сохранение файла' : 'Открыть файл', save: documentRequest.action === 'save',
+      name: documentRequest.action === 'save' ? documentRequest.name : undefined,
+      filters: editImage ? [[t('Изображения'), [[0, '*.png'], [0, '*.jpg'], [0, '*.jpeg'], [0, '*.webp'], [0, '*.bmp'], [0, '*.gif']]]] : undefined,
+      cancel: () => finishDocument({}), choose: async ([path], _, replace) => {
+        const separator = path.lastIndexOf('/');
+        const name = path.slice(separator + 1);
+        if (documentRequest.action === 'save') {
+          if (editImage && !/\.png$/i.test(name)) throw new Error(t('Укажите имя файла с расширением .png'));
+          await rpc('files', { action: replace ? 'replace' : 'write', path, content: toBase64(new Uint8Array(documentRequest.contents)) });
+          finishDocument({ name });
+        } else {
+          const data = await rpc<string>('files', { action: 'read', path });
+          const contents = Uint8Array.from(atob(data), char => char.charCodeAt(0)).buffer;
+          finishDocument({ name, contents }, [contents]);
+        }
+        lastFolder.current = path.slice(0, separator) || '/';
+      } }}/>}
+    {picker && <FilePicker home={home} picker={{ id: 'store-media', title: 'Открыть файл', media: true, cancel: () => setPicker(false),
+      choose: async ([path]) => {
+        const { token, name } = await rpc<MediaFile>('media', { action: 'open', path });
+        if (manualMedia.current) void rpc('media', { action: 'release', id: manualMedia.current }).catch(() => {});
+        manualMedia.current = token;
+        iframe.current?.contentWindow?.postMessage({ kind: 'cld:file', url: mediaUrl(token), name, autoplay: true }, origin);
+        setPicker(false);
+      } }}/>}
+  </>;
+}

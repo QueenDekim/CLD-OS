@@ -1,0 +1,11 @@
+[Unit]
+Description=CLD/OS service configuration request
+
+[Service]
+ExecStart=/usr/bin/python3 -E /usr/lib/cld-os/service_admin.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=30
+PrivateTmp=yes
+NoNewPrivileges=yes

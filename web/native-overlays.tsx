@@ -1,0 +1,113 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { PointerEvent } from 'react';
+import { createPortal } from 'react-dom';
+import { Button } from './design';
+import { rpc } from './api';
+import type { PopupSurface, TrayState } from './api';
+import { Icon } from './icons';
+import { ContextMenu } from './context-menu';
+import type { MenuState } from './context-menu';
+import { useUi } from './preferences';
+
+type Point = { x: number; y: number };
+export type PopupInput = Point & { popup: number; button?: number; down?: boolean };
+const limit = (value: number, max: number) => Math.max(0, Math.min(value, max));
+
+export function NativeOverlay({ popups, origin, scale, send, dismiss, anchor }: {
+  popups: PopupSurface[]; origin: Point; scale: number; send: (data: PopupInput) => void; dismiss: () => void;
+  anchor?: HTMLElement | null;
+}) {
+  const { t } = useUi();
+  const active = popups.length > 0;
+  const dispatchDismiss = useRef(dismiss);
+  dispatchDismiss.current = dismiss;
+  useEffect(() => {
+    if (!active) return;
+    const click = (event: globalThis.PointerEvent) => {
+      const target = event.target as HTMLElement;
+      if (!target.closest('.native-popup,.tray-icon') && !anchor?.contains(target)) dispatchDismiss.current();
+    };
+    document.addEventListener('pointerdown', click, true);
+    return () => document.removeEventListener('pointerdown', click, true);
+  }, [active, anchor]);
+
+  function pointer(event: PointerEvent<HTMLImageElement>, popup: PopupSurface, down?: boolean) {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    send({ popup: popup.id, x: Math.floor((event.clientX - bounds.left) * popup.width / bounds.width),
+      y: Math.floor((event.clientY - bounds.top) * popup.height / bounds.height),
+      ...(down !== undefined ? { button: event.button + 1, down } : {}) });
+  }
+  return active && createPortal(<div className="native-popups" aria-label={t('Меню приложения')}>
+    {popups.map(popup => {
+      const fitted = Math.min(scale, (innerWidth - 2) / popup.width, (innerHeight - 2) / popup.height);
+      const width = Math.round(popup.width * fitted), height = Math.round(popup.height * fitted);
+      return <img key={popup.id} className="native-popup" data-xid={popup.id} alt="" draggable={false} src={popup.icon}
+        style={{ left: limit(origin.x + popup.x * scale, innerWidth - width),
+          top: limit(origin.y + popup.y * scale, innerHeight - height), width, height }}
+        onContextMenu={event => event.preventDefault()}
+        onPointerMove={event => pointer(event, popup)}
+        onPointerDown={event => { event.preventDefault(); pointer(event, popup, true); }}
+        onPointerUp={event => { event.preventDefault(); pointer(event, popup, false); }}/>;
+    })}
+  </div>, document.body);
+}
+
+export function NativeTray() {
+  const [state, setState] = useState<TrayState>({ icons: [], popups: [] });
+  const [anchor, setAnchor] = useState<Point>();
+  const [menu, setMenu] = useState<MenuState>();
+  const closeMenu = useCallback(() => setMenu(undefined), []);
+  const update = useRef<() => void>(() => {});
+  const interaction = useRef(0);
+  const dismiss = useCallback(() => { void rpc('tray', { action: 'dismiss' }).catch(() => {}); }, []);
+  useEffect(() => {
+    let running = true;
+    let reading = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      if (!running || reading) return;
+      reading = true;
+      clearTimeout(timer);
+      try {
+        const data = await rpc<TrayState>('tray', { action: 'list' });
+        if (running) setState(data);
+      } catch { /* Session expiry is handled by the client. */ }
+      finally {
+        reading = false;
+        if (running) timer = setTimeout(poll, Date.now() - interaction.current < 1500 ? 110 : 650);
+      }
+    }
+    update.current = () => void poll();
+    void poll();
+    return () => { running = false; clearTimeout(timer); };
+  }, []);
+
+  type TrayMenuEntry = 'divider' | { id: number; label: string; disabled: boolean; children?: TrayMenuEntry[] };
+  function invoke(id: string | number, title: string, button: number, element: HTMLElement) {
+    const bounds = element.getBoundingClientRect();
+    interaction.current = Date.now();
+    setAnchor({ x: bounds.left, y: bounds.top });
+    void rpc<{ menu: TrayMenuEntry[] } | null>('tray', { action: 'pointer', id, button }).then(result => {
+      update.current();
+      function commands(entries: TrayMenuEntry[]): MenuState['commands'] {
+        return entries.map(entry => entry === 'divider' ? entry : { label: entry.label, disabled: entry.disabled,
+          children: entry.children && commands(entry.children),
+          action: () => { void rpc('tray', { action: 'item', id, item: entry.id }).catch(() => {}); } });
+      }
+      if (result?.menu.length) setMenu({ x: bounds.left, y: bounds.top, title, commands: commands(result.menu) });
+    }, () => {});
+  }
+  const first = state.popups[0];
+  return <>
+    {state.icons.map(icon => <Button key={icon.id} className="tray-icon" title={icon.title} aria-label={icon.title}
+      onClick={event => invoke(icon.id, icon.title, 1, event.currentTarget)}
+      onAuxClick={event => { if (event.button === 1) invoke(icon.id, icon.title, 2, event.currentTarget); }} onContextMenu={event => {
+        event.preventDefault(); invoke(icon.id, icon.title, 3, event.currentTarget);
+      }}><Icon name="application" source={icon.icon} size={20}/></Button>)}
+    {anchor && first && <NativeOverlay popups={state.popups} scale={1}
+      origin={{ x: anchor.x - first.x, y: anchor.y - first.y - first.height }}
+      send={data => { if (data.button) interaction.current = Date.now();
+        void rpc('tray', { action: 'pointer', ...data }).catch(() => {}); }} dismiss={dismiss}/>}
+    <ContextMenu menu={menu} close={closeMenu}/>
+  </>;
+}

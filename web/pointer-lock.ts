@@ -1,0 +1,99 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { RefObject } from 'react';
+
+export function useNativePointerLock(canvas: RefObject<HTMLCanvasElement>, options: {
+  active: boolean; requested: boolean; onAcquire: () => void; onRelease: () => void;
+  onMove: (dx: number, dy: number) => void;
+}) {
+  const [locked, setLocked] = useState(false);
+  const [denied, setDenied] = useState(false);
+  const mode = useRef<'app' | 'manual'>();
+  const engaged = useRef(false);
+  const blocked = useRef(false);
+  const asking = useRef(false);
+  const lastGesture = useRef(-Infinity);
+  const current = useRef(options);
+  current.current = options;
+
+  const lock = useCallback((source: 'app' | 'manual') => {
+    const target = canvas.current;
+    if (!target || !current.current.active || asking.current || document.pointerLockElement) return;
+    if (!target.requestPointerLock) { setDenied(true); return; }
+    mode.current = source;
+    asking.current = true;
+    setDenied(false);
+    const failed = () => { asking.current = false; setDenied(true); };
+    try { void Promise.resolve(target.requestPointerLock()).catch(failed); }
+    catch { failed(); }
+  }, [canvas]);
+
+  const release = useCallback(() => {
+    if (canvas.current && document.pointerLockElement === canvas.current) document.exitPointerLock();
+  }, [canvas]);
+
+  useEffect(() => {
+    function change() {
+      const owns = !!canvas.current && document.pointerLockElement === canvas.current;
+      if (owns) {
+        asking.current = false;
+        engaged.current = true;
+        setLocked(true);
+        if (!current.current.active) { release(); return; }
+        setDenied(false);
+        current.current.onAcquire();
+      } else if (engaged.current) {
+        engaged.current = false;
+        blocked.current = true;
+        setLocked(false);
+        current.current.onRelease();
+      }
+    }
+    function failed() { if (asking.current) { asking.current = false; setDenied(true); } }
+    function move(event: MouseEvent) {
+      if (!engaged.current || document.pointerLockElement !== canvas.current) return;
+      const dx = Math.trunc(event.movementX), dy = Math.trunc(event.movementY);
+      if (dx || dy) current.current.onMove(dx, dy);
+    }
+    function toggle(event: KeyboardEvent) {
+      if (!canvas.current || event.code !== 'KeyM' || !event.ctrlKey || !event.altKey || event.metaKey) return;
+      if (document.pointerLockElement !== canvas.current && document.activeElement !== canvas.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.type !== 'keydown' || event.repeat) return;
+      if (document.pointerLockElement === canvas.current) release();
+      else lock('manual');
+    }
+    document.addEventListener('pointerlockchange', change);
+    document.addEventListener('pointerlockerror', failed);
+    document.addEventListener('mousemove', move);
+    document.addEventListener('keydown', toggle, true);
+    document.addEventListener('keyup', toggle, true);
+    return () => {
+      if (engaged.current) current.current.onRelease();
+      release();
+      document.removeEventListener('pointerlockchange', change);
+      document.removeEventListener('pointerlockerror', failed);
+      document.removeEventListener('mousemove', move);
+      document.removeEventListener('keydown', toggle, true);
+      document.removeEventListener('keyup', toggle, true);
+    };
+  }, [canvas, lock, release]);
+
+  useEffect(() => {
+    if (!options.requested) blocked.current = false;
+    if (!options.active || (!options.requested && mode.current === 'app')) { release(); return; }
+    if (options.requested && !blocked.current && !denied && document.activeElement === canvas.current &&
+      performance.now() - lastGesture.current < 4500 && navigator.userActivation?.isActive) lock('app');
+  }, [canvas, denied, lock, options.active, options.requested, release]);
+
+  function gesture(clicked = false) {
+    lastGesture.current = performance.now();
+    if (clicked) {
+      blocked.current = false;
+      if (current.current.requested) lock('app');
+    }
+  }
+
+  return { locked, denied, release, gesture, paused: () => blocked.current,
+    request: () => { canvas.current?.focus(); lock(current.current.requested ? 'app' : 'manual'); } };
+}

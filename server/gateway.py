@@ -1,0 +1,659 @@
+"""Unprivileged HTTP gateway for the desktop and per-login Unix workers."""
+
+import asyncio
+import base64
+from collections import deque
+import contextlib
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import ssl
+import time
+from urllib.parse import urlsplit
+
+from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
+from web_library import media_type
+from pacing import FPS_LIMIT
+from uploads import UPLOAD_CHUNK, UPLOAD_ID
+
+
+LIMIT = 8 * 1024 * 1024
+COOKIE = 'cld_session'
+ORIGIN = os.getenv('CLD_ORIGIN', 'https://localhost:8443').rstrip('/')
+ORIGINS = frozenset([ORIGIN, *(value.rstrip('/') for value in os.getenv('CLD_ADDITIONAL_ORIGINS', '').split())])
+SOCKET = os.getenv('CLD_SOCKET', '/run/cld-os/broker.sock')
+DIST = Path(os.getenv('CLD_DIST', '/usr/share/cld-os/web')).resolve()
+WEB_APPS = Path(os.getenv('CLD_WEB_APPS', '/etc/cld-os/web-apps.json'))
+STORE = os.getenv('CLD_STORE_URL', '').rstrip('/')
+if STORE:
+    store_url = urlsplit(STORE)
+    if (store_url.scheme != 'https' or not store_url.hostname or store_url.username or store_url.path or store_url.query or
+            store_url.fragment or any(store_url.netloc == urlsplit(origin).netloc for origin in ORIGINS)):
+        raise ValueError('CLD_STORE_URL must be a separate HTTPS origin')
+MAX_AGE = 12 * 60 * 60
+APP_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,62}')
+VERSION = re.compile(r'[0-9]{1,6}(?:\.[0-9]{1,6}){2}')
+
+
+@dataclass
+class Session:
+    reader: asyncio.StreamReader
+    writer: asyncio.StreamWriter
+    user: dict
+    expires: float = field(default_factory=lambda: time.monotonic() + MAX_AGE)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    streams: set = field(default_factory=set)
+
+    async def call(self, data):
+        async with self.lock:
+            try:
+                async with asyncio.timeout(20):
+                    response = await send(self.reader, self.writer, data)
+            except (TimeoutError, OSError, ValueError):
+                self.writer.close()
+                raise web.HTTPServiceUnavailable(text='Системный сеанс недоступен')
+        if 'error' in response:
+            raise web.HTTPBadRequest(text=response['error'])
+        return response['ok']
+
+
+async def send(reader, writer, data):
+    payload = json.dumps(data, ensure_ascii=False).encode() + b'\n'
+    if len(payload) > LIMIT:
+        raise web.HTTPRequestEntityTooLarge(max_size=LIMIT, actual_size=len(payload))
+    writer.write(payload)
+    await writer.drain()
+    return json.loads(await reader.readline())
+
+
+SESSIONS = {}
+GLOBAL_ATTEMPTS = deque()
+ACCOUNT_ATTEMPTS = {}
+LOGIN_SLOTS = asyncio.Semaphore(4)
+
+
+def expire():
+    for token, session in list(SESSIONS.items()):
+        if session.writer.is_closing() or session.expires <= time.monotonic():
+            SESSIONS.pop(token).writer.close()
+
+
+@web.middleware
+async def security(request, handler):
+    try:
+        if (request.method not in ('GET', 'HEAD') or request.headers.get('Upgrade', '').lower() == 'websocket'):
+            if request.headers.get('Origin') not in ORIGINS:
+                raise web.HTTPForbidden(text='Недоверенный источник запроса')
+        return await handler(request)
+    except web.HTTPException as exc:
+        # Failing before a websocket is upgraded still produces an ordinary HTTP error.
+        if exc.status < 400:
+            raise
+        return web.Response(status=exc.status, text=exc.text)
+
+
+async def headers(request, response):
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    response.headers['Content-Security-Policy'] = (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; connect-src 'self' " + ' '.join(
+            origin.replace('https:', 'wss:').replace('http:', 'ws:') for origin in sorted(ORIGINS)) +
+        "; font-src 'self' data:; frame-src https:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    )
+    if request.path.startswith('/api/') or request.path == '/':
+        response.headers['Cache-Control'] = 'no-store'
+
+
+async def login(request):
+    expire()
+    try:
+        data = await request.json()
+        name, password = data['username'], data['password']
+        if not isinstance(name, str) or not isinstance(password, str) or not 0 < len(name) <= 128:
+            raise ValueError
+        if not 0 < len(password.encode()) <= 1024 or '\0' in password:
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        raise web.HTTPBadRequest(text='Укажите имя пользователя и пароль')
+    now = time.monotonic()
+    while GLOBAL_ATTEMPTS and GLOBAL_ATTEMPTS[0] <= now - 60:
+        GLOBAL_ATTEMPTS.popleft()
+    for account, attempts in list(ACCOUNT_ATTEMPTS.items()):
+        while attempts and attempts[0] <= now - 60:
+            attempts.popleft()
+        if not attempts:
+            del ACCOUNT_ATTEMPTS[account]
+    if len(GLOBAL_ATTEMPTS) >= 40 or len(SESSIONS) >= 24:
+        raise web.HTTPTooManyRequests(text='Слишком много попыток или открытых сеансов')
+    attempts = ACCOUNT_ATTEMPTS.setdefault(name, deque())
+    if len(attempts) >= 5:
+        raise web.HTTPTooManyRequests(text='Повторите вход через минуту')
+    attempts.append(now)
+    GLOBAL_ATTEMPTS.append(now)
+
+    writer = None
+    try:
+        async with LOGIN_SLOTS, asyncio.timeout(18):
+            reader, writer = await asyncio.open_unix_connection(SOCKET, limit=LIMIT + 1)
+            result = await send(reader, writer, {'username': name, 'password': password})
+        if 'error' in result:
+            raise web.HTTPUnauthorized(text=result['error'])
+        old_token = request.cookies.get(COOKIE)
+        if old_token in SESSIONS:
+            SESSIONS.pop(old_token).writer.close()
+        token = secrets.token_urlsafe(32)
+        identity = {**result['ok'], 'workspace': secrets.token_urlsafe(16)}
+        SESSIONS[token] = Session(reader, writer, identity)
+        writer = None
+        response = web.json_response(identity)
+        response.set_cookie(COOKIE, token, httponly=True, secure=ORIGIN.startswith('https:'),
+                            samesite='Strict', max_age=MAX_AGE, path='/')
+        return response
+    except (TimeoutError, OSError, ValueError):
+        raise web.HTTPServiceUnavailable(text='Служба входа недоступна')
+    finally:
+        if writer:
+            writer.close()
+
+
+def session_for(request):
+    expire()
+    session = SESSIONS.get(request.cookies.get(COOKIE))
+    if not session:
+        raise web.HTTPUnauthorized(text='Войдите в систему')
+    return session
+
+
+async def me(request):
+    return web.json_response(session_for(request).user)
+
+
+async def logout(request):
+    token = request.cookies.get(COOKIE)
+    if token in SESSIONS:
+        SESSIONS.pop(token).writer.close()
+    response = web.json_response(None)
+    response.del_cookie(COOKIE, path='/')
+    return response
+
+
+async def rpc(request):
+    session = session_for(request)
+    try:
+        data = await request.json()
+        if not isinstance(data, dict):
+            raise ValueError
+    except ValueError:
+        raise web.HTTPBadRequest(text='Некорректный запрос')
+    if data.get('operation') == 'media' and data.get('action') == 'default':
+        return web.json_response(await default_media(session, data.get('path')))
+    if data.get('operation') in ('audio', 'library') or (data.get('operation') == 'media' and data.get('action') not in ('open', 'release')):
+        raise web.HTTPBadRequest(text='Недопустимая операция')
+    if data.get('operation') == 'upload' and data.get('action') not in ('start', 'finish', 'cancel'):
+        raise web.HTTPBadRequest(text='Недопустимая операция загрузки')
+    result = await asyncio.shield(session.call(data))
+    if data.get('operation') == 'apps':
+        result.extend(web_applications())
+        if STORE:
+            result.extend(await installed_apps(session))
+        result.sort(key=lambda app: app['name'].casefold())
+    return web.json_response(result)
+
+
+async def upload_chunk(request):
+    session = session_for(request)
+    identifier = request.match_info['identifier']
+    offset = request.headers.get('X-Upload-Offset', '')
+    if not UPLOAD_ID.fullmatch(identifier) or not offset.isascii() or not offset.isdecimal() or len(offset) > 20:
+        raise web.HTTPBadRequest(text='Некорректная часть загружаемого файла')
+    if request.content_length and request.content_length > UPLOAD_CHUNK:
+        raise web.HTTPRequestEntityTooLarge(max_size=UPLOAD_CHUNK, actual_size=request.content_length)
+    data = await request.read()
+    if len(data) > UPLOAD_CHUNK:
+        raise web.HTTPRequestEntityTooLarge(max_size=UPLOAD_CHUNK, actual_size=len(data))
+    result = await asyncio.shield(session.call({'operation': 'upload', 'action': 'chunk', 'id': identifier,
+                                               'offset': int(offset), 'content': base64.b64encode(data).decode('ascii')}))
+    return web.json_response(result)
+
+
+def app_record(raw):
+    if not isinstance(raw, dict):
+        raise ValueError('invalid app')
+    identifier, version, name, description = (raw.get(key) for key in ('id', 'version', 'name', 'description'))
+    if not (all(isinstance(value, str) for value in (identifier, version, name, description)) and
+            APP_ID.fullmatch(identifier) and VERSION.fullmatch(version) and 0 < len(name) <= 100 and len(description) <= 500):
+        raise ValueError('invalid app metadata')
+    return {'id': identifier, 'version': version, 'name': name, 'description': description}
+
+
+async def installed_apps(session):
+    records = await asyncio.shield(session.call({'operation': 'library', 'action': 'list'}))
+    valid = []
+    for raw in records:
+        with contextlib.suppress(ValueError):
+            app = app_record(raw)
+            identifier, version = app['id'], app['version']
+            valid.append({**app, 'id': f'store:{identifier}', 'terminal': False, 'store': True,
+                          'url': f'{STORE}/apps/{identifier}/{version}/index.html'})
+    return valid
+
+
+async def default_media(session, path):
+    if not STORE or not isinstance(path, str) or not path.startswith('/') or not media_type(path):
+        return None
+    player = next((app for app in await installed_apps(session) if app['id'] == 'store:media-player'), None)
+    if player:
+        with contextlib.suppress(web.HTTPBadRequest):
+            file = await asyncio.shield(session.call({'operation': 'media', 'action': 'open', 'path': path}))
+            return {'app': player, 'file': file}
+    return None
+
+
+async def store_catalog():
+    try:
+        async with ClientSession(timeout=ClientTimeout(total=7)) as client:
+            async with client.get(f'{STORE}/v1/apps', allow_redirects=False) as response:
+                if response.status != 200:
+                    raise ValueError('store request failed')
+                if response.content_length and response.content_length > 524288:
+                    raise ValueError('catalog exceeds limit')
+                chunks = bytearray()
+                async for part in response.content.iter_chunked(32768):
+                    chunks.extend(part)
+                    if len(chunks) > 524288:
+                        raise ValueError('catalog exceeds limit')
+                records = json.loads(chunks)['apps']
+                if not isinstance(records, list) or len(records) > 1000:
+                    raise ValueError('invalid catalog')
+                return [app_record(record) for record in records]
+    except (ClientError, TimeoutError, ValueError, KeyError, TypeError):
+        raise web.HTTPBadGateway(text='Магазин приложений недоступен')
+
+
+async def store(request):
+    session = session_for(request)
+    if not STORE:
+        raise web.HTTPServiceUnavailable(text='Магазин приложений не настроен')
+    if request.method == 'POST':
+        try:
+            data = await request.json()
+            identifier = data['id']
+            if not isinstance(identifier, str) or not APP_ID.fullmatch(identifier):
+                raise ValueError
+            if data['action'] == 'remove':
+                await asyncio.shield(session.call({'operation': 'library', 'action': 'remove', 'id': identifier}))
+            elif data['action'] == 'install':
+                catalog = await store_catalog()
+                app = next((app for app in catalog if app['id'] == identifier and app['version'] == data.get('version')), None)
+                if app is None:
+                    raise web.HTTPConflict(text='Доступна другая версия. Обновите каталог.')
+                await asyncio.shield(session.call({'operation': 'library', 'action': 'install', 'app': app}))
+            else:
+                raise ValueError
+        except (ValueError, TypeError, KeyError):
+            raise web.HTTPBadRequest(text='Некорректная операция магазина')
+        return web.json_response(await installed_apps(session))
+    installed = await installed_apps(session)
+    return web.json_response({'available': await store_catalog(), 'installed': installed, 'origin': STORE})
+
+
+async def media(request):
+    session = session_for(request)
+    identifier = request.match_info['identifier']
+    if not re.fullmatch(r'[A-Za-z0-9_-]{32}', identifier):
+        raise web.HTTPNotFound()
+    try:
+        async with asyncio.timeout(65):
+            while True:
+                if request.transport is None or request.transport.is_closing():
+                    return web.Response(status=499)
+                info = await asyncio.shield(session.call({'operation': 'media', 'action': 'info', 'id': identifier}))
+                if not info.get('pending'):
+                    break
+                await asyncio.sleep(.15)
+    except web.HTTPBadRequest:
+        raise web.HTTPNotFound()
+    except TimeoutError:
+        raise web.HTTPServiceUnavailable(text='Не удалось подготовить медиафайл')
+    size = info['size']
+    start, stop, status = 0, size, 200
+    if 'Range' in request.headers:
+        try:
+            requested = request.http_range
+            if requested.start is not None:
+                start = max(0, size + requested.start) if requested.start < 0 else requested.start
+            if requested.stop is not None:
+                stop = min(size, requested.stop)
+            if not 0 <= start < stop <= size:
+                raise ValueError
+        except (ValueError, OverflowError):
+            raise web.HTTPRequestRangeNotSatisfiable(headers={'Content-Range': f'bytes */{size}'})
+        status = 206
+    response = web.StreamResponse(status=status, headers={'Accept-Ranges': 'bytes', 'Content-Type': info['type'],
+        'Content-Length': str(stop - start), 'Cross-Origin-Resource-Policy': 'same-site'})
+    if status == 206:
+        response.headers['Content-Range'] = f'bytes {start}-{stop - 1}/{size}'
+    await response.prepare(request)
+    if request.method == 'GET':
+        while start < stop and not session.writer.is_closing():
+            try:
+                block = await asyncio.shield(session.call({'operation': 'media', 'action': 'read', 'id': identifier,
+                                                           'offset': start, 'length': min(stop - start, 262144)}))
+                contents = base64.b64decode(block)
+                if not contents:
+                    break
+                await response.write(contents)
+                start += len(contents)
+            except (OSError, web.HTTPException):
+                break
+        if start != stop:
+            response.force_close()
+    return response
+
+
+def web_applications():
+    try:
+        with WEB_APPS.open(encoding='utf-8') as stream:
+            records = json.load(stream)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        raise web.HTTPBadRequest(text='Не удалось прочитать каталог веб-приложений')
+    if not isinstance(records, list):
+        raise web.HTTPBadRequest(text='Каталог веб-приложений должен содержать список')
+    shells = [urlsplit(origin) for origin in ORIGINS]
+    result = []
+    for index, record in enumerate(records):
+        try:
+            address = urlsplit(record['url'])
+            name = record['name']
+            same_origin = any(address.hostname == shell.hostname and (address.port or 443) == (shell.port or 443)
+                              for shell in shells)
+            if address.scheme != 'https' or not address.hostname or address.username or same_origin:
+                raise ValueError
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError
+            result.append({'id': f'web:{index}', 'name': name, 'description': address.hostname,
+                           'terminal': False, 'url': address.geturl()})
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise web.HTTPBadRequest(text=f'Некорректное веб-приложение в позиции {index + 1}')
+    return result
+
+
+async def stream(request):
+    session = session_for(request)
+    operation = request.match_info['kind']
+    identifier = request.match_info['identifier']
+    slot = (operation, identifier)
+    if (operation not in ('frame', 'terminal', 'audio') or len(identifier) > 32 or not identifier.isascii()
+            or (operation == 'audio' and identifier != 'mix')):
+        raise web.HTTPBadRequest(text='Некорректный поток')
+    if slot in session.streams or len(session.streams) >= 16:
+        raise web.HTTPConflict(text='Поток уже открыт или превышен лимит')
+    session.streams.add(slot)
+    ws = web.WebSocketResponse(heartbeat=20, max_msg_size=300000, compress=operation == 'terminal')
+    wake = asyncio.Event()
+    priority = False
+    patches = operation == 'frame' and request.query.get('patch') == '1'
+    video = operation == 'frame' and request.query.get('video') == '1'
+    acknowledgements = operation == 'frame' and request.query.get('ack') == '1'
+    in_flight = deque()
+    bytes_in_flight = 0
+    sent = 0
+    controls = asyncio.Queue(maxsize=64)
+    pending_motion = None
+    keyframe = False
+    sound_reader = sound_writer = None
+    audio_codec = 'opus' if request.query.get('codec') == 'opus' else 'pcm'
+
+    async def output():
+        nonlocal keyframe, sent, bytes_in_flight
+        version = None
+        popups = []
+        loop = asyncio.get_running_loop()
+        last_frame = -float('inf')
+        while not ws.closed and not session.writer.is_closing() and time.monotonic() < session.expires:
+            if sound_reader is not None:
+                try:
+                    async with asyncio.timeout(5):
+                        length = int.from_bytes(await sound_reader.readexactly(2), 'big')
+                        if length > 3840:
+                            raise ValueError('Invalid audio block')
+                        if length:
+                            await ws.send_bytes(await sound_reader.readexactly(length))
+                        elif request.query.get('version') == '2':
+                            await ws.send_json({'reset': True})
+                except (asyncio.IncompleteReadError, TimeoutError):
+                    await ws.send_json({'error': 'Поток звука отключён'})
+                    break
+                continue
+            frame_start = loop.time()
+            wake.clear()
+            if acknowledgements and (bytes_in_flight >= 384 * 1024 or len(in_flight) >= 12):
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(wake.wait(), .25)
+                continue
+            if keyframe:
+                version = None
+                keyframe = False
+            sample = {'operation': operation, 'action': 'read', 'id': identifier, 'known': version, 'patches': patches,
+                      'video': video and priority}
+            data = await asyncio.shield(session.call(sample))
+            if operation == 'frame' and priority:
+                while data.get('pending') and loop.time() - frame_start < .010:
+                    await asyncio.sleep(.002)
+                    data = await asyncio.shield(session.call(sample))
+            if operation == 'terminal':
+                if data['data']:
+                    await ws.send_bytes(base64.b64decode(data['data']))
+                if data['closed']:
+                    await ws.send_json({'closed': True})
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                if data['popups'] != popups:
+                    popups = data['popups']
+                    await ws.send_json({'popups': popups})
+                version = data['version']
+                if data['data']:
+                    delay = last_frame + 1 / FPS_LIMIT - loop.time()
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+                    frame = base64.b64decode(data['data'])
+                    if acknowledgements:
+                        sent += 1
+                        bytes_in_flight += len(frame)
+                        in_flight.append((sent, len(frame)))
+                    last_frame = loop.time()
+                    await ws.send_bytes(frame)
+                while True:
+                    interval = 1 / FPS_LIMIT if priority else 1 / (8 if acknowledgements else 15)
+                    remaining = frame_start + interval - loop.time()
+                    if remaining <= 0:
+                        break
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(wake.wait(), remaining)
+                    wake.clear()
+
+    async def inputs():
+        nonlocal priority, keyframe, bytes_in_flight, pending_motion
+        async for message in ws:
+            if message.type == WSMsgType.TEXT and operation != 'audio':
+                try:
+                    payload = json.loads(message.data)
+                    action = payload['action']
+                    if acknowledgements and action == 'ack':
+                        sequence = payload.get('sequence')
+                        if type(sequence) is int and 0 < sequence <= sent:
+                            waiting = bytes_in_flight >= 384 * 1024 or len(in_flight) >= 12
+                            while in_flight and in_flight[0][0] <= sequence:
+                                bytes_in_flight -= in_flight.popleft()[1]
+                            if waiting:
+                                wake.set()
+                        continue
+                    if patches and action == 'keyframe':
+                        keyframe = True
+                        wake.set()
+                        continue
+                    if operation == 'frame' and action == 'priority':
+                        priority = payload.get('active') is True
+                        wake.set()
+                        continue
+                    allowed = ('write', 'resize') if operation == 'terminal' else (
+                        'pointer', 'relative-pointer', 'capture-end', 'key', 'focus', 'blur', 'resize', 'paste', 'dismiss')
+                    if action not in allowed:
+                        continue
+                    motion = action in ('pointer', 'relative-pointer') and not payload.get('button')
+                    if action == 'relative-pointer' and any(type(payload.get(axis, 0)) is not int or abs(payload.get(axis, 0)) > 32767
+                                                            for axis in ('dx', 'dy')):
+                        continue
+                    if motion and pending_motion is not None:
+                        if action == pending_motion['action']:
+                            if action == 'relative-pointer':
+                                for axis in ('dx', 'dy'):
+                                    pending_motion[axis] = max(-32767, min(32767, pending_motion.get(axis, 0) + payload.get(axis, 0)))
+                            else:
+                                pending_motion.update(payload)
+                            continue
+                    if motion and controls.full():
+                        continue
+                    pending_motion = None
+                    await controls.put(payload)
+                    if motion:
+                        pending_motion = payload
+                except (ValueError, KeyError, TypeError):
+                    continue
+
+    async def apply_input():
+        nonlocal pending_motion
+        while True:
+            payload = await controls.get()
+            if pending_motion is payload:
+                pending_motion = None
+            with contextlib.suppress(web.HTTPBadRequest):
+                await asyncio.shield(session.call({**payload, 'operation': 'window' if operation == 'frame' else operation,
+                                                   'id': identifier}))
+                if operation == 'frame' and (payload['action'] not in ('pointer', 'relative-pointer') or payload.get('button')):
+                    wake.set()
+
+    tasks = []
+    audio_open = False
+    try:
+        await ws.prepare(request)
+        if operation == 'audio':
+            try:
+                address = await asyncio.shield(session.call({'operation': 'audio', 'action': 'open', 'codec': audio_codec}))
+                audio_open = True
+                if not isinstance(address, str) or not address.startswith('cld-audio-') or len(address) != 50:
+                    raise ValueError('Invalid audio endpoint')
+                sound_reader, sound_writer = await asyncio.open_unix_connection('\0' + address, limit=8192)
+            except (web.HTTPException, OSError, ValueError) as exc:
+                await ws.send_json({'error': getattr(exc, 'text', 'Поток звука отключён')})
+                return ws
+        tasks = [asyncio.create_task(output()), asyncio.create_task(inputs())]
+        if operation != 'audio':
+            tasks.append(asyncio.create_task(apply_input()))
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            if failure := task.exception():
+                with contextlib.suppress(ConnectionError):
+                    await ws.send_json({'error': getattr(failure, 'text', 'Поток недоступен')})
+        return ws
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if sound_writer:
+            sound_writer.close()
+        if audio_open and not session.writer.is_closing():
+            with contextlib.suppress(web.HTTPException):
+                await asyncio.shield(session.call({'operation': 'audio', 'action': 'close'}))
+        if operation == 'frame' and not session.writer.is_closing():
+            with contextlib.suppress(web.HTTPException):
+                await asyncio.shield(session.call({'operation': 'window', 'action': 'blur', 'id': identifier}))
+                if video:
+                    await asyncio.shield(session.call({'operation': 'frame', 'action': 'release', 'id': identifier}))
+        session.streams.discard(slot)
+        await ws.close()
+
+
+async def health(request):
+    return web.json_response({'gateway': 'ok', 'broker_socket': Path(SOCKET).is_socket()})
+
+
+async def font(request):
+    session = session_for(request)
+    identifier = request.match_info['identifier']
+    if len(identifier) != 24 or any(ch not in '0123456789abcdef' for ch in identifier):
+        raise web.HTTPNotFound()
+    info = await asyncio.shield(session.call({'operation': 'fonts', 'action': 'info', 'id': identifier}))
+    response = web.StreamResponse(headers={'Content-Type': info['type'], 'Content-Length': str(info['size'])})
+    await response.prepare(request)
+    offset = 0
+    try:
+        while offset < info['size']:
+            contents = base64.b64decode(await asyncio.shield(session.call(
+                {'operation': 'fonts', 'action': 'read', 'id': identifier, 'offset': offset})))
+            if not contents:
+                response.force_close()
+                break
+            await response.write(contents)
+            offset += len(contents)
+    except (ConnectionError, web.HTTPException):
+        response.force_close()
+    return response
+
+
+async def index(request):
+    return web.FileResponse(DIST / 'index.html')
+
+
+async def cleanup(app):
+    async def reap():
+        while True:
+            await asyncio.sleep(25)
+            expire()
+
+    task = asyncio.create_task(reap())
+    yield
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    for session in SESSIONS.values():
+        session.writer.close()
+
+
+if __name__ == '__main__':
+    bind = os.getenv('CLD_BIND', '127.0.0.1')
+    origin = urlsplit(ORIGIN)
+    if os.getuid() == 0 or origin.path or not origin.netloc or origin.username:
+        raise SystemExit('Configure an unprivileged gateway and a valid CLD_ORIGIN')
+    if origin.scheme != 'https' and not (os.getenv('CLD_TEST_HTTP') == '1' and origin.scheme == 'http'
+                                         and origin.hostname in ('localhost', '127.0.0.1')):
+        raise SystemExit('CLD_ORIGIN must use HTTPS')
+    for extra in ORIGINS - {ORIGIN}:
+        address = urlsplit(extra)
+        if address.scheme != 'https' or not address.hostname or address.username or address.password or any(
+                (address.path, address.query, address.fragment)):
+            raise SystemExit('CLD_ADDITIONAL_ORIGINS must contain HTTPS origins')
+    context = None
+    if cert := os.getenv('CLD_TLS_CERT'):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(cert, os.environ['CLD_TLS_KEY'])
+    if context is None and bind not in ('127.0.0.1', '::1') and os.getenv('CLD_TEST_HTTP') != '1':
+        raise SystemExit('A non-loopback listener requires a TLS certificate')
+    app = web.Application(middlewares=[security], client_max_size=LIMIT)
+    app.on_response_prepare.append(headers)
+    app.cleanup_ctx.append(cleanup)
+    app.add_routes([web.get('/', index), web.get('/health', health), web.get('/api/me', me),
+                    web.post('/api/login', login), web.post('/api/logout', logout), web.post('/api/rpc', rpc),
+                    web.post('/api/upload/{identifier}', upload_chunk),
+                    web.get('/api/font/{identifier}', font), web.get('/api/media/{identifier}', media),
+                    web.get('/api/store', store), web.post('/api/store', store),
+                    web.get('/api/stream/{kind}/{identifier}', stream), web.static('/assets', DIST / 'assets')])
+    web.run_app(app, host=bind, port=int(os.getenv('CLD_PORT', '8080')), ssl_context=context, access_log=None)

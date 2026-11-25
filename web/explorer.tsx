@@ -1,0 +1,380 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ProgressBar } from '@react95/core/ProgressBar';
+import type { DragEvent, MouseEvent, PointerEvent } from 'react';
+import { errorText, rpc, uploadFile } from './api';
+import type { FileEntry } from './api';
+import { ContextMenu } from './context-menu';
+import type { MenuItem, MenuState } from './context-menu';
+import { Button, Frame, TextInput } from './design';
+import { DesktopDialog } from './dialog';
+import type { DialogRequest } from './dialog';
+import { Icon, fileIcon } from './icons';
+import { useUi } from './preferences';
+import { selectionModifier, useSelection } from './selection';
+import { beginShortcutDrag } from './desktop-shortcuts';
+import type { ShortcutTarget } from './desktop-shortcuts';
+
+const parent = (path: string) => path.replace(/\/*$/, '').replace(/\/[^/]+$/, '') || '/';
+type Transfer = { name: string; total: number; fraction: number; stage: 'sending' | 'writing' | 'done' | 'error'; error?: string };
+export type Chooser = { id: string; title: string; folder?: string; directory?: boolean; multiple?: boolean; save?: boolean;
+  name?: string; accept?: string; filters?: [string, [number, string][]][]; filterIndex?: number; media?: boolean };
+type Picker = Chooser & { choose: (paths: string[], filterIndex: number, replace: boolean) => Promise<void>; cancel: () => void };
+
+export function FilePicker({ home, picker }: { home: string; picker: Picker }) {
+  return <DesktopDialog close={picker.cancel} request={{ title: picker.title || 'Открыть файл', hideActions: true,
+    children: <Files key={picker.id} home={home} picker={picker}/> }}/>;
+}
+
+function filterPattern(pattern: string) {
+  const source = pattern.split(/([*?])/).map(part => part === '*' ? '.*' : part === '?' ? '.' :
+    part.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')).join('');
+  return new RegExp(`^${source}$`, 'i');
+}
+
+export function Files({ home, picker, onShortcut, onOpen, location }: {
+  home: string; picker?: Picker; onShortcut?: (targets: ShortcutTarget[]) => void; onOpen?: (path: string) => Promise<void>;
+  location?: { path: string };
+}) {
+  const { t, preferences, update } = useUi();
+  const formatSize = (size: number) => `${new Intl.NumberFormat(preferences.language).format(size)} ${t('байт')}`;
+  const [path, setPath] = useState(location?.path ?? picker?.folder ?? home);
+  const [address, setAddress] = useState(path);
+  const [previous, setPrevious] = useState<string[]>([]);
+  const [revision, setRevision] = useState(0);
+  const [listing, setListing] = useState<{ path: string; revision: number; entries: FileEntry[] }>();
+  const listed = listing?.path === path && listing.revision === revision;
+  const entries = listed ? listing.entries : [];
+  const [filterIndex, setFilter] = useState(picker?.filterIndex ?? 0);
+  const [fileName, setFileName] = useState(picker?.name ?? '');
+  const [choosing, setChoosing] = useState(false);
+  const rules = picker?.filters?.[filterIndex]?.[1].map(([type, pattern]) => [type, filterPattern(pattern)] as const);
+  const visible = picker ? entries.filter(entry => entry.directory || (!picker.directory &&
+    (!picker.media || /^(audio|video)\//.test(entry.mime ?? '')) && (!rules?.length || rules.some(([type, pattern]) =>
+      pattern.test(type === 1 ? entry.mime ?? '' : entry.name))))) : entries;
+  const selection = useSelection(visible.map(entry => entry.path));
+  const { replace } = selection;
+  const selected = visible.filter(entry => selection.selected.has(entry.path));
+  const shortcuts = (files: FileEntry[]): ShortcutTarget[] => files.filter(file => !file.directory)
+    .map(file => ({ kind: 'file', target: file.path, label: file.name }));
+  const [notice, setNotice] = useState('');
+  const details = preferences.explorer === 'details';
+  const setDetails = (value: boolean) => update({ explorer: value ? 'details' : 'icons' });
+  const [menu, setMenu] = useState<MenuState>();
+  const [dialog, setDialog] = useState<DialogRequest>();
+  const [transfer, setTransfer] = useState<Transfer>();
+  const controller = useRef<AbortController>();
+  const [clipboard, setClipboard] = useState<{ files: FileEntry[]; cut: boolean }>();
+  const runningBatch = useRef(false);
+  const closeMenu = useCallback(() => setMenu(undefined), []);
+  const refresh = () => setRevision(value => value + 1);
+  useEffect(() => () => controller.current?.abort(), []);
+  useEffect(() => { if (location) navigate(location.path); }, [location]);
+
+  useEffect(() => {
+    let active = true;
+    replace([]);
+    rpc<FileEntry[]>('files', { action: 'list', path, picker: Boolean(picker) }).then(result => {
+      if (active) setListing({ path, revision, entries: result });
+    }, error => { if (active) setNotice(errorText(error)); });
+    return () => { active = false; };
+  }, [path, revision, replace]);
+
+  function navigate(target: string) {
+    if (target === path) return;
+    setNotice('');
+    setPrevious(items => [...items.slice(-49), path]);
+    setPath(target);
+    setAddress(target);
+  }
+  function back() {
+    const last = previous.at(-1);
+    if (!last) return;
+    setNotice('');
+    setPrevious(previous.slice(0, -1));
+    setPath(last);
+    setAddress(last);
+  }
+  const join = (name: string) => `${path.replace(/\/$/, '')}/${name}`;
+  async function mutate(action: string, target: string, args: object = {}) {
+    setNotice('');
+    try { await rpc('files', { action, path: target, ...args }); refresh(); return true; }
+    catch (error) { setNotice(errorText(error)); return false; }
+  }
+  async function download(entry: FileEntry) {
+    try {
+      const data = await rpc<string>('files', { action: 'read', path: entry.path });
+      const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(data), char => char.charCodeAt(0))]));
+      const link = document.createElement('a');
+      link.href = url; link.download = entry.name; link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) { setNotice(errorText(error)); }
+  }
+  function open(entry: FileEntry) {
+    if (entry.directory) navigate(entry.path);
+    else if (picker) pick([entry]);
+    else void onOpen?.(entry.path).catch(error => setNotice(errorText(error)));
+  }
+  function pick(files = selected) {
+    if (!picker || choosing || (picker.save && !listed)) return;
+    let targets = files.filter(entry => Boolean(picker.directory) === entry.directory).map(entry => entry.path);
+    if (picker.directory && !targets.length) targets = [path];
+    if (picker.save) {
+      const name = files.length === 1 && !files[0].directory ? files[0].name : fileName;
+      if (!name || name === '.' || name === '..' || /[\/\0]/.test(name)) { setNotice('Недопустимое имя'); return; }
+      targets = [join(name)];
+      if (entries.some(entry => entry.name === name)) {
+        setDialog({ title: 'Сохранение файла', message: `${t('Заменить существующий файл?')} ${name}`, confirmText: 'Заменить',
+          confirm: () => void commit(targets, true) });
+        return;
+      }
+    }
+    if (!targets.length) { setNotice('Выберите файл или папку'); return; }
+    void commit(picker.multiple ? targets : targets.slice(0, 1));
+  }
+  async function commit(targets: string[], replace = false) {
+    setChoosing(true);
+    try { await picker?.choose(targets, filterIndex, replace); }
+    catch (error) { setNotice(errorText(error)); if (picker?.save) refresh(); }
+    finally { setChoosing(false); }
+  }
+  function requestName(title: string, initial: string, applyName: (name: string) => void) {
+    setDialog({ title, label: 'Имя', initial, confirm: name => {
+      if (!name || name === '.' || name === '..' || name.includes('/')) setNotice('Недопустимое имя');
+      else applyName(name);
+    } });
+  }
+  function upload() {
+    setDialog({ title: 'Загрузка файла', children: <Frame className="upload-drop"
+      onDragOver={(event: DragEvent<HTMLDivElement>) => event.preventDefault()}
+      onDrop={(event: DragEvent<HTMLDivElement>) => {
+        event.preventDefault();
+        const file = event.dataTransfer.files[0];
+        if (!file) return;
+        setDialog(undefined);
+        if (!file.name || ['.', '..'].includes(file.name) || file.name.includes('/')) { setNotice('Недопустимое имя файла'); return; }
+        void sendFile(file);
+      }}>{t('Перетащите файл сюда')}</Frame> });
+  }
+  async function sendFile(file: File) {
+    controller.current?.abort();
+    const current = new AbortController();
+    controller.current = current;
+    setTransfer({ name: file.name, total: file.size, fraction: 0, stage: 'sending' });
+    function update(change: Partial<Transfer>) {
+      if (controller.current === current) setTransfer(transfer => transfer && { ...transfer, ...change });
+    }
+    try {
+      await uploadFile(join(file.name), file, fraction => update({ fraction, stage: fraction === 1 ? 'writing' : 'sending' }), current.signal);
+      update({ stage: 'done', fraction: 1 });
+      refresh();
+    } catch (error) {
+      if (!current.signal.aborted) update({ stage: 'error', error: errorText(error) });
+    }
+  }
+  function closeTransfer() {
+    controller.current?.abort();
+    controller.current = undefined;
+    setTransfer(undefined);
+  }
+  async function applyFiles(files: FileEntry[], operation: (entry: FileEntry) => Promise<unknown>,
+    finished?: (failed: FileEntry[]) => void) {
+    if (runningBatch.current) return;
+    runningBatch.current = true;
+    setNotice('');
+    const failures: FileEntry[] = [];
+    let firstError = '';
+    try {
+      for (const entry of files) {
+        try { await operation(entry); }
+        catch (error) {
+          failures.push(entry);
+          if (!firstError) firstError = `${entry.name}: ${errorText(error)}`;
+        }
+      }
+      finished?.(failures);
+      if (failures.length < files.length) refresh();
+      if (failures.length) setNotice(files.length === 1 ? firstError : `${t('Не удалось обработать:')} ${failures.length}/${files.length}. ${firstError}`);
+    } finally { runningBatch.current = false; }
+  }
+  function paste(directory = path) {
+    if (!clipboard) return;
+    void applyFiles(clipboard.files, entry => rpc('files', { action: clipboard.cut ? 'rename' : 'copy', path: entry.path,
+      destination: `${directory.replace(/\/$/, '')}/${entry.name}` }), failed => {
+      if (clipboard.cut) setClipboard(current => current === clipboard ? (failed.length ? { ...clipboard, files: failed } : undefined) : current);
+    });
+  }
+  function rename(entry: FileEntry) {
+    requestName('Переименовать', entry.name, name => {
+      if (name !== entry.name) void mutate('rename', entry.path, { destination: join(name) });
+    });
+  }
+  function remove(files: FileEntry[]) {
+    setDialog({ title: 'Удаление', message: files.length === 1 ? `Удалить «${files[0].name}»?` : `${t('Удалить выбранные элементы?')} (${files.length})`,
+      confirmText: 'Удалить', confirm: () => void applyFiles(files, entry => rpc('files', { action: 'delete', path: entry.path })) });
+  }
+  function permissions(entry: FileEntry) {
+    setDialog({ title: 'Свойства', message: `${entry.name} · ${entry.directory ? 'Папка' : formatSize(entry.size)} · ${entry.mode}`,
+      label: 'Режим доступа', initial: [...entry.mode.slice(1, 10).matchAll(/.../g)].map(([triad]) =>
+        (Number(triad[0] === 'r') * 4 + Number(triad[1] === 'w') * 2 + Number(triad[2] !== '-')).toString()).join(''),
+      confirm: mode => void mutate('chmod', entry.path, { mode }) });
+  }
+
+  const create: MenuItem = { label: 'Новая папка', icon: <Icon name="folder" size={16}/>,
+    action: () => requestName('Новая папка', '', name => void mutate('mkdir', join(name))) };
+  const pasteHere: MenuItem = { label: 'Вставить', icon: <Icon name="paste" size={16}/>, disabled: !clipboard, action: () => paste() };
+  const uploadFileMenu: MenuItem = { label: 'Загрузить файл', icon: <Icon name="upload" size={16}/>, action: upload };
+  const views: MenuItem[] = [
+    { label: 'Крупные значки', disabled: !details, action: () => setDetails(false) },
+    { label: 'Таблица', disabled: details, action: () => setDetails(true) },
+    { label: 'Обновить', icon: <Icon name="refresh" size={16}/>, action: refresh },
+  ];
+  const canCopy = (files: FileEntry[]) => !!files.length && files.every(entry => !entry.directory);
+  const clipboardCommands = (files: FileEntry[]): MenuItem[] => [
+    { label: 'Вырезать', icon: <Icon name="cut" size={16}/>, disabled: !files.length, action: () => setClipboard({ files, cut: true }) },
+    { label: 'Копировать', icon: <Icon name="copy" size={16}/>, disabled: !canCopy(files), action: () => setClipboard({ files, cut: false }) },
+  ];
+  const selectedTitle = (files: FileEntry[]) => files.length > 1 ? `${t('Выбрано:')} ${files.length}` : files[0]?.name || 'Папка';
+  function entryMenu(files: FileEntry[]): MenuState['commands'] {
+    if (!files.length) return [create, uploadFileMenu, pasteHere, 'divider', ...views];
+    const entry = files[0];
+    const targets = shortcuts(files);
+    const shortcut = onShortcut && targets.length ? [{ label: 'Создать ярлык на рабочем столе', icon: <Icon name="shortcut" size={16}/>,
+      action: () => onShortcut(targets) }] : [];
+    const removeEntry = { label: 'Удалить', icon: <Icon name="remove" size={16}/>, action: () => remove(files) };
+    if (files.length > 1) return [...clipboardCommands(files), ...shortcut, 'divider', removeEntry];
+    return [
+      { label: 'Открыть', action: () => open(entry), icon: <Icon name={entry.directory ? 'folderOpen' : fileIcon(entry.name)} size={16}/> },
+      { label: 'Скачать', icon: <Icon name="download" size={16}/>, disabled: entry.directory, action: () => void download(entry) },
+      ...shortcut,
+      'divider',
+      ...clipboardCommands(files),
+      { ...pasteHere, disabled: !clipboard || !entry.directory, action: () => paste(entry.path) },
+      'divider',
+      removeEntry,
+      { label: 'Переименовать', icon: <Icon name="rename" size={16}/>, action: () => rename(entry) },
+      { label: 'Свойства', icon: <Icon name="properties" size={16}/>, action: () => permissions(entry) },
+    ];
+  }
+  function contextSelection(entry?: FileEntry) {
+    if (entry && selection.selected.has(entry.path)) return selected;
+    selection.replace(entry ? [entry.path] : []);
+    return entry ? [entry] : [];
+  }
+  function context(event: MouseEvent, entry?: FileEntry) {
+    event.preventDefault(); event.stopPropagation();
+    const files = contextSelection(entry);
+    setMenu({ x: event.clientX, y: event.clientY, title: selectedTitle(files), commands: entryMenu(files) });
+  }
+  function openMenu(event: MouseEvent, title: string, commands: MenuState['commands']) {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    setMenu({ x: bounds.left, y: bounds.bottom, title, commands });
+  }
+  const ancestors: string[] = [];
+  for (let item = path; item !== '/' && ancestors.length < 8; item = parent(item)) ancestors.unshift(item);
+
+  return <Frame className={`pane explorer${picker ? ' picker-explorer' : ''}`} onKeyDown={(event: React.KeyboardEvent) => {
+    const target = event.target as HTMLElement;
+    if (event.key === 'F5' && target.closest('.explorer') && !target.matches('input')) {
+      event.preventDefault(); setNotice(''); refresh();
+    }
+    if (!target.closest('.explorer-grid, .explorer-details')) return;
+    if (!picker || picker.multiple || event.key === 'Escape') selection.keydown(event);
+    if (picker) return;
+    if (event.key === 'F2' && selected.length === 1) { event.preventDefault(); rename(selected[0]); }
+    if (event.key === 'Delete' && selected.length) { event.preventDefault(); remove(selected); }
+    if (event.ctrlKey || event.metaKey) {
+      const key = event.code.startsWith('Key') ? event.code.slice(3).toLowerCase() : event.key.toLowerCase();
+      if ((key === 'c' && canCopy(selected)) || (key === 'x' && selected.length)) {
+        event.preventDefault(); setClipboard({ files: selected, cut: key === 'x' });
+      } else if (key === 'v' && clipboard) { event.preventDefault(); paste(); }
+    }
+    if ((event.shiftKey && event.key === 'F10') || event.key === 'ContextMenu') {
+      event.preventDefault(); const box = target.getBoundingClientRect();
+      const entry = entries.find(entry => entry.path === target.dataset.selectionId);
+      const files = entry ? contextSelection(entry) : selected;
+      setMenu({ x: box.left + 8, y: box.bottom, title: selectedTitle(files), commands: entryMenu(files) });
+    }
+  }}>
+    <Frame className="explorer-menubar" aria-label={t('Меню проводника')}>
+      {!picker && <>
+      <Button onClick={event => openMenu(event, 'Файл', [create, uploadFileMenu,
+        ...(selected.length === 1 ? entryMenu(selected).slice(0, 2) : [])])}>{t('Файл')}</Button>
+      <Button onClick={event => openMenu(event, 'Правка', [
+        ...clipboardCommands(selected), pasteHere, 'divider',
+        { label: 'Выделить всё', disabled: !entries.length, action: () => selection.replace(entries.map(entry => entry.path)) },
+      ])}>{t('Правка')}</Button>
+      </>}
+      <Button onClick={event => openMenu(event, 'Вид', views)}>{t('Вид')}</Button>
+    </Frame>
+    <form className="explorer-address" onSubmit={event => { event.preventDefault(); navigate(address); }}>
+      <Button disabled={!previous.length} onClick={back}>{t('Назад')}</Button>
+      <Button disabled={path === '/'} onClick={() => navigate(parent(path))}>{t('Вверх')}</Button>
+      <label htmlFor="explorer-path">{t('Адрес')}</label>
+      <TextInput id="explorer-path" value={address} onChange={event => setAddress(event.target.value)} fullWidth />
+    </form>
+    <Frame className="explorer-body fill">
+      <Frame className="inset explorer-tree" aria-label={t('Папки')}>
+        <Button onClick={() => navigate('/')}><Icon name="computer" size={18}/> {t('Мой компьютер')}</Button>
+        <Button onClick={() => navigate(home)}><Icon name="folderOpen" size={18}/> {t('Домашняя папка')}</Button>
+        {ancestors.map((directory, index) => <Button key={directory} className={path === directory ? 'current-path' : ''}
+          style={{ paddingLeft: 8 + index * 9 }} onClick={() => navigate(directory)}>
+          <Icon name={path === directory ? 'folderOpen' : 'folder'} size={16}/><span>{directory.split('/').at(-1)}</span></Button>)}
+      </Frame>
+      <Frame className={`inset fill scroll ${details ? 'explorer-details' : 'explorer-grid'}`} aria-label={t('Содержимое папки')}
+        tabIndex={0} onPointerDown={(event: PointerEvent<HTMLElement>) => {
+          if (!(event.target as HTMLElement).closest('.explorer-item, .explorer-columns')) {
+            if (!picker || picker.multiple) selection.start(event);
+            else selection.replace([]);
+          }
+        }}
+        onPointerMove={selection.move} onPointerUp={selection.finish} onLostPointerCapture={selection.finish}
+        onContextMenu={(event: MouseEvent) => picker ? event.preventDefault() : context(event)}>
+        {details && <Frame className="explorer-columns"><span>{t('Имя')}</span><span>{t('Размер')}</span><span>{t('Тип')}</span></Frame>}
+        {visible.map(entry => <Button key={entry.path} className="explorer-item" data-selection-id={entry.path}
+          draggable={Boolean(onShortcut) && !entry.directory} onDragStart={event => {
+            if (onShortcut && !entry.directory) beginShortcutDrag(event.dataTransfer,
+              shortcuts(selection.selected.has(entry.path) ? selected : [entry]));
+          }}
+          aria-pressed={selection.selected.has(entry.path)} onClick={event => {
+            if (!picker || picker.multiple) selection.choose(entry.path, event);
+            else selection.replace([entry.path]);
+            if (picker?.save && !entry.directory) setFileName(entry.name);
+          }}
+          onDoubleClick={event => { if (!selectionModifier(event)) open(entry); }}
+          onContextMenu={event => picker ? event.preventDefault() : context(event, entry)} onKeyDown={event => {
+            if (event.key === 'Enter') { event.preventDefault(); open(entry); }
+          }}>
+          <span className="explorer-name"><Icon name={fileIcon(entry.name, entry.directory)} size={details ? 17 : 32}/><span>{entry.name}</span></span>
+          {details && <><span>{entry.directory ? '' : formatSize(entry.size)}</span><span>{t(entry.directory ? 'Папка' : 'Файл')}</span></>}
+        </Button>)}
+        {selection.marquee}
+      </Frame>
+    </Frame>
+    <Frame className="status explorer-status" role="status"><span>{t(notice || `Объектов: ${visible.length}`)}</span>
+      {selected.length > 0 && <span>{selected.length > 1 ? selectedTitle(selected) : selected[0].directory ? selected[0].name : formatSize(selected[0].size)}</span>}</Frame>
+    <ContextMenu menu={menu} close={closeMenu}/>
+    <DesktopDialog request={dialog} close={() => setDialog(undefined)}/>
+    {picker && <Frame className="picker-actions">
+      {picker.save && <label>{t('Имя файла')} <TextInput value={fileName} onChange={event => {
+        setFileName(event.target.value); selection.replace([]);
+      }} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); pick(); } }}/></label>}
+      {!!picker.filters?.length && <label>{t('Тип файла')}
+        <Button onClick={event => openMenu(event, 'Тип файла', picker.filters!.map(([name], index) => ({ label: name,
+          disabled: index === filterIndex, action: () => { setFilter(index); selection.replace([]); } })))}>
+          {picker.filters[filterIndex]?.[0]} ▾</Button></label>}
+      <Frame className="dialog-actions">
+        <Button disabled={choosing || (picker.save && !listed)} onClick={() => pick()}>{t(picker.accept || (picker.save ? 'Сохранить' : 'Открыть'))}</Button>
+        <Button disabled={choosing} onClick={picker.cancel}>{t('Отмена')}</Button>
+      </Frame>
+    </Frame>}
+    {transfer && <DesktopDialog close={closeTransfer} request={{ title: 'Загрузка файла',
+      dismissText: transfer.stage === 'done' || transfer.stage === 'error' ? 'Закрыть' : 'Отмена',
+      children: <>
+        <span className="transfer-name">{transfer.name}</span>
+        <ProgressBar width="100%" percent={Math.floor(transfer.fraction * 100)} role="progressbar" aria-label={t('Загрузка')}
+          aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.floor(transfer.fraction * 100)}/>
+        <span role="status">{t(transfer.error || ({ sending: `${formatSize(Math.round(transfer.total * transfer.fraction))} ${t('из')} ${formatSize(transfer.total)}`,
+          writing: 'Ожидание записи на сервер…', done: 'Файл загружен', error: 'Ошибка загрузки' })[transfer.stage])}</span>
+      </> }}/>}
+  </Frame>;
+}

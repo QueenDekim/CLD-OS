@@ -1,0 +1,13 @@
+[Unit]
+Description=CLD/OS service configuration socket
+
+[Socket]
+ListenStream=/run/cld-os-admin/config.sock
+SocketMode=0660
+SocketGroup=cld-os-admin
+DirectoryMode=0755
+Accept=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

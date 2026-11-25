@@ -1,0 +1,495 @@
+import { Button, Frame, TextInput } from './design';
+import { RadioButton } from '@react95/core/RadioButton';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
+import { Terminal } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
+import '@xterm/xterm/css/xterm.css';
+import { errorText, rpc, stream, toBase64 } from './api';
+import type { Identity, InstalledApp, NativeSize, NativeWindow, PopupSurface } from './api';
+import { Icon, applicationIcon } from './icons';
+import { DesktopDialog } from './dialog';
+import type { DialogRequest } from './dialog';
+import { NativeOverlay } from './native-overlays';
+import { ContextMenu } from './context-menu';
+import type { MenuState } from './context-menu';
+import { loadHostFont, TerminalFontPicker } from './terminal-fonts';
+import type { HostFont } from './terminal-fonts';
+import { useUi } from './preferences';
+import { beginShortcutDrag } from './desktop-shortcuts';
+import type { ShortcutTarget } from './desktop-shortcuts';
+import { useNativePointerLock } from './pointer-lock';
+import { isVideoPacket, StreamVideo } from './stream-video';
+
+function surfaceView(canvas: HTMLCanvasElement) {
+  const bounds = canvas.getBoundingClientRect();
+  const scale = Math.min(bounds.width / canvas.width, bounds.height / canvas.height);
+  return { scale, left: bounds.left + (bounds.width - canvas.width * scale) / 2,
+    top: bounds.top + (bounds.height - canvas.height * scale) / 2 };
+}
+
+
+export function Applications({ apps, onLaunch, onRefresh, onShortcut, chooseLabel }: {
+  apps: InstalledApp[]; onLaunch: (app: InstalledApp) => void; onRefresh: () => void;
+  onShortcut?: (target: ShortcutTarget) => void; chooseLabel?: string;
+}) {
+  const { t } = useUi();
+  const [search, setSearch] = useState('');
+  const [selection, select] = useState<string>();
+  const [menu, setMenu] = useState<MenuState>();
+  const close = useCallback(() => setMenu(undefined), []);
+  const filtered = apps.filter(app => `${app.name} ${app.id}`.toLowerCase().includes(search.trim().toLowerCase()));
+  const chosen = chooseLabel && filtered.find(app => app.id === selection);
+  return <section className="pane">
+    <div className="control-strip"><TextInput aria-label={t('Поиск программ')} placeholder={t('Найти программу')} value={search} onChange={event => setSearch(event.target.value)} fullWidth/><Button onClick={onRefresh}>{t('Обновить')}</Button></div>
+    <div className="inset fill scroll app-list">
+      {filtered.map(app => {
+        const shortcut: ShortcutTarget = { kind: 'program', target: app.id, label: app.name };
+        return <Button key={app.id} title={app.description || app.id} aria-pressed={selection === app.id}
+        draggable={Boolean(onShortcut)} onDragStart={event => beginShortcutDrag(event.dataTransfer, [shortcut])}
+        onClick={() => select(app.id)} onDoubleClick={() => onLaunch(app)} onKeyDown={event => {
+          if (event.key === 'Enter') { event.preventDefault(); onLaunch(app); }
+        }} onContextMenu={event => {
+          event.preventDefault(); select(app.id);
+          setMenu({ x: event.clientX, y: event.clientY, title: app.name, commands: [
+            { label: chooseLabel || 'Открыть', icon: <Icon name={applicationIcon(app)} source={app.icon} size={16}/>, action: () => onLaunch(app) },
+            ...(onShortcut ? [{ label: 'Создать ярлык на рабочем столе', icon: <Icon name="shortcut" size={16}/>,
+              action: () => onShortcut(shortcut) }] : []),
+          ] });
+        }}><Icon name={applicationIcon(app)} source={app.icon} size={30}/><span><strong>{app.name}</strong><small>{app.description || app.id}</small></span></Button>;
+      })}
+      {!filtered.length && <p className="empty">{t(search ? 'Ничего не найдено' : 'Установленные приложения появятся здесь')}</p>}
+    </div>
+    <div className="status">{t(`Программ: ${filtered.length}`)}</div>
+    {chooseLabel && <Frame className="dialog-actions"><Button disabled={!chosen} onClick={() => { if (chosen) onLaunch(chosen); }}>
+      {t(chooseLabel)}</Button></Frame>}
+    <ContextMenu menu={menu} close={close}/>
+  </section>;
+}
+
+export function TerminalPane({ id, account }: { id: string; account: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  const { t, preferences } = useUi();
+  const terminalRef = useRef<Terminal>();
+  const resizeRef = useRef<() => void>();
+  const [notice, setNotice] = useState('Подключение…');
+  const [menu, setMenu] = useState<MenuState>();
+  const [picker, setPicker] = useState(false);
+  const storageKey = `cld-terminal-font:${account}`;
+  const [selected, setSelected] = useState<HostFont | undefined>(() => {
+    try { return JSON.parse(localStorage.getItem(storageKey) || 'null') ?? undefined; }
+    catch { return undefined; }
+  });
+  const closeMenu = useCallback(() => setMenu(undefined), []);
+  const closePicker = useCallback(() => setPicker(false), []);
+  useEffect(() => {
+    if (terminalRef.current) {
+      terminalRef.current.options.fontSize = Math.round(14 * preferences.text / 100);
+      resizeRef.current?.();
+    }
+  }, [preferences.text]);
+  useEffect(() => {
+    const element = box.current!;
+    const terminal = new Terminal({ fontFamily: 'Consolas, monospace', fontSize: Math.round(14 * preferences.text / 100), cursorBlink: true,
+      theme: { background: '#13232e', foreground: '#d5eddf', cursor: '#c8f4cc' } });
+    const fit = new FitAddon();
+    terminal.loadAddon(fit);
+    terminal.open(element);
+    terminalRef.current = terminal;
+    let connection: WebSocket;
+    let disposed = false;
+    let ended = false;
+    let retry: ReturnType<typeof setTimeout>;
+    const send = (data: object) => { if (connection?.readyState === WebSocket.OPEN) connection.send(JSON.stringify(data)); };
+    const resize = () => { fit.fit(); send({ action: 'resize', cols: terminal.cols, rows: terminal.rows }); };
+    resizeRef.current = resize;
+    if (selected) void loadHostFont(selected).then(font => {
+      if (!disposed) { terminal.options.fontFamily = `"${font}", monospace`; resize(); }
+    }, error => { if (!disposed) setNotice(errorText(error)); });
+    const keys = terminal.onData(data => send({ action: 'write', data: toBase64(new TextEncoder().encode(data)) }));
+    const observer = new ResizeObserver(() => { if (element.clientWidth && element.clientHeight) resize(); });
+    observer.observe(element);
+    function connect() {
+      connection = stream('terminal', id);
+      connection.onopen = () => { resize(); setNotice('Подключено'); };
+      connection.onmessage = ({ data }) => {
+        if (typeof data !== 'string') { terminal.write(new Uint8Array(data)); return; }
+        const result = JSON.parse(data);
+        ended = true;
+        setNotice(result.closed ? 'Терминал завершён' : result.error);
+      };
+      connection.onclose = () => {
+        if (ended || disposed) return;
+        setNotice('Восстановление подключения…');
+        retry = setTimeout(connect, 800);
+      };
+    }
+    connect();
+    return () => { disposed = true; clearTimeout(retry); observer.disconnect(); keys.dispose(); connection.close(); terminal.dispose();
+      terminalRef.current = undefined; resizeRef.current = undefined; };
+  }, [id]);
+  async function choose(font: HostFont) {
+    const name = await loadHostFont(font);
+    if (terminalRef.current) terminalRef.current.options.fontFamily = `"${name}", monospace`;
+    resizeRef.current?.();
+    setSelected(font);
+    try { localStorage.setItem(storageKey, JSON.stringify(font)); } catch { /* The current terminal still uses the font. */ }
+    closePicker();
+    terminalRef.current?.focus();
+  }
+  return <section className="pane"><div className="terminal fill" ref={box} onContextMenu={event => {
+    event.preventDefault();
+    setMenu({ x: event.clientX, y: event.clientY, title: 'Терминал', commands: [
+      { label: 'Шрифт…', action: () => setPicker(true) },
+      { label: 'Стандартный шрифт', disabled: !selected, action: () => {
+        setSelected(undefined);
+        try { localStorage.removeItem(storageKey); } catch { /* Leave storage unchanged if unavailable. */ }
+        if (terminalRef.current) terminalRef.current.options.fontFamily = 'Consolas, monospace';
+        resizeRef.current?.(); terminalRef.current?.focus();
+      } },
+    ] });
+  }}/><div className="status">{t(notice)}{selected && <span className="terminal-active-font">{selected.family}</span>}</div>
+    <ContextMenu menu={menu} close={closeMenu}/>
+    {picker && <DesktopDialog close={closePicker} request={{ title: 'Шрифт терминала',
+      children: <TerminalFontPicker selected={selected?.id} choose={choose}/> }}/>}
+  </section>;
+}
+
+export function NativePane({ window, active, visible, onGeometry }: { window: NativeWindow; active: boolean; visible: boolean;
+  onGeometry: (size: NativeSize) => void }) {
+  const { t } = useUi();
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const wire = useRef<WebSocket>();
+  const foreground = useRef(active);
+  const geometry = useRef(onGeometry);
+  geometry.current = onGeometry;
+  const pointer = useRef<{ x: number; y: number; viewWidth: number; viewHeight: number }>();
+  const pointerTick = useRef<number>();
+  const pointerSent = useRef(0);
+  const queued = useRef<{ at: number; data: { action: string; button?: number } }[]>([]);
+  const [status, setStatus] = useState('Подключение к окну…');
+  const [popups, setPopups] = useState<PopupSurface[]>([]);
+  function send<T extends { action: string; button?: number }>(data: T) {
+    if (wire.current?.readyState === WebSocket.OPEN) wire.current.send(JSON.stringify(data));
+    else if (visible && (['key', 'focus', 'paste', 'blur', 'capture-end'].includes(data.action) || (data.action === 'pointer' && data.button))) {
+      if (queued.current.length >= 32) queued.current.shift();
+      queued.current.push({ at: performance.now(), data });
+    }
+  }
+
+  const lock = useNativePointerLock(canvas, {
+    active: active && visible, requested: !!window.pointerGrab,
+    onAcquire: () => { clearPointer(); send({ action: 'focus' }); },
+    onRelease: () => { clearPointer(); send({ action: 'capture-end' }); },
+    onMove: (dx, dy) => send({ action: 'relative-pointer', dx, dy }),
+  });
+
+  useEffect(() => {
+    if (!visible) return;
+    setStatus('Подключение к окну…');
+    const pending: { data: ArrayBuffer; sequence: number }[] = [];
+    let received = 0;
+    let acknowledged = 0;
+    let needsFrame = true;
+    let epoch = 0;
+    let decoding = false;
+    let disposed = false;
+    let retry: ReturnType<typeof setTimeout>;
+    let videoAllowed = typeof VideoDecoder === 'function';
+    const video = new StreamVideo();
+    const isPatch = (data: ArrayBuffer) => data.byteLength >= 8 && new DataView(data).getUint32(0) === 0x434c4431;
+    function reset() {
+      pending.length = 0;
+      needsFrame = true;
+      epoch++;
+    }
+    function connect() {
+      reset();
+      received = acknowledged = 0;
+      const connection = stream('frame', window.id, { patch: '1', ack: '1', video: videoAllowed ? '1' : '0' });
+      wire.current = connection;
+      connection.onopen = () => {
+        setStatus('');
+        send({ action: 'priority', active: foreground.current });
+        for (const entry of queued.current.splice(0)) {
+          if (performance.now() - entry.at < 1750) connection.send(JSON.stringify(entry.data));
+        }
+      };
+      connection.onmessage = ({ data }) => {
+        if (typeof data === 'string') {
+          const message = JSON.parse(data);
+          if (message.popups) setPopups(message.popups);
+          else if (message.error) setStatus(message.error);
+          return;
+        }
+        const sequence = ++received;
+        if (!isPatch(data)) { pending.length = 0; needsFrame = false; }
+        else if (needsFrame) { acknowledge(sequence); return; }
+        if (pending.length >= 5) {
+          reset();
+          acknowledge(sequence);
+          connection.send(JSON.stringify({ action: 'keyframe' }));
+          return;
+        }
+        pending.push({ data, sequence });
+        if (!decoding) void paint();
+      };
+      connection.onclose = () => {
+        if (disposed) return;
+        lock.release();
+        setPopups([]);
+        setStatus('Восстановление подключения…');
+        retry = setTimeout(connect, 700);
+      };
+    }
+    function acknowledge(sequence: number) {
+      if (sequence > acknowledged) {
+        acknowledged = sequence;
+        send({ action: 'ack', sequence });
+      }
+    }
+    async function paint() {
+      decoding = true;
+      let encodedVideo = false;
+      try {
+        while (pending.length && !disposed) {
+          const { data, sequence } = pending.shift()!;
+          const generation = epoch;
+          const patch = isPatch(data);
+          encodedVideo = isVideoPacket(data);
+          const kind = patch && new DataView(data).getUint8(8) === 0x89 ? 'image/png' : 'image/jpeg';
+          const image = encodedVideo ? await video.decode(data) : await createImageBitmap(new Blob([patch ? data.slice(8) : data], { type: kind }));
+          const target = canvas.current;
+          if (target && !disposed && generation === epoch) {
+            if (patch) {
+              const header = new DataView(data);
+              target.getContext('2d')?.drawImage(image, header.getUint16(4), header.getUint16(6));
+            } else {
+              const width = image instanceof ImageBitmap ? image.width : new DataView(data).getUint16(4);
+              const height = image instanceof ImageBitmap ? image.height : new DataView(data).getUint16(6);
+              if (target.width !== width || target.height !== height) {
+                target.width = width;
+                target.height = height;
+                geometry.current({ width, height });
+              }
+              target.getContext('2d')?.drawImage(image, 0, 0, width, height, 0, 0, width, height);
+            }
+            acknowledge(sequence);
+          }
+          image.close();
+        }
+      } catch (error) {
+        if (!disposed) {
+          reset();
+          if (encodedVideo) { videoAllowed = false; video.close(); wire.current?.close(); }
+          else { acknowledge(received); send({ action: 'keyframe' }); setStatus(errorText(error)); }
+        }
+      }
+      finally { decoding = false; }
+    }
+    connect();
+    return () => {
+      disposed = true; clearTimeout(retry); wire.current?.close();
+      video.close();
+      clearPointer(); queued.current = []; setPopups([]);
+    };
+  }, [window.id, visible]);
+
+  useEffect(() => {
+    foreground.current = active;
+    send({ action: 'priority', active });
+    if (!active) { send({ action: 'dismiss' }); send({ action: 'blur' }); }
+  }, [active]);
+  function clearPointer() {
+    if (pointerTick.current !== undefined) clearTimeout(pointerTick.current);
+    pointerTick.current = undefined;
+    pointer.current = undefined;
+  }
+  function copy() {
+    if (!navigator.clipboard) return;
+    const contents = rpc<string>('window', { id: window.id, action: 'copy', capture: true });
+    const transfer = typeof ClipboardItem === 'undefined' ? contents.then(text => navigator.clipboard.writeText(text))
+      : navigator.clipboard.write([new ClipboardItem({ 'text/plain': contents.then(text => new Blob([text], { type: 'text/plain' })) })]);
+    void transfer.catch(error => setStatus(errorText(error)));
+  }
+  function paste(text: string) {
+    send({ action: 'blur' });
+    send({ action: 'paste', text });
+  }
+  function position(clientX: number, clientY: number) {
+    const target = canvas.current!;
+    const { scale, left, top } = surfaceView(target);
+    return { x: Math.floor((clientX - left) / (scale || 1)), y: Math.floor((clientY - top) / (scale || 1)),
+      viewWidth: target.width, viewHeight: target.height };
+  }
+  const view = canvas.current && surfaceView(canvas.current);
+  function clickPosition(clientX: number, clientY: number) {
+    return document.pointerLockElement === canvas.current
+      ? { action: 'relative-pointer' } : { action: 'pointer', ...position(clientX, clientY) };
+  }
+  return <div className="native-surface fill">
+    <canvas ref={canvas} aria-label={window.title} tabIndex={0} onContextMenu={event => event.preventDefault()}
+      onFocus={() => send({ action: 'focus' })} onBlur={() => {
+        if (document.pointerLockElement === canvas.current) lock.release();
+        else send({ action: 'blur' });
+      }}
+      onPointerDown={event => {
+        clearPointer();
+        event.currentTarget.focus();
+        if (document.pointerLockElement !== canvas.current) event.currentTarget.setPointerCapture(event.pointerId);
+        send({ ...clickPosition(event.clientX, event.clientY), button: event.button + 1, down: true });
+        if (event.button === 0) lock.gesture(true);
+      }} onPointerMove={event => {
+        if (!active || document.pointerLockElement === canvas.current || lock.paused()) return;
+        pointer.current = position(event.clientX, event.clientY);
+        const emit = () => {
+          if (pointer.current) send({ action: 'pointer', ...pointer.current });
+          pointerSent.current = performance.now();
+          clearPointer();
+        };
+        const delay = 16 - (performance.now() - pointerSent.current);
+        if (delay <= 0) emit();
+        else pointerTick.current ??= globalThis.setTimeout(emit, delay);
+      }} onPointerUp={event => {
+        clearPointer();
+        send({ ...clickPosition(event.clientX, event.clientY), button: event.button + 1, down: false });
+      }}
+      onPointerCancel={() => { if (document.pointerLockElement !== canvas.current) send({ action: 'blur' }); }}
+      onWheel={event => {
+        const point = clickPosition(event.clientX, event.clientY); const button = event.deltaY < 0 ? 4 : 5;
+        send({ ...point, button, down: true }); send({ ...point, button, down: false });
+      }} onKeyDown={event => {
+        if (!event.repeat) lock.gesture();
+        if ((event.ctrlKey || event.metaKey) && event.code === 'KeyV') {
+          return;
+        }
+        if ((event.ctrlKey || event.metaKey) && event.code === 'KeyC' && navigator.clipboard) {
+          event.preventDefault();
+          if (!event.repeat) copy();
+          return;
+        }
+        event.preventDefault(); send({ action: 'key', key: event.key, code: event.code, down: true });
+      }} onKeyUp={event => { event.preventDefault(); send({ action: 'key', key: event.key, code: event.code, down: false }); }}
+      onCopy={event => { if (navigator.clipboard) { event.preventDefault(); copy(); } }}
+      onPaste={event => { event.preventDefault(); paste(event.clipboardData.getData('text/plain')); }}/>
+    {status && <div className="native-status" role="status">{t(status)}</div>}
+    {active && !status && (lock.locked || window.pointerGrab || lock.denied) && <Frame className="native-pointer-lock">
+      {lock.locked ? <span role="status">{t('Освободить мышь: Ctrl+Alt+M или Esc')}</span> :
+        <Button onClick={lock.request} title={lock.denied ? t('Браузер не разрешил захват мыши') : undefined}>{t('Захватить мышь')}</Button>}
+    </Frame>}
+    {active && visible && view && <NativeOverlay popups={popups} origin={{ x: view.left, y: view.top }} scale={view.scale}
+      anchor={canvas.current} send={data => send({ action: 'pointer', ...data })} dismiss={() => send({ action: 'dismiss' })}/>}
+  </div>;
+}
+
+const systemViews = [
+  ['info', 'Обзор', 'info'], ['processes', 'Процессы', 'processes'], ['services', 'Службы', 'services'], ['packages', 'Пакеты', 'archive'],
+  ['network', 'Сеть', 'network'], ['storage', 'Диски', 'disk'], ['users', 'Пользователи', 'user'], ['groups', 'Группы', 'groups'],
+  ['logs', 'Журнал', 'log'],
+] as const;
+type SystemView = typeof systemViews[number][0];
+type SystemInfo = { host: string; os: string; kernel: string; uptime: number; load: number[]; memory: string };
+
+export function SystemPane({ user }: { user: Identity }) {
+  const { t, preferences } = useUi();
+  const [view, setView] = useState<SystemView>('info');
+  const [revision, refresh] = useState(0);
+  const [value, setValue] = useState<string | SystemInfo>('');
+  const [notice, setNotice] = useState('');
+  const [target, setTarget] = useState('');
+  const [job, setJob] = useState<string>();
+  const [dialog, setDialog] = useState<DialogRequest>();
+  useEffect(() => {
+    let active = true;
+    setValue('');
+    rpc<string | SystemInfo>('system', { action: view }).then(data => { if (active) setValue(data); }, error => {
+      if (active) setValue(errorText(error));
+    });
+    return () => { active = false; };
+  }, [view, revision]);
+  useEffect(() => {
+    if (!job) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = () => void rpc<{ status: number | null; output: string }>('system', { action: 'job', id: job }).then(result => {
+      if (!active) return;
+      setNotice(result.output || 'Выполняется…');
+      if (result.status === null) timer = setTimeout(poll, 700);
+      else { setJob(undefined); refresh(number => number + 1); }
+    }, error => { if (active) { setNotice(errorText(error)); setJob(undefined); } });
+    poll();
+    return () => { active = false; clearTimeout(timer); };
+  }, [job]);
+
+  async function mutate(verb: string) {
+    if (!target.trim()) return;
+    setNotice('Выполняется…');
+    try {
+      const id = await rpc<string>('system', { action: { services: 'service', packages: 'package', processes: 'signal' }[view as 'services' | 'packages' | 'processes'],
+        verb, unit: target.trim(), package: target.trim(), pid: target.trim() });
+      if (view === 'packages') setJob(id);
+      else { setNotice('Готово'); refresh(value => value + 1); }
+    } catch (error) { setNotice(errorText(error)); }
+  }
+  const actions = view === 'services' ? [['start', 'Запустить'], ['stop', 'Остановить'], ['restart', 'Перезапустить']]
+    : view === 'packages' ? [['install', 'Установить'], ['remove', 'Удалить']] : view === 'processes' ? [['terminate', 'Завершить']] : [];
+  return <section className="pane">
+    <div className="control-strip wrap system-tabs" role="tablist" aria-label={t('Разделы системы')}>
+      {systemViews.map(([key, name, icon]) => <Button key={key} role="tab" aria-selected={key === view} active={key === view}
+        onClick={() => { setView(key); setTarget(''); setNotice(''); }}><Icon name={icon} size={15}/>{t(name)}</Button>)}
+    </div>
+    {actions.length > 0 && <div className="control-strip wrap"><TextInput aria-label={t('Объект операции')} placeholder={view === 'processes' ? 'PID' : view === 'services' ? 'name.service' : t('Имя пакета')} value={target} onChange={event => setTarget(event.target.value)}/>
+      {actions.map(([verb, label]) => <Button key={verb} disabled={!!job || !target.trim()} onClick={() => setDialog({
+        title: label, message: `${label} «${target.trim()}»?`, confirmText: label, confirm: () => void mutate(verb),
+      })}>{t(label)}</Button>)}</div>}
+    <div className="inset fill scroll system-data" role="tabpanel">
+      {typeof value === 'string' ? <pre>{t(value || 'Загрузка…')}</pre> : <>
+        <div className="system-heading"><Icon name="server" size={56}/><div><h2>{value.host}</h2><p>{value.os}</p></div></div>
+        <dl><dt>{t('Пользователь')}</dt><dd>{user.username}</dd><dt>{t('Ядро')}</dt><dd>{value.kernel}</dd><dt>{t('Время работы')}</dt><dd>{Math.floor(value.uptime / 3600)} {preferences.language === 'en' ? 'h' : 'ч'} {Math.floor(value.uptime / 60) % 60} {preferences.language === 'en' ? 'min' : 'мин'}</dd>
+          <dt>{t('Нагрузка')}</dt><dd>{value.load.map(load => load.toFixed(2)).join(' / ')}</dd></dl><pre>{value.memory}</pre></>}
+    </div>
+    <div className="status system-status"><span role="status">{t(notice)}</span><Button onClick={() => refresh(value => value + 1)}>{t('Обновить')}</Button></div>
+    <DesktopDialog request={dialog} close={() => setDialog(undefined)}/>
+  </section>;
+}
+
+export function PowerPane({ onLogout }: { onLogout: () => void }) {
+  const { t } = useUi();
+  const [error, setError] = useState('');
+  const [dialog, setDialog] = useState<DialogRequest>();
+  function action(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const verb = new FormData(event.currentTarget).get('verb');
+    if (verb === 'logout') { onLogout(); return; }
+    setDialog({ title: 'Подтверждение', message: verb === 'reboot' ? 'Перезагрузить сервер?' : 'Выключить сервер?',
+      confirm: () => void rpc('system', { action: 'power', verb }).catch(error => setError(errorText(error))) });
+  }
+  return <form className="pane power" onSubmit={action}>
+    <p>{t('Выберите действие для текущего сеанса или сервера.')}</p>
+    <RadioButton name="verb" value="logout" defaultChecked>{t('Выйти из сеанса')}</RadioButton>
+    <RadioButton name="verb" value="reboot">{t('Перезагрузить сервер')}</RadioButton>
+    <RadioButton name="verb" value="poweroff">{t('Выключить сервер')}</RadioButton>
+    <DesktopDialog request={dialog} close={() => setDialog(undefined)}/>
+    <div className="status" role="status">{t(error)}</div><Button type="submit">{t('Подтвердить')}</Button>
+  </form>;
+}
+
+export function RunPane({ onLaunch }: { onLaunch: () => void }) {
+  const { t } = useUi();
+  const [command, setCommand] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  return <form className="pane power" onSubmit={async event => {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try { await rpc('run', { command }); onLaunch(); }
+    catch (problem) { setError(errorText(problem)); }
+    finally { setBusy(false); }
+  }}>
+    <label htmlFor="run-command">{t('Имя программы или путь к исполняемому файлу')}</label>
+    <TextInput id="run-command" value={command} onChange={event => setCommand(event.target.value)} fullWidth autoFocus />
+    <div className="status" role="status">{t(error)}</div>
+    <Button type="submit" disabled={busy || !command.trim()}>{t('Запустить')}</Button>
+  </form>;
+}
