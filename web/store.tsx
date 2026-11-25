@@ -122,6 +122,7 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
   const editImage = appId === 'store:paint';
   const binaryEditor = appId === 'store:binary-editor';
   const doom = appId === 'store:doom';
+  const usesForm = ['store:samba-dc', 'store:web-shortcuts', 'store:binary-editor', 'store:internet-radio', 'store:irc-client'].includes(appId);
   const editsDocument = editImage || binaryEditor || doom || ['store:notepad', 'store:markdown-editor', 'store:model-viewer'].includes(appId);
 
   useLayoutEffect(() => {
@@ -218,8 +219,8 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
   }
 
   return <>
-    <iframe ref={iframe} className="web-app fill" src={source.href} title={title} sandbox={doom
-      ? "allow-scripts allow-same-origin allow-pointer-lock" : "allow-scripts allow-same-origin"}
+    <iframe ref={iframe} className="web-app fill" src={source.href} title={title}
+      sandbox={['allow-scripts', 'allow-same-origin', doom && 'allow-pointer-lock', usesForm && 'allow-forms'].filter(Boolean).join(' ')}
       allow={appId === 'store:character-map' ? 'clipboard-write' : 'autoplay'} referrerPolicy="no-referrer"/>
     {documentRequest && <FilePicker home={home} picker={{ id: documentRequest.id, folder: lastFolder.current,
       title: documentRequest.action === 'save' ? 'Сохранение файла' : 'Открыть файл', save: documentRequest.action === 'save',
