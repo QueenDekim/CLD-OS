@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import re
-import secrets
 import ssl
 import time
 from urllib.parse import urlsplit
@@ -18,6 +17,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 from web_library import media_type
 from pacing import FPS_LIMIT
 from uploads import UPLOAD_CHUNK, UPLOAD_ID
+from workspace_state import CHUNK, INSTANCE, KEY, SNAPSHOT_LIMIT
 
 
 LIMIT = 8 * 1024 * 1024
@@ -33,9 +33,12 @@ if STORE:
     if (store_url.scheme != 'https' or not store_url.hostname or store_url.username or store_url.path or store_url.query or
             store_url.fragment or any(store_url.netloc == urlsplit(origin).netloc for origin in ORIGINS)):
         raise ValueError('CLD_STORE_URL must be a separate HTTPS origin')
-MAX_AGE = 12 * 60 * 60
+COOKIE_AGE = 400 * 24 * 60 * 60
+SESSION_TOKEN = re.compile(r'[A-Za-z0-9_-]{43}')
 APP_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,62}')
 VERSION = re.compile(r'[0-9]{1,6}(?:\.[0-9]{1,6}){2}')
+STATEFUL_RELEASES = {'calculator': (1, 0, 1), 'character-map': (1, 0, 3), 'clock': (1, 0, 1),
+                     'notepad': (1, 0, 2), 'paint': (1, 0, 2), 'media-player': (1, 2, 1)}
 
 
 @dataclass
@@ -43,11 +46,11 @@ class Session:
     reader: asyncio.StreamReader
     writer: asyncio.StreamWriter
     user: dict
-    expires: float = field(default_factory=lambda: time.monotonic() + MAX_AGE)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     streams: set = field(default_factory=set)
-    windows: dict = field(default_factory=dict)
     subscriptions: int = 0
+    store_retry: float = 0
+    store_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     async def call(self, data):
         async with self.lock:
@@ -75,12 +78,7 @@ SESSIONS = {}
 GLOBAL_ATTEMPTS = deque()
 ACCOUNT_ATTEMPTS = {}
 LOGIN_SLOTS = asyncio.Semaphore(4)
-
-
-def expire():
-    for token, session in list(SESSIONS.items()):
-        if session.writer.is_closing() or (not session.streams and not session.subscriptions and session.expires <= time.monotonic()):
-            SESSIONS.pop(token).writer.close()
+ATTACH_LOCK = asyncio.Lock()
 
 
 @web.middleware
@@ -111,7 +109,6 @@ async def headers(request, response):
 
 
 async def login(request):
-    expire()
     try:
         data = await request.json()
         name, password = data['username'], data['password']
@@ -129,83 +126,106 @@ async def login(request):
             attempts.popleft()
         if not attempts:
             del ACCOUNT_ATTEMPTS[account]
-    if len(GLOBAL_ATTEMPTS) >= 40 or len(SESSIONS) >= 24:
-        raise web.HTTPTooManyRequests(text='Слишком много попыток или открытых сеансов')
+    if len(GLOBAL_ATTEMPTS) >= 40:
+        raise web.HTTPTooManyRequests(text='Слишком много попыток входа')
     attempts = ACCOUNT_ATTEMPTS.setdefault(name, deque())
     if len(attempts) >= 5:
         raise web.HTTPTooManyRequests(text='Повторите вход через минуту')
     attempts.append(now)
     GLOBAL_ATTEMPTS.append(now)
 
+    async with LOGIN_SLOTS:
+        token, session = await attach({'username': name, 'password': password, 'token': request.cookies.get(COOKIE)})
+    response = web.json_response(session.user)
+    set_session_cookie(response, token)
+    return response
+
+
+def set_session_cookie(response, token):
+    response.set_cookie(COOKIE, token, httponly=True, secure=ORIGIN.startswith('https:'),
+                        samesite='Strict', max_age=COOKIE_AGE, path='/')
+
+
+async def attach(data):
     writer = None
     try:
-        async with LOGIN_SLOTS, asyncio.timeout(18):
+        async with asyncio.timeout(18):
             reader, writer = await asyncio.open_unix_connection(SOCKET, limit=LIMIT + 1)
-            result = await send(reader, writer, {'username': name, 'password': password})
+            result = await send(reader, writer, data)
         if 'error' in result:
             raise web.HTTPUnauthorized(text=result['error'])
-        old_token = request.cookies.get(COOKIE)
-        if old_token in SESSIONS:
-            SESSIONS.pop(old_token).writer.close()
-        token = secrets.token_urlsafe(32)
-        identity = {**result['ok'], 'workspace': secrets.token_urlsafe(16)}
-        SESSIONS[token] = Session(reader, writer, identity)
+        if 'unavailable' in result:
+            raise web.HTTPServiceUnavailable(text=result['unavailable'])
+        token = result['token']
+        if result.get('attached'):
+            current = SESSIONS.get(token)
+            if current and not current.writer.is_closing():
+                return token, current
+            raise web.HTTPServiceUnavailable(text='Сеанс переподключается')
+        current = SESSIONS[token] = Session(reader, writer, result['ok'])
         writer = None
-        response = web.json_response(identity)
-        response.set_cookie(COOKIE, token, httponly=True, secure=ORIGIN.startswith('https:'),
-                            samesite='Strict', path='/')
-        return response
-    except (TimeoutError, OSError, ValueError):
+        return token, current
+    except (TimeoutError, OSError, ValueError, KeyError):
         raise web.HTTPServiceUnavailable(text='Служба входа недоступна')
     finally:
         if writer:
             writer.close()
 
 
-def session_for(request):
-    expire()
-    session = SESSIONS.get(request.cookies.get(COOKIE))
-    if not session:
+async def session_for(request):
+    token = request.cookies.get(COOKIE, '')
+    if not SESSION_TOKEN.fullmatch(token):
         raise web.HTTPUnauthorized(text='Войдите в систему')
-    return session
+    session = SESSIONS.get(token)
+    if session and not session.writer.is_closing() and not session.reader.at_eof():
+        return session
+    async with ATTACH_LOCK:
+        session = SESSIONS.get(token)
+        if session and not session.writer.is_closing() and not session.reader.at_eof():
+            return session
+        if session:
+            SESSIONS.pop(token, None)
+            session.writer.close()
+        _, session = await attach({'action': 'resume', 'token': token})
+        return session
 
 
 async def me(request):
-    return web.json_response(session_for(request).user)
+    response = web.json_response((await session_for(request)).user)
+    set_session_cookie(response, request.cookies[COOKIE])
+    return response
 
 
 async def logout(request):
     token = request.cookies.get(COOKIE)
-    if token in SESSIONS:
-        SESSIONS.pop(token).writer.close()
+    try:
+        session = await session_for(request)
+    except web.HTTPUnauthorized:
+        pass
+    else:
+        await asyncio.shield(session.call({'operation': 'exit-session'}))
+        SESSIONS.pop(token, None)
+        session.writer.close()
     response = web.json_response(None)
     response.del_cookie(COOKIE, path='/')
     return response
 
 
 async def rpc(request):
-    session = session_for(request)
+    session = await session_for(request)
     try:
         data = await request.json()
         if not isinstance(data, dict):
             raise ValueError
     except ValueError:
         raise web.HTTPBadRequest(text='Некорректный запрос')
-    if data.get('operation') == 'window-session':
-        if data.get('action') == 'list':
-            return web.json_response(session.windows)
-        stamp, windows = data.get('updated'), data.get('windows')
-        if (data.get('action') != 'save' or type(stamp) is not int or not isinstance(windows, dict)
-                or len(windows) > 256 or len(json.dumps(windows)) > 48000):
-            raise web.HTTPBadRequest(text='Некорректное состояние окон')
-        if stamp >= session.windows.get('updated', 0):
-            session.windows = {'updated': stamp, 'windows': windows}
-        return web.json_response(None)
     if data.get('operation') == 'wallpapers' and data.get('action') == 'read':
         raise web.HTTPBadRequest(text='Недопустимая операция с обоями')
+    if data.get('operation') == 'app-state' and data.get('action') != 'drop':
+        raise web.HTTPBadRequest(text='Недопустимая операция со снимком состояния')
     if data.get('operation') == 'media' and data.get('action') == 'default':
         return web.json_response(await default_media(session, data.get('path')))
-    if data.get('operation') in ('audio', 'library') or (data.get('operation') == 'media' and data.get('action') not in ('open', 'release')):
+    if data.get('operation') in ('audio', 'library', 'exit-session') or (data.get('operation') == 'media' and data.get('action') not in ('open', 'release', 'retain')):
         raise web.HTTPBadRequest(text='Недопустимая операция')
     if data.get('operation') == 'upload' and data.get('action') not in ('start', 'finish', 'cancel'):
         raise web.HTTPBadRequest(text='Недопустимая операция загрузки')
@@ -222,7 +242,7 @@ async def applications(session):
 
 
 async def upload_chunk(request):
-    session = session_for(request)
+    session = await session_for(request)
     identifier = request.match_info['identifier']
     offset = request.headers.get('X-Upload-Offset', '')
     if not UPLOAD_ID.fullmatch(identifier) or not offset.isascii() or not offset.isdecimal() or len(offset) > 20:
@@ -249,14 +269,32 @@ def app_record(raw):
 
 async def installed_apps(session):
     records = await asyncio.shield(session.call({'operation': 'library', 'action': 'list'}))
-    valid = []
-    for raw in records:
-        with contextlib.suppress(ValueError):
-            app = app_record(raw)
-            identifier, version = app['id'], app['version']
-            valid.append({**app, 'id': f'store:{identifier}', 'terminal': False, 'store': True,
-                          'url': f'{STORE}/apps/{identifier}/{version}/index.html'})
-    return valid
+    def metadata(rows):
+        apps = []
+        for raw in rows:
+            with contextlib.suppress(ValueError):
+                apps.append(app_record(raw))
+        return apps
+
+    def versions(app):
+        return tuple(map(int, app['version'].split('.')))
+
+    valid = metadata(records)
+    upgrades = {app['id']: app for app in valid if versions(app) < STATEFUL_RELEASES.get(app['id'], (0, 0, 0))}
+    if upgrades and STORE and time.monotonic() >= session.store_retry:
+        async with session.store_lock:
+            if time.monotonic() >= session.store_retry:
+                session.store_retry = time.monotonic() + 30
+                with contextlib.suppress(web.HTTPException):
+                    catalog = await store_catalog()
+                    for app in catalog:
+                        previous = upgrades.get(app['id'])
+                        if previous and versions(app) >= STATEFUL_RELEASES[app['id']]:
+                            records = await asyncio.shield(session.call({'operation': 'library', 'action': 'upgrade',
+                                'from': previous['version'], 'app': app}))
+                            valid = metadata(records)
+    return [{**app, 'id': f"store:{app['id']}", 'terminal': False, 'store': True,
+             'url': f"{STORE}/apps/{app['id']}/{app['version']}/index.html"} for app in valid]
 
 
 async def default_media(session, path):
@@ -292,7 +330,7 @@ async def store_catalog():
 
 
 async def store(request):
-    session = session_for(request)
+    session = await session_for(request)
     if not STORE:
         raise web.HTTPServiceUnavailable(text='Магазин приложений не настроен')
     if request.method == 'POST':
@@ -319,7 +357,7 @@ async def store(request):
 
 
 async def media(request):
-    session = session_for(request)
+    session = await session_for(request)
     identifier = request.match_info['identifier']
     if not re.fullmatch(r'[A-Za-z0-9_-]{32}', identifier):
         raise web.HTTPNotFound()
@@ -402,7 +440,7 @@ def web_applications():
 
 
 async def stream(request):
-    session = session_for(request)
+    session = await session_for(request)
     operation = request.match_info['kind']
     identifier = request.match_info['identifier']
     slot = (operation, identifier)
@@ -607,12 +645,11 @@ async def stream(request):
                 if video:
                     await asyncio.shield(session.call({'operation': 'frame', 'action': 'release', 'id': identifier}))
         session.streams.discard(slot)
-        session.expires = time.monotonic() + MAX_AGE
         await ws.close()
 
 
 async def events(request):
-    session = session_for(request)
+    session = await session_for(request)
     feed = request.match_info['feed']
     feeds = {'desktop': ({'operation': 'desktop'}, .35),
              'mounts': ({'operation': 'mounts'}, 4),
@@ -646,12 +683,11 @@ async def events(request):
             await response.write(('event: problem\ndata: ' + json.dumps(exc.text) + '\n\n').encode())
     finally:
         session.subscriptions -= 1
-        session.expires = time.monotonic() + MAX_AGE
     return response
 
 
 async def wallpaper(request):
-    session = session_for(request)
+    session = await session_for(request)
     identifier = request.match_info['identifier']
     if not re.fullmatch(r'[a-f0-9]{32}', identifier):
         raise web.HTTPNotFound()
@@ -663,12 +699,50 @@ async def wallpaper(request):
     return web.Response(body=base64.b64decode(contents), content_type='image/webp')
 
 
+async def application_state(request):
+    session = await session_for(request)
+    instance = request.match_info['instance']
+    key = request.match_info['key']
+    if not INSTANCE.fullmatch(instance) or not KEY.fullmatch(key):
+        raise web.HTTPNotFound()
+    scope = {'operation': 'app-state', 'instance': instance, 'key': key}
+    if request.method == 'PUT':
+        if request.content_length and request.content_length > SNAPSHOT_LIMIT:
+            raise web.HTTPRequestEntityTooLarge(max_size=SNAPSHOT_LIMIT, actual_size=request.content_length)
+        identifier = await asyncio.shield(session.call({**scope, 'action': 'start'}))
+        operation = {**scope, 'id': identifier}
+        try:
+            async for chunk in request.content.iter_chunked(CHUNK):
+                await asyncio.shield(session.call({**operation, 'action': 'append',
+                    'content': base64.b64encode(chunk).decode('ascii')}))
+            await asyncio.shield(session.call({**operation, 'action': 'commit'}))
+        finally:
+            with contextlib.suppress(web.HTTPException):
+                await asyncio.shield(session.call({**operation, 'action': 'abort'}))
+        return web.Response(status=204)
+    record = await asyncio.shield(session.call({**scope, 'action': 'open'}))
+    if not record:
+        return web.Response(status=204)
+    operation = {**scope, 'id': record['id']}
+    response = web.StreamResponse(headers={'Content-Type': 'application/octet-stream',
+                                           'Content-Length': str(record['size'])})
+    try:
+        await response.prepare(request)
+        for offset in range(0, record['size'], CHUNK):
+            contents = await asyncio.shield(session.call({**operation, 'action': 'read', 'offset': offset}))
+            await response.write(base64.b64decode(contents))
+    finally:
+        with contextlib.suppress(web.HTTPException):
+            await asyncio.shield(session.call({**operation, 'action': 'close'}))
+    return response
+
+
 async def health(request):
     return web.json_response({'gateway': 'ok', 'broker_socket': Path(SOCKET).is_socket()})
 
 
 async def font(request):
-    session = session_for(request)
+    session = await session_for(request)
     identifier = request.match_info['identifier']
     if len(identifier) != 24 or any(ch not in '0123456789abcdef' for ch in identifier):
         raise web.HTTPNotFound()
@@ -695,16 +769,7 @@ async def index(request):
 
 
 async def cleanup(app):
-    async def reap():
-        while True:
-            await asyncio.sleep(25)
-            expire()
-
-    task = asyncio.create_task(reap())
     yield
-    task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await task
     for session in SESSIONS.values():
         session.writer.close()
 
@@ -735,6 +800,8 @@ if __name__ == '__main__':
     app.add_routes([web.get('/', index), web.get('/health', health), web.get('/api/me', me),
                     web.post('/api/login', login), web.post('/api/logout', logout), web.post('/api/rpc', rpc),
                     web.get('/api/events/{feed}', events), web.get('/api/wallpapers/{identifier}', wallpaper),
+                    web.get('/api/app-state/{instance}/{key}', application_state),
+                    web.put('/api/app-state/{instance}/{key}', application_state),
                     web.post('/api/upload/{identifier}', upload_chunk),
                     web.get('/api/font/{identifier}', font), web.get('/api/media/{identifier}', media),
                     web.get('/api/store', store), web.post('/api/store', store),

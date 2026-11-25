@@ -5,11 +5,12 @@ import type { InstalledApp } from './api';
 import { FilePicker } from './explorer';
 import { Icon, applicationIcon } from './icons';
 import { useUi } from './preferences';
+import { useApplicationState } from './workspace-state';
 
 type Release = { id: string; name: string; description: string; version: string };
 type Catalog = { available: Release[]; installed: InstalledApp[]; origin: string };
 export type MediaFile = { token: string; name: string; type: string; preparing?: boolean };
-export type DefaultPlayback = MediaFile & { path: string };
+export type DefaultPlayback = MediaFile & { path: string; manual?: boolean };
 const mediaUrl = (token: string) => `${location.origin}/api/media/${token}`;
 
 export function supportsMedia(file: MediaFile) {
@@ -92,16 +93,14 @@ export function StorePane({ launch, changed }: { launch: (app: InstalledApp) => 
 type DocumentRequest = { id: string } & ({ action: 'open' } | { action: 'save'; name: string; contents: ArrayBuffer });
 const documentLimit = 4 * 1024 * 1024;
 
-export function StoreFrame({ appId, url, title, home, visible, playback, onUnsupported }: {
+export function StoreFrame({ instance, appId, url, title, home, visible, playback, onPlayback, onUnsupported }: {
+  instance: string;
   appId: string; url: string; title: string; home: string; visible: boolean; playback?: DefaultPlayback;
+  onPlayback: (file: DefaultPlayback) => void;
   onUnsupported: (playback: DefaultPlayback) => void;
 }) {
   const { preferences, t } = useUi();
   const iframe = useRef<HTMLIFrameElement>(null);
-  const manualMedia = useRef<string>();
-  useEffect(() => () => {
-    if (manualMedia.current) void rpc('media', { action: 'release', id: manualMedia.current }).catch(() => {});
-  }, []);
   const [picker, setPicker] = useState(false);
   const [documentRequest, setDocumentRequest] = useState<DocumentRequest>();
   const pendingDocument = useRef<string>();
@@ -110,6 +109,7 @@ export function StoreFrame({ appId, url, title, home, visible, playback, onUnsup
   const current = useRef({ playback, onUnsupported });
   current.current = { playback, onUnsupported };
   const origin = new URL(url).origin;
+  useApplicationState(iframe, origin, instance);
   const source = new URL(url);
   source.searchParams.set('shell', location.origin);
   const { language, theme, text, icons } = preferences;
@@ -149,7 +149,7 @@ export function StoreFrame({ appId, url, title, home, visible, playback, onUnsup
         }
       }
       const file = current.current.playback;
-      if (file && event.data?.kind === 'cld:media-unsupported' && event.data.url === mediaUrl(file.token)) {
+      if (file && !file.manual && event.data?.kind === 'cld:media-unsupported' && event.data.url === mediaUrl(file.token)) {
         current.current.onUnsupported(file);
       }
     }
@@ -161,8 +161,6 @@ export function StoreFrame({ appId, url, title, home, visible, playback, onUnsup
 
   useEffect(() => {
     if (ready && playback) {
-      if (manualMedia.current) void rpc('media', { action: 'release', id: manualMedia.current }).catch(() => {});
-      manualMedia.current = undefined;
       iframe.current?.contentWindow?.postMessage({ kind: 'cld:file',
         url: mediaUrl(playback.token), name: playback.name, autoplay: true }, origin);
     }
@@ -198,10 +196,9 @@ export function StoreFrame({ appId, url, title, home, visible, playback, onUnsup
       } }}/>}
     {picker && <FilePicker home={home} picker={{ id: 'store-media', title: 'Открыть файл', media: true, cancel: () => setPicker(false),
       choose: async ([path]) => {
-        const { token, name } = await rpc<MediaFile>('media', { action: 'open', path });
-        if (manualMedia.current) void rpc('media', { action: 'release', id: manualMedia.current }).catch(() => {});
-        manualMedia.current = token;
-        iframe.current?.contentWindow?.postMessage({ kind: 'cld:file', url: mediaUrl(token), name, autoplay: true }, origin);
+        const file = await rpc<MediaFile>('media', { action: 'open', path });
+        await rpc('media', { action: 'retain', id: file.token });
+        onPlayback({ ...file, path, manual: true });
         setPicker(false);
       } }}/>}
   </>;

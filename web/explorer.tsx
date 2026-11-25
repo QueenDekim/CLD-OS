@@ -16,6 +16,7 @@ import { useUi } from './preferences';
 import { selectionModifier, useSelection } from './selection';
 import { beginShortcutDrag } from './desktop-shortcuts';
 import type { ShortcutTarget } from './desktop-shortcuts';
+import { useWindowState } from './workspace-state';
 
 const parent = (path: string) => path.replace(/\/*$/, '').replace(/\/[^/]+$/, '') || '/';
 type Transfer = { name: string; total: number; fraction: number; stage: 'sending' | 'writing' | 'done' | 'error'; error?: string };
@@ -34,15 +35,15 @@ function filterPattern(pattern: string) {
   return new RegExp(`^${source}$`, 'i');
 }
 
-export function Files({ home, picker, onShortcut, onOpen, location, onNavigate, onWallpaper }: {
+export function Files({ home, picker, onShortcut, onOpen, location, onNavigate, onWallpaper, instance }: {
   home: string; picker?: Picker; onShortcut?: (targets: ShortcutTarget[]) => void; onOpen?: (path: string) => Promise<void>;
-  location?: { path: string }; onNavigate?: (path: string) => void; onWallpaper?: (path: string) => void;
+  location?: { path: string }; onNavigate?: (path: string) => void; onWallpaper?: (path: string) => void; instance?: string;
 }) {
   const { t, preferences, update } = useUi();
   const formatSize = (size: number) => `${new Intl.NumberFormat(preferences.language).format(size)} ${t('байт')}`;
   const [path, setPath] = useState(location?.path ?? picker?.folder ?? home);
   const [address, setAddress] = useState(path);
-  const [previous, setPrevious] = useState<string[]>([]);
+  const [previous, setPrevious] = useWindowState<string[]>(instance, 'history', []);
   const directories = useRef(new Map<string, FileEntry[]>());
   const directoryIds = useRef(new Map<string, number>());
   const rememberedFocus = useRef(new Map<string, string>());

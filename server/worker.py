@@ -12,6 +12,7 @@ import platform
 import pty
 import re
 import secrets
+import select
 import shlex
 import shutil
 import signal
@@ -41,6 +42,7 @@ from web_library import Media, library
 from desktop_shortcuts import desktop_shortcuts
 from window_positions import window_positions
 from wallpapers import wallpapers
+from workspace_state import WorkspaceState
 from Xlib.error import DisplayError, XError
 
 gi.require_version('Gio', '2.0')
@@ -111,6 +113,9 @@ class Session:
         self.sudo_launches = {}
         self.closing_windows = {}
         self.terminal_history = {}
+        self.ended_terminals = set()
+        self.window_session = {}
+        self.workspace_state = WorkspaceState(directory)
         self.frame_pacing = application_pacing()
         self.exited_terminals = set()
         self.home = os.environ['HOME']
@@ -402,26 +407,18 @@ class Session:
             self.terminal_history[identifier] = (0, bytearray())
             return identifier
         identifier = data['id']
+        if identifier not in self.terminals and identifier in self.ended_terminals:
+            if action == 'read':
+                return {'data': '', 'closed': True}
+            if action == 'close':
+                self.ended_terminals.discard(identifier)
+                return None
         pid, fd = self.terminals[identifier]
         if action == 'read':
-            offset, history = self.terminal_history[identifier]
             cursor = data.get('offset', 0)
             if type(cursor) is not int or cursor < 0:
                 raise ValueError('Недопустимая позиция терминала')
-            try:
-                history.extend(os.read(fd, 65536))
-            except BlockingIOError:
-                pass
-            except OSError as exc:
-                if exc.errno != errno.EIO:
-                    raise
-                self.terminal('close', data)
-                return {'data': '', 'closed': True}
-            excess = len(history) - 256 * 1024
-            if excess > 0:
-                del history[:excess]
-                offset += excess
-                self.terminal_history[identifier] = (offset, history)
+            offset, history = self.terminal_history[identifier]
             start = min(len(history), max(0, cursor - offset))
             contents = history[start:start + 65536]
             return {'data': encode(contents), 'offset': offset + start + len(contents), 'closed': False}
@@ -445,6 +442,28 @@ class Session:
                 pass
         else:
             raise ValueError('Неизвестная операция терминала')
+
+    def drain_terminal(self, identifier, fd):
+        try:
+            chunk = os.read(fd, 65536)
+        except BlockingIOError:
+            return
+        except OSError as exc:
+            if exc.errno != errno.EIO:
+                raise
+            chunk = b''
+        if not chunk:
+            self.terminal('close', {'id': identifier})
+            if len(self.ended_terminals) >= 64:
+                self.ended_terminals.pop()
+            self.ended_terminals.add(identifier)
+            return
+        offset, history = self.terminal_history[identifier]
+        history.extend(chunk)
+        excess = len(history) - 1024 * 1024
+        if excess > 0:
+            del history[:excess]
+            self.terminal_history[identifier] = (offset + excess, history)
 
     def system(self, action, data):
         if action == 'info':
@@ -553,8 +572,23 @@ class Session:
             if isinstance(instance, str) and instance in self.window_instances() and type(slot) is int and 0 <= slot < 256:
                 self.live_positions[instance] = {'key': data['key'], 'slot': slot, 'position': {'x': data['x'], 'y': data['y']}}
             return None
+        if operation == 'window-session':
+            if action == 'list':
+                return self.window_session
+            stamp, windows = data.get('updated'), data.get('windows')
+            if (action != 'save' or type(stamp) is not int or not isinstance(windows, dict)
+                    or len(windows) > 256 or len(json.dumps(windows)) > 48000):
+                raise ValueError('Некорректное состояние окон')
+            if stamp >= self.window_session.get('updated', 0):
+                self.window_session = {'updated': stamp, 'windows': windows}
+            return None
         if operation == 'chooser':
             return self.chooser.perform(action, data) if self.chooser else []
+        if operation == 'app-state':
+            if action == 'append':
+                data['content'] = base64.b64decode(data['content'], validate=True)
+            result = self.workspace_state.call(action, data)
+            return encode(result) if isinstance(result, bytes) else result
         if operation == 'library':
             return library(self.home, action, data)
         if operation == 'desktop-shortcuts':
@@ -643,6 +677,7 @@ class Session:
                 del self.live_positions[instance]
 
     def close(self):
+        self.workspace_state.close()
         self.uploads.close()
         self.audio.close()
         self.media.close()
@@ -695,14 +730,21 @@ if __name__ == '__main__':
                 reply({'ok': {'username': os.environ['USER'], 'home': session.home, 'host': socket.gethostname(),
                               **host_identity(session.home),
                               'admin': administrator(os.getuid())}})
-                while raw := requests.readline(MESSAGE_LIMIT + 1):
-                    if len(raw) > MESSAGE_LIMIT or not raw.endswith(b'\n'):
-                        break
-                    try:
-                        reply({'ok': session.dispatch(json.loads(raw))})
-                    except (ValueError, OSError, RuntimeError, KeyError, TypeError, XError, DisplayError, GLib.Error,
-                            subprocess.SubprocessError) as exc:
-                        reply({'error': str(exc)[:3000] or 'Операция не выполнена'})
+                while True:
+                    terminal_fds = {fd: identifier for identifier, (_, fd) in session.terminals.items()}
+                    ready, _, _ = select.select([requests, *terminal_fds], [], [])
+                    for fd in ready:
+                        if fd != requests:
+                            session.drain_terminal(terminal_fds[fd], fd)
+                    if requests in ready:
+                        raw = requests.readline(MESSAGE_LIMIT + 1)
+                        if len(raw) > MESSAGE_LIMIT or not raw.endswith(b'\n'):
+                            break
+                        try:
+                            reply({'ok': session.dispatch(json.loads(raw))})
+                        except (ValueError, OSError, RuntimeError, KeyError, TypeError, XError, DisplayError, GLib.Error,
+                                subprocess.SubprocessError) as exc:
+                            reply({'error': str(exc)[:3000] or 'Операция не выполнена'})
             except BrokenPipeError:
                 pass
             finally:

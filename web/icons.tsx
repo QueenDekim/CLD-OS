@@ -38,7 +38,7 @@ import { Network } from '@react95/icons/Network';
 import { Notepad } from '@react95/icons/Notepad';
 import { Packager } from '@react95/icons/Packager';
 import { Paste } from '@react95/icons/Paste';
-import { PowerOff } from '@react95/icons/PowerOff';
+import { Shell3226 } from '@react95/icons/Shell3226';
 import { Progman1 } from '@react95/icons/Progman1';
 import { Refresh } from '@react95/icons/Refresh';
 import { Settings } from '@react95/icons/Settings';
@@ -52,7 +52,7 @@ import { useUi } from './preferences';
 
 const icons = {
   computer: Computer, server: Msnp32ServerIcon, explorer: FolderFile, folder: Folder, folderOpen: FolderOpen,
-  terminal: MsDos, apps: FolderExe, application: Progman1, settings: Settings, power: PowerOff, start: FlyingWindows100,
+  terminal: MsDos, apps: FolderExe, application: Progman1, settings: Settings, power: Shell3226, start: FlyingWindows100,
   player: (props: ComponentPropsWithoutRef<'svg'>) => <CdMusic {...props} variant="32x32_4"/>,
   store: (props: ComponentPropsWithoutRef<'svg'>) => <Cs3kit103 {...props} variant="32x32_4"/>,
   run: (props: ComponentPropsWithoutRef<'svg'>) => <BatExec {...props} variant="32x32_4"/>,

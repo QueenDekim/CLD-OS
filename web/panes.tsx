@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { SerializeAddon } from '@xterm/addon-serialize';
 import '@xterm/xterm/css/xterm.css';
 import { errorText, rpc, stream, subscribe, toBase64 } from './api';
 import type { Identity, InstalledApp, NativeSize, NativeWindow, PopupSurface } from './api';
@@ -23,6 +24,7 @@ import { beginShortcutDrag } from './desktop-shortcuts';
 import type { ShortcutTarget } from './desktop-shortcuts';
 import { useNativePointerLock } from './pointer-lock';
 import { isVideoPacket, StreamVideo } from './stream-video';
+import { loadWorkspaceState, saveWorkspaceState, useWindowState } from './workspace-state';
 
 function surfaceView(canvas: HTMLCanvasElement) {
   const bounds = canvas.getBoundingClientRect();
@@ -41,14 +43,14 @@ const groupsFor = (app: InstalledApp) => app.categories ?? ({
   'store:media-player': ['AudioVideo'], 'store:paint': ['Graphics'],
 }[app.id] ?? (app.store ? ['Utility'] : []));
 
-export function Applications({ apps, onLaunch, onRefresh, onShortcut, onSudo, chooseLabel }: {
+export function Applications({ apps, onLaunch, onRefresh, onShortcut, onSudo, chooseLabel, instance }: {
   apps: InstalledApp[]; onLaunch: (app: InstalledApp) => void; onRefresh: () => void;
-  onShortcut?: (target: ShortcutTarget) => void; onSudo?: (app: InstalledApp) => void; chooseLabel?: string;
+  onShortcut?: (target: ShortcutTarget) => void; onSudo?: (app: InstalledApp) => void; chooseLabel?: string; instance?: string;
 }) {
   const { t } = useUi();
-  const [search, setSearch] = useState('');
-  const [selection, select] = useState<string>();
-  const [group, setGroup] = useState('all');
+  const [search, setSearch] = useWindowState(instance, 'search', '');
+  const [selection, select] = useWindowState<string | null>(instance, 'selection', null);
+  const [group, setGroup, groupReady] = useWindowState(instance, 'group', 'all');
   const [menu, setMenu] = useState<MenuState>();
   const close = useCallback(() => setMenu(undefined), []);
   const other = (app: InstalledApp) => !appCategories.some(([id]) => groupsFor(app).includes(id));
@@ -83,10 +85,10 @@ export function Applications({ apps, onLaunch, onRefresh, onShortcut, onSudo, ch
   return <section className="pane tab-pane">
     <div className="control-strip"><TextInput aria-label={t('Поиск программ')} placeholder={t('Найти программу')} value={search}
       onChange={event => setSearch(event.target.value)} fullWidth/><Button onClick={onRefresh}>{t('Обновить')}</Button></div>
-    <Tabs key={groups.map(([, label]) => t(label)).join('|')} className="shell-tabs" aria-label={t('Группы программ')} defaultActiveTab={t(active[1])}
-      onChange={label => { setGroup(groups.find(([, name]) => t(name) === label)?.[0] ?? 'all'); select(undefined); }}>
+    {groupReady && <Tabs key={groups.map(([, label]) => t(label)).join('|')} className="shell-tabs" aria-label={t('Группы программ')} defaultActiveTab={t(active[1])}
+      onChange={label => { setGroup(groups.find(([, name]) => t(name) === label)?.[0] ?? 'all'); select(null); }}>
       {groups.map(([id, title]) => <Tab key={id} title={t(title)}>{id === active[0] && listing()}</Tab>)}
-    </Tabs>
+    </Tabs>}
     <div className="status">{t(`Программ: ${filtered.length}`)}</div>
     {chooseLabel && <Frame className="dialog-actions"><Button disabled={!chosen} onClick={() => { if (chosen) onLaunch(chosen); }}>
       {t(chooseLabel)}</Button></Frame>}
@@ -129,17 +131,36 @@ export function TerminalPane({ id, account }: { id: string; account: string }) {
     const terminal = new Terminal({ fontFamily: 'Consolas, monospace', fontSize: Math.round(14 * preferences.text / 100), cursorBlink: true,
       theme: { background: '#13232e', foreground: '#d5eddf', cursor: '#c8f4cc' } });
     const fit = new FitAddon();
+    const serializer = new SerializeAddon();
     terminal.loadAddon(fit);
+    terminal.loadAddon(serializer);
     terminal.open(element);
     terminalRef.current = terminal;
-    let connection: WebSocket;
+    let connection: WebSocket | undefined;
     let disposed = false;
     let ended = false;
     let offset = 0;
     let nextOffset = 0;
+    let lastSnapshot = 0;
+    let pendingWrites = 0;
+    let saving = false;
     let retry: ReturnType<typeof setTimeout>;
+    let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
+    const instance = `terminal-${id}`;
+    type TerminalSnapshot = { contents: string; offset: number; cols: number; rows: number };
+    function saveScreen() {
+      if (disposed || pendingWrites || saving || offset === lastSnapshot) return;
+      saving = true;
+      const screen: TerminalSnapshot = { contents: serializer.serialize({ scrollback: 1000 }),
+        offset, cols: terminal.cols, rows: terminal.rows };
+      void saveWorkspaceState(instance, 'screen', screen).then(() => { lastSnapshot = screen.offset; },
+        () => {}).finally(() => { saving = false; });
+    }
     const send = (data: object) => { if (connection?.readyState === WebSocket.OPEN) connection.send(JSON.stringify(data)); };
-    const resize = () => { fit.fit(); send({ action: 'resize', cols: terminal.cols, rows: terminal.rows }); };
+    const resize = () => {
+      if (!element.clientWidth || !element.clientHeight) return;
+      fit.fit(); send({ action: 'resize', cols: terminal.cols, rows: terminal.rows });
+    };
     resizeRef.current = resize;
     if (selected) void loadHostFont(selected).then(font => {
       if (!disposed) { terminal.options.fontFamily = `"${font}", monospace`; resize(); }
@@ -171,7 +192,16 @@ export function TerminalPane({ id, account }: { id: string; account: string }) {
       connection = stream('terminal', id, { history: '1', offset: String(offset) });
       connection.onopen = () => { resize(); setNotice('Подключено'); };
       connection.onmessage = ({ data }) => {
-        if (typeof data !== 'string') { offset = nextOffset; terminal.write(new Uint8Array(data)); return; }
+        if (typeof data !== 'string') {
+          const complete = nextOffset;
+          pendingWrites++;
+          terminal.write(new Uint8Array(data), () => {
+            pendingWrites--;
+            offset = complete;
+            if (!snapshotTimer) snapshotTimer = setTimeout(() => { snapshotTimer = undefined; saveScreen(); }, 600);
+          });
+          return;
+        }
         const result = JSON.parse(data);
         if (typeof result.offset === 'number') { nextOffset = result.offset; return; }
         ended = true;
@@ -183,8 +213,16 @@ export function TerminalPane({ id, account }: { id: string; account: string }) {
         retry = setTimeout(connect, 800);
       };
     }
-    connect();
-    return () => { disposed = true; clearTimeout(retry); observer.disconnect(); keys.dispose(); connection.close();
+    void loadWorkspaceState<TerminalSnapshot>(instance, 'screen').then(snapshot => {
+      if (disposed) return;
+      if (!snapshot) { connect(); return; }
+      lastSnapshot = offset = nextOffset = snapshot.offset;
+      terminal.resize(snapshot.cols, snapshot.rows);
+      terminal.write(snapshot.contents, () => { if (!disposed) connect(); });
+    }, () => { if (!disposed) connect(); });
+    addEventListener('pagehide', saveScreen);
+    return () => { disposed = true; clearTimeout(retry); clearTimeout(snapshotTimer); observer.disconnect(); keys.dispose(); connection?.close();
+      removeEventListener('pagehide', saveScreen);
       element.removeEventListener('paste', clipboard, true); pasteRef.current = undefined; terminal.dispose();
       terminalRef.current = undefined; resizeRef.current = undefined; };
   }, [id]);
@@ -468,14 +506,14 @@ const systemViews = [
 type SystemView = typeof systemViews[number][0];
 type SystemInfo = { host: string; os: string; kernel: string; uptime: number; load: number[]; memory: string };
 
-export function SystemPane({ user }: { user: Identity }) {
+export function SystemPane({ user, instance }: { user: Identity; instance?: string }) {
   const { t, preferences } = useUi();
-  const [view, setView] = useState<SystemView>('info');
+  const [view, setView, viewReady] = useWindowState<SystemView>(instance, 'view', 'info');
   const [revision, refresh] = useState(0);
   const [value, setValue] = useState<string | SystemInfo>('');
   const [notice, setNotice] = useState('');
   const [problem, setProblem] = useState('');
-  const [target, setTarget] = useState('');
+  const [target, setTarget] = useWindowState(instance, 'target', '');
   const [job, setJob] = useState<string>();
   const [dialog, setDialog] = useState<DialogRequest>();
   useEffect(() => {
@@ -515,7 +553,7 @@ export function SystemPane({ user }: { user: Identity }) {
     : view === 'packages' ? [['install', 'Установить'], ['remove', 'Удалить']] : view === 'processes' ? [['terminate', 'Завершить']] : [];
   const currentTab = systemViews.find(([key]) => key === view)!;
   return <section className="pane tab-pane">
-    <Tabs className="shell-tabs" key={preferences.language} defaultActiveTab={t(currentTab[1])} aria-label={t('Разделы системы')}
+    {viewReady && <Tabs className="shell-tabs" key={preferences.language} defaultActiveTab={t(currentTab[1])} aria-label={t('Разделы системы')}
       onChange={name => {
         setView(systemViews.find(([, label]) => t(label) === name)?.[0] ?? 'info');
         setTarget(''); setNotice('');
@@ -534,7 +572,7 @@ export function SystemPane({ user }: { user: Identity }) {
     </div>
     </>}
       </Tab>)}
-    </Tabs>
+    </Tabs>}
     <div className="status system-status"><span role="status">{t(notice)}</span><Button onClick={() => refresh(value => value + 1)}>{t('Обновить')}</Button></div>
     <DesktopDialog request={dialog} close={() => setDialog(undefined)}/>
     {problem && <ErrorAlert message={problem} close={() => setProblem('')}/>}
@@ -562,9 +600,9 @@ export function PowerPane({ onLogout }: { onLogout: () => void }) {
   </form>;
 }
 
-export function RunPane({ onLaunch }: { onLaunch: () => void }) {
+export function RunPane({ onLaunch, instance }: { onLaunch: () => void; instance?: string }) {
   const { t } = useUi();
-  const [command, setCommand] = useState('');
+  const [command, setCommand] = useWindowState(instance, 'command', '');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   return <form className="pane power" onSubmit={async event => {

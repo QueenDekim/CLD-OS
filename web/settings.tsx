@@ -13,6 +13,7 @@ import { errorText, rpc } from './api';
 import { Icon } from './icons';
 import { DesktopDialog, ErrorAlert } from './dialog';
 import { FilePicker } from './explorer';
+import { useWindowState } from './workspace-state';
 import { version as sourceVersion } from '../package.json';
 
 const version = import.meta.env.VITE_CLD_VERSION || sourceVersion;
@@ -36,9 +37,9 @@ async function wallpaperPicture(file: File) {
   } finally { image.close(); }
 }
 
-export function SettingsPane({ home }: { home: string }) {
+export function SettingsPane({ home, instance }: { home: string; instance?: string }) {
   const { preferences, update, t } = useUi();
-  const [tab, setTab] = useState('Интерфейс');
+  const [tab, setTab, tabReady] = useWindowState(instance, 'tab', 'Интерфейс');
   const [pictures, setPictures] = useState<string[]>([]);
   const [problem, setProblem] = useState('');
   const [picker, setPicker] = useState(false);
@@ -83,7 +84,7 @@ export function SettingsPane({ home }: { home: string }) {
   }
   const sections = ['Интерфейс', 'Обои', 'Стриминг', 'О программе'];
   return <Frame className="pane settings-pane tab-pane">
-    <Tabs className="shell-tabs" key={preferences.language} defaultActiveTab={t(tab)} aria-label={t('Разделы настроек')}
+    {tabReady && <Tabs className="shell-tabs" key={preferences.language} defaultActiveTab={t(tab)} aria-label={t('Разделы настроек')}
       onChange={name => setTab(sections.find(section => t(section) === name) ?? sections[0])}>
       <Tab title={t('Интерфейс')}><Frame className="settings-fields">
         <Fieldset legend={t('Язык интерфейса')}>
@@ -143,7 +144,7 @@ export function SettingsPane({ home }: { home: string }) {
         <div>{t('Разработчик')} · Victor Collins (DekimDev)</div>
         <div>{t('Компоненты интерфейса')} · <a href="https://github.com/React95/React95" target="_blank" rel="noreferrer">React95</a></div>
       </Frame></Tab>
-    </Tabs>
+    </Tabs>}
     <Frame className="settings-footer"><Button onClick={() => {
       update({ ...defaults, wallpaperId: undefined });
       if (graphics?.available && !graphics.enabled) void configureGraphics(true);

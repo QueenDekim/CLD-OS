@@ -38,8 +38,10 @@ def library(home, action, data):
             records = {}
         if action == 'list':
             return list(records.values())
-        if action == 'install':
+        if action in ('install', 'upgrade'):
             app = data['app']
+            if action == 'upgrade' and records.get(app['id'], {}).get('version') != data.get('from'):
+                return list(records.values())
             if len(records) >= 100 and app['id'] not in records:
                 raise ValueError('Установлено слишком много приложений')
             records[app['id']] = app
@@ -86,7 +88,7 @@ class MediaSource:
     handle: int
     kind: str
     size: int
-    expires: float
+    expires: float | None
     process: subprocess.Popen | None = None
     temporary: Path | None = None
     deadline: float = 0
@@ -153,7 +155,7 @@ class Media:
     def call(self, action, data):
         now = time.monotonic()
         for token, source in list(self.files.items()):
-            if now >= source.expires:
+            if source.expires is not None and now >= source.expires:
                 self.files.pop(token).close()
         if action == 'open':
             path = Path(data['path'])
@@ -170,7 +172,10 @@ class Media:
                 os.close(handle)
                 raise
             if len(self.files) >= 24:
-                oldest = next(iter(self.files))
+                oldest = next((key for key, item in self.files.items() if item.expires is not None), None)
+                if oldest is None:
+                    os.close(handle)
+                    raise ValueError('Открыто слишком много медиафайлов')
                 self.files.pop(oldest).close()
             token = secrets.token_urlsafe(24)
             source = MediaSource(handle, kind, info.st_size, now + 7200)
@@ -184,7 +189,11 @@ class Media:
                 released.close()
             return None
         source = self.files[token]
-        source.expires = now + 7200
+        if action == 'retain':
+            source.expires = None
+            return None
+        if source.expires is not None:
+            source.expires = now + 7200
         if source.pending(now):
             return {'pending': True}
         if action == 'info':

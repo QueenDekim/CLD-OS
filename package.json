@@ -1,6 +1,6 @@
 {
   "name": "cld-os",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,6 +11,7 @@
     "@react95/icons": "2.14.0",
     "@vanilla-extract/dynamic": "2.1.5",
     "@xterm/addon-fit": "0.10.0",
+    "@xterm/addon-serialize": "0.13.0",
     "@xterm/xterm": "5.5.0",
     "react": "18.3.1",
     "react-dom": "18.3.1"

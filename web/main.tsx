@@ -26,6 +26,7 @@ import { shortcutId, useDesktopShortcuts } from './desktop-shortcuts';
 import type { ShortcutTarget } from './desktop-shortcuts';
 import { ContextMenu } from './context-menu';
 import type { MenuState } from './context-menu';
+import { WebSessionFrame } from './workspace-state';
 import './style.css';
 
 const shortcuts = {
@@ -48,19 +49,11 @@ type DesktopWindow = {
   x: number; y: number; z: number; positionGroup: string; positionSlot: number; hidden?: boolean; maximized?: boolean;
   native?: NativeWindow; terminal?: string; url?: string; restore?: NativeSize;
   frameSize?: NativeSize; shellSize?: NativeSize; artwork?: string; store?: boolean; playback?: DefaultPlayback; location?: { path: string };
+  runtime?: string;
 };
-type OpenWindow = Pick<DesktopWindow, 'app' | 'x' | 'y' | 'z' | 'hidden' | 'maximized' | 'restore' | 'shellSize' | 'playback' | 'location'>;
+type OpenWindow = Pick<DesktopWindow, 'app' | 'x' | 'y' | 'z' | 'hidden' | 'maximized' | 'restore' | 'shellSize' | 'playback' | 'location' | 'runtime'>;
 type WindowSession = Record<string, OpenWindow>;
 type SessionLayout = { updated?: number; windows?: WindowSession };
-const windowSessionKey = 'cld-window-session';
-
-function readWindowSession(workspace: string): SessionLayout {
-  try {
-    const saved = JSON.parse(sessionStorage.getItem(windowSessionKey) || 'null');
-    if (saved?.workspace === workspace && saved.windows) return saved;
-  } catch { /* The browser can disable session storage. */ }
-  return {};
-}
 
 const chrome = { width: 14, height: 43 };
 const desktopSize = () => ({ width: innerWidth, height: innerHeight - taskbarHeight });
@@ -245,10 +238,7 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
   const [shortcutPicker, setShortcutPicker] = useState<'program' | 'file' | 'folder'>();
   const [dialog, setDialog] = useState<DialogRequest>();
   const [problem, setProblem] = useState('');
-  const [savedLayout] = useState(() => {
-    const local = readWindowSession(user.workspace);
-    return (local.updated ?? 0) >= (initialSession.updated ?? 0) && local.windows ? local : initialSession;
-  });
+  const [savedLayout] = useState(initialSession);
   const savedSession = useRef(savedLayout.windows ?? {}).current;
   const [restored, setRestored] = useState({ native: false, terminal: false, web: false });
   const storedSession = useRef('');
@@ -290,7 +280,8 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
     const offset = (current.length % 8) * 24;
     const x = Number.isInteger(saved?.x) && Math.abs(saved.x) <= 65535 ? saved.x : Math.min(126 + offset, Math.max(8, innerWidth - 420));
     const y = Number.isInteger(saved?.y) && Math.abs(saved.y) <= 65535 ? saved.y : 64 + offset;
-    return { id, title, icon, app, x, y, positionGroup, positionSlot, z: ++order.current };
+    return { id, title, icon, app, x, y, positionGroup, positionSlot, z: ++order.current,
+      runtime: app === 'native' || app === 'starting' || app === 'terminal' ? undefined : crypto.randomUUID() };
   }, []);
 
   const restoreWindow = useCallback((item: DesktopWindow): DesktopWindow => {
@@ -314,20 +305,18 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
     const pending = Object.entries(savedSession).filter(([, { app }]) =>
       (app === 'native' || app === 'terminal' || app === 'web') && !restored[app]);
     const open = new Map<string, OpenWindow>(pending);
-    for (const { id, app, x, y, z, hidden, maximized, restore, shellSize, playback, location } of windows) {
+    for (const { id, app, x, y, z, hidden, maximized, restore, shellSize, playback, location, runtime } of windows) {
       if (app === 'starting') continue;
-      open.set(id, { app, x, y, z, hidden, maximized, restore, shellSize, playback, location });
+      open.set(id, { app, x, y, z, hidden, maximized, restore, shellSize, playback, location, runtime });
     }
     const value = JSON.stringify(Object.fromEntries(open));
     if (value === storedSession.current) return;
     storedSession.current = value;
     const current = { updated: Math.max(Date.now(), (sessionSave.current?.updated ?? savedLayout.updated ?? 0) + 1), windows: Object.fromEntries(open) };
     sessionSave.current = current;
-    try { sessionStorage.setItem(windowSessionKey, JSON.stringify({ workspace: user.workspace, ...current })); }
-    catch { /* Window positions are still saved to the profile. */ }
     clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => void rpc('window-session', { action: 'save', ...current }).catch(() => {}), 150);
-  }, [restored, savedSession, savedLayout, user.workspace, windows]);
+  }, [restored, savedSession, savedLayout, windows]);
 
   useEffect(() => {
     const flush = () => {
@@ -555,7 +544,9 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
       if (item.terminal) {
         delete restoredPositions.current[item.id];
         void rpc('terminal', { id: item.terminal, action: 'close' }).catch(error => notify(errorText(error)));
+        void rpc('app-state', { action: 'drop', instance: item.id }).catch(() => {});
       }
+      if (item.runtime) void rpc('app-state', { action: 'drop', instance: item.runtime }).catch(() => {});
       setWindows(current => current.filter(window => window.id !== item.id));
       return;
     }
@@ -594,6 +585,7 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
     const target = await rpc<{ app: InstalledApp; file: MediaFile } | null>('media', { action: 'default', path }).catch(() => null);
     if (target && await supportsMedia(target.file)) {
       if (attempt === mediaAttempt.current) {
+        await rpc('media', { action: 'retain', id: target.file.token });
         if (playingToken.current) void rpc('media', { action: 'release', id: playingToken.current }).catch(() => {});
         playingToken.current = target.file.token;
         launch(target.app, { ...target.file, path });
@@ -609,6 +601,12 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
     setWindows(current => current.filter(win => win.playback?.token !== playback.token));
     void rpc('media', { action: 'release', id: playback.token }).catch(() => {});
     void startNative(playback.path.split('/').at(-1) || playback.path, fileIcon(playback.path), { path: playback.path });
+  }
+  function useMediaFile(item: DesktopWindow, playback: DefaultPlayback) {
+    const previous = playingToken.current;
+    if (previous && previous !== playback.token) void rpc('media', { action: 'release', id: previous }).catch(() => {});
+    playingToken.current = playback.token;
+    setWindows(current => current.map(window => window.id === item.id ? { ...window, playback } : window));
   }
   async function addShortcuts(targets: ShortcutTarget[]) {
     if (!targets.length) return [];
@@ -729,23 +727,23 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
       onShellResize={resizeShell}
       onResize={size => void rpc('window', { id: item.native?.id, action: 'resize', ...size }).catch(error => notify(errorText(error)))}
       onAction={action => control(item, action)}>
-      {item.app === 'files' && <Files home={user.home} location={item.location} onShortcut={addShortcuts} onOpen={openFile}
+      {item.app === 'files' && <Files home={user.home} location={item.location} onShortcut={addShortcuts} onOpen={openFile} instance={item.runtime}
         onWallpaper={setWallpaper} onNavigate={path => setWindows(current => current.map(window =>
           window.id === item.id ? { ...window, location: { path } } : window))}/>}
-      {item.app === 'apps' && <Applications apps={apps} onLaunch={launch} onRefresh={refreshApps} onSudo={launchSudo}
+      {item.app === 'apps' && <Applications apps={apps} onLaunch={launch} onRefresh={refreshApps} onSudo={launchSudo} instance={item.runtime}
         onShortcut={target => addShortcuts([target])}/>}
       {item.app === 'terminal' && item.terminal && <TerminalPane id={item.terminal} account={`${user.host}:${user.username}`}/>}
-      {item.app === 'system' && <SystemPane user={user}/>}
-      {item.app === 'settings' && <SettingsPane home={user.home}/>}
+      {item.app === 'system' && <SystemPane user={user} instance={item.runtime}/>}
+      {item.app === 'settings' && <SettingsPane home={user.home} instance={item.runtime}/>}
       {item.app === 'starting' && <StartingPane/>}
       {item.app === 'service' && user.admin && <ServiceSettings/>}
       {item.app === 'store' && <StorePane launch={launch} changed={refreshApps}/>}
       {item.app === 'power' && <PowerPane onLogout={signOut}/>}
-      {item.app === 'run' && <RunPane onLaunch={() => control(item, 'close')}/>}
-      {item.url && item.store && <StoreFrame key={item.url} appId={item.id.slice(4)} url={item.url} title={t(item.title)} home={user.home} visible={!item.hidden}
-        playback={item.playback} onUnsupported={useSystemPlayer}/>}
-      {item.url && !item.store && <iframe className="web-app fill" src={item.url} title={item.title}
-        sandbox="allow-scripts allow-forms allow-same-origin allow-downloads" referrerPolicy="no-referrer"/>}
+      {item.app === 'run' && <RunPane instance={item.runtime} onLaunch={() => control(item, 'close')}/>}
+      {item.url && item.runtime && item.store && <StoreFrame key={item.url} instance={item.runtime} appId={item.id.slice(4)} url={item.url}
+        title={t(item.title)} home={user.home} visible={!item.hidden} playback={item.playback}
+        onPlayback={file => useMediaFile(item, file)} onUnsupported={useSystemPlayer}/>}
+      {item.url && item.runtime && !item.store && <WebSessionFrame instance={item.runtime} url={item.url} title={item.title}/>}
       {item.native && <NativePane window={item.native} active={item.id === top?.id} visible={!item.hidden} onGeometry={size => {
         setWindows(current => {
           const old = current.find(win => win.id === item.id)?.frameSize;
