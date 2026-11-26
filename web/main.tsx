@@ -739,12 +739,12 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
           icon: <Icon name={shortcuts[key][1]} size={16}/>, action: () => void open(key) })),
         { label: 'Виджеты', icon: <Icon name="processes" size={16}/>,
           children: [
-            ...(['cpu', 'memory'] as const).map(kind => ({ label: widgetTitles[kind], disabled: !monitors.ready,
+            ...(['cpu', 'memory'] as const).map(kind => ({ label: widgetTitles[kind],
               ...(monitors.items.some(item => item.kind === kind) ? { icon: <Icon name="info" size={16}/> } : {}),
               action: () => monitors.add(kind) })),
             'divider',
             ...([['disk', 'Добавить виджет диска'], ['http', 'Добавить проверку HTTP'], ['icmp', 'Добавить проверку ICMP']] as const)
-              .map(([kind, label]) => ({ label, disabled: !monitors.ready, action: () => monitors.add(kind) })),
+              .map(([kind, label]) => ({ label, action: () => monitors.add(kind) })),
           ] },
         ...(document.fullscreenEnabled && escapeKeyboard() ? [{
           label: document.fullscreenElement ? 'Выйти из полноэкранного режима' : 'Полноэкранный режим',

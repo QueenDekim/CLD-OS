@@ -67,7 +67,6 @@ function placeWidgets(items: Monitor[], viewport: NativeSize) {
 export function useMonitorWidgets(viewport: NativeSize, notify: (message: string) => void) {
   const { preferences } = useUi();
   const [items, setItems] = useState<Monitor[]>([]);
-  const [ready, setReady] = useState(false);
   const current = useRef(items);
   const queue = useRef(Promise.resolve(true));
   const oldSettings = useRef({ widgets: preferences.widgets, probes: preferences.probes, viewport }).current;
@@ -83,9 +82,13 @@ export function useMonitorWidgets(viewport: NativeSize, notify: (message: string
   }, [oldSettings]);
   useEffect(() => {
     let active = true;
-    void load().then(saved => {
-      if (active) { current.current = saved; setItems(saved); setReady(true); }
-    }, error => { if (active) notify(errorText(error)); });
+    queue.current = load().then(saved => {
+      if (active) { current.current = saved; setItems(saved); }
+      return true;
+    }, error => {
+      if (active) notify(errorText(error));
+      return false;
+    });
     return () => { active = false; };
   }, [load, notify]);
   function change(request: () => object) {
@@ -100,7 +103,7 @@ export function useMonitorWidgets(viewport: NativeSize, notify: (message: string
     queue.current = next;
     return next;
   }
-  return { items, ready,
+  return { items,
     add(kind: Widget) {
       void change(() => {
         const existing = (kind === 'cpu' || kind === 'memory') && current.current.find(item => item.kind === kind);
