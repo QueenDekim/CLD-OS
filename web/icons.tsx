@@ -23,6 +23,7 @@ import { Folder } from '@react95/icons/Folder';
 import { FolderExe } from '@react95/icons/FolderExe';
 import { FolderFile } from '@react95/icons/FolderFile';
 import { FolderOpen } from '@react95/icons/FolderOpen';
+import { Freecell1 } from '@react95/icons/Freecell1';
 import { Font } from '@react95/icons/Font';
 import { HardwareDiag } from '@react95/icons/HardwareDiag';
 import { HtmlPage } from '@react95/icons/HtmlPage';
@@ -44,6 +45,7 @@ import { Refresh } from '@react95/icons/Refresh';
 import { Regedit } from '@react95/icons/Regedit';
 import { Settings } from '@react95/icons/Settings';
 import { Shell328 } from '@react95/icons/Shell328';
+import { Sol1 } from '@react95/icons/Sol1';
 import { Shortcut } from '@react95/icons/Shortcut';
 import { Taskman100 } from '@react95/icons/Taskman100';
 import { Time } from '@react95/icons/Time';
@@ -62,7 +64,7 @@ const icons = {
   rename: FilePencil, properties: FileSettings, upload: FileTransfer, download: Download, info: InfoBubble,
   processes: Taskman100, services: HardwareDiag, network: Network, disk: Shell328, user: User, groups: Keys, log: LogView,
   calculator: Calculator, notepad: Notepad, paint: Mspaint, clock: Time, characters: Charmap1, associations: Regedit,
-  back: ArrowLeft, up: Back,
+  back: ArrowLeft, up: Back, klondike: Sol1, freecell: Freecell1,
 };
 
 export type IconName = keyof typeof icons;
@@ -88,7 +90,8 @@ const storeIcons = new Map<string, IconName>([['store:media-player', 'player'], 
   ['store:association-editor', 'associations'], ['store:samba-dc', 'groups'], ['store:firewall-manager', 'settings'],
   ['store:mail-server', 'network'], ['store:disk-monitor', 'disk'], ['store:server-services', 'services'],
   ['store:package-manager', 'archive'], ['store:network-analyzer', 'network'], ['store:configuration-editor', 'properties'],
-  ['store:docker-manager', 'processes'], ['store:qemu-manager', 'computer'], ['store:web-shortcuts', 'shortcut']]);
+  ['store:docker-manager', 'processes'], ['store:qemu-manager', 'computer'], ['store:doom', 'terminal'],
+  ['store:klondike', 'klondike'], ['store:freecell', 'freecell']]);
 
 export function applicationIcon(app: Pick<InstalledApp, 'id' | 'terminal' | 'url'>): IconName {
   const storeIcon = storeIcons.get(app.id);

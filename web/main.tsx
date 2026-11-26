@@ -29,8 +29,7 @@ import { ContextMenu } from './context-menu';
 import type { MenuState } from './context-menu';
 import { WebSessionFrame } from './workspace-state';
 import { NetworkStatus } from './network-status';
-import { MonitorWidgets, widgetTitles } from './monitor-widgets';
-import type { Widget } from './monitor-widgets';
+import { MonitorWidgets, useMonitorWidgets, widgetTitles } from './monitor-widgets';
 import { escapeKeyboard } from './pointer-lock';
 import './style.css';
 
@@ -266,6 +265,7 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
   const [notice, notify] = useState('');
   const desktopShortcuts = useDesktopShortcuts(account, notify);
   const [viewport, setViewport] = useState(desktopSize);
+  const monitors = useMonitorWidgets(viewport, notify);
   const [context, setContext] = useState<MenuState>();
   const closeContext = useCallback(() => setContext(undefined), []);
   const fitted = useRef(new Set<number>());
@@ -738,11 +738,14 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
         ...(['files', 'apps', 'settings'] as const).map(key => ({ label: shortcuts[key][0],
           icon: <Icon name={shortcuts[key][1]} size={16}/>, action: () => void open(key) })),
         { label: 'Виджеты', icon: <Icon name="processes" size={16}/>,
-          children: (Object.keys(widgetTitles) as Widget[]).map(kind => ({
-            label: widgetTitles[kind],
-            ...(preferences.widgets[kind] ? { icon: <Icon name="info" size={16}/> } : {}),
-            action: () => update({ widgets: { ...preferences.widgets, [kind]: !preferences.widgets[kind] } }),
-          })) },
+          children: [
+            ...(['cpu', 'memory'] as const).map(kind => ({ label: widgetTitles[kind], disabled: !monitors.ready,
+              ...(monitors.items.some(item => item.kind === kind) ? { icon: <Icon name="info" size={16}/> } : {}),
+              action: () => monitors.add(kind) })),
+            'divider',
+            ...([['disk', 'Добавить виджет диска'], ['http', 'Добавить проверку HTTP'], ['icmp', 'Добавить проверку ICMP']] as const)
+              .map(([kind, label]) => ({ label, disabled: !monitors.ready, action: () => monitors.add(kind) })),
+          ] },
         ...(document.fullscreenEnabled && escapeKeyboard() ? [{
           label: document.fullscreenElement ? 'Выйти из полноэкранного режима' : 'Полноэкранный режим',
           icon: <Icon name="computer" size={16}/>,
@@ -800,7 +803,7 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
         });
       }}/>}
     </Frame>)}
-    <MonitorWidgets/>
+    <MonitorWidgets layout={monitors} viewport={viewport}/>
     <NetworkStatus/>
     {notice && <RetroFrame className="toast" role="alert">{t(notice)}<Button square title={t('Закрыть уведомление')} onClick={() => notify('')}>×</Button></RetroFrame>}
     {!!closing.length && <RetroFrame className="closing-notices">

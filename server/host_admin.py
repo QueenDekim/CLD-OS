@@ -173,8 +173,15 @@ def run_host_admin(payload, uid=0):
             return {'text': execute(*virsh, 'define', '/dev/stdin', content=xml)}
     elif section == 'disks':
         if action == 'list':
-            return {'text': execute('lsblk', '-e', '7', '-o', 'NAME,TYPE,SIZE,FSTYPE,FSUSE%,MOUNTPOINTS,MODEL')
-                            + '\n\n' + execute('df', '-hT', '-x', 'tmpfs', '-x', 'devtmpfs')}
+            devices = json.loads(execute('lsblk', '-e', '7', '-l', '-J', '-p',
+                                         '-o', 'NAME,TYPE,SIZE,FSTYPE,FSUSE%,MOUNTPOINTS,MODEL'))['blockdevices']
+            rows = []
+            for device in devices:
+                name = device['name']
+                values = [name, device['type'], device['size'], device['fstype'], device['fsuse%'],
+                          ', '.join(value for value in device['mountpoints'] or [] if value), device['model']]
+                rows.append({'id': name, 'values': [value or '' for value in values]})
+            return {'rows': rows[:150]}
         if action == 'smart':
             if not shutil.which('smartctl'):
                 return {'missing': 'smartmontools'}
@@ -248,7 +255,11 @@ def run_host_admin(payload, uid=0):
                 directory = Path(execute('testparm', '-s', '--parameter-name=private dir'))
                 if not (directory / 'sam.ldb').is_file():
                     return {'text': 'The Samba AD domain controller has not been configured on this host.'}
-            return {'text': execute('samba-tool', *view)[-14000:]}
+            output = execute('samba-tool', *view)
+            if action in ('users', 'groups', 'units'):
+                names = output.splitlines()[:200]
+                return {'rows': [{'id': name, 'values': [name]} for name in names]}
+            return {'text': output[-14000:]}
         if action in ('enable-user', 'disable-user'):
             name = target(payload, r'[A-Za-z0-9_.@-]{1,128}')
             return {'text': execute('samba-tool', 'user', action.split('-')[0], '--', name)}

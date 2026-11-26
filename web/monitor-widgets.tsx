@@ -1,14 +1,22 @@
-import { useEffect, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { MouseEvent, PointerEvent, ReactNode } from 'react';
+import { Cursor } from '@react95/core/Cursor';
+import { Dropdown } from '@react95/core/Dropdown';
 import { Button, Frame, TextInput, TitleBar } from './design';
 import { errorText, rpc } from './api';
+import type { NativeSize } from './api';
 import { useUi } from './preferences';
 
 export const widgetTitles = { cpu: 'Загрузка процессора', memory: 'Оперативная память', disk: 'Использование диска',
   http: 'Мониторинг HTTP', icmp: 'Мониторинг ICMP' } as const;
-export type Widget = keyof typeof widgetTitles;
-type Metrics = { cpu: { total: number; idle: number }; memory: Usage; disk: Usage };
+type Widget = keyof typeof widgetTitles;
+type Position = { x: number; y: number };
+type Monitor = { id: string; kind: Widget; target?: string; position?: Position };
+type Changes = Partial<Pick<Monitor, 'target' | 'position'>>;
+type ChangeMonitor = (changes: Changes) => Promise<boolean>;
+type Metrics = { cpu: { total: number; idle: number }; memory: Usage };
 type Usage = { total: number; used: number };
+type DiskMetrics = { volumes: { path: string; source: string; filesystem: string }[]; usage: Record<string, Usage | null> };
 type Probe = { ok: boolean; milliseconds?: number; status?: number; missing?: string };
 type Sample = number | null;
 const colors = { cpu: '#82f073', memory: '#67d7ee', disk: '#eaca63', http: '#ec9ed0', icmp: '#9ba8ff' };
@@ -16,6 +24,96 @@ const sampleLimit = 48;
 const append = (samples: Sample[], value: Sample) => [...samples.slice(1 - sampleLimit), value];
 const percent = ({ used, total }: Usage) => total > 0 ? used * 100 / total : 0;
 const gib = (value: number) => (value / 2 ** 30).toFixed(1);
+const grid = 8;
+const gridFloor = (value: number) => Math.max(0, Math.floor(value / grid) * grid);
+const widgetId = () => crypto.randomUUID().replaceAll('-', '');
+const widgetWidth = (viewport: NativeSize) => Math.min(256, gridFloor(viewport.width - 2 * grid));
+const widgetHeight = (kind: Widget) => kind === 'cpu' || kind === 'memory' ? 112 : 136;
+
+function snap(position: Position, viewport: NativeSize, kind: Widget): Position {
+  const clamp = (value: number, available: number) => Math.min(gridFloor(available), Math.max(0, Math.round(value / grid) * grid));
+  return { x: clamp(position.x, viewport.width - widgetWidth(viewport)), y: clamp(position.y, viewport.height - widgetHeight(kind)) };
+}
+
+function placeWidgets(items: Monitor[], viewport: NativeSize) {
+  const width = widgetWidth(viewport);
+  const placed = new Map<string, Position>();
+  const occupied: { position: Position; height: number }[] = [];
+  function place(item: Monitor, position: Position) {
+    placed.set(item.id, position);
+    occupied.push({ position, height: widgetHeight(item.kind) });
+  }
+  for (const item of items) if (item.position) place(item, snap(item.position, viewport, item.kind));
+  for (const item of items) {
+    if (placed.has(item.id)) continue;
+    const height = widgetHeight(item.kind);
+    const right = gridFloor(viewport.width - width - grid);
+    let free: Position | undefined;
+    for (let x = right; x >= 0 && !free; x -= width + grid) {
+      for (let y = grid; y + height <= viewport.height; y += grid) {
+        if (occupied.every(({ position: other, height: h }) => x >= other.x + width + grid || x + width + grid <= other.x
+            || y >= other.y + h + grid || y + height + grid <= other.y)) {
+          free = { x, y };
+          break;
+        }
+      }
+    }
+    const available = Math.max(1, Math.floor((viewport.height - height) / 24));
+    place(item, free ?? { x: right, y: (placed.size % available) * 24 });
+  }
+  return placed;
+}
+
+export function useMonitorWidgets(viewport: NativeSize, notify: (message: string) => void) {
+  const { preferences } = useUi();
+  const [items, setItems] = useState<Monitor[]>([]);
+  const [ready, setReady] = useState(false);
+  const current = useRef(items);
+  const queue = useRef(Promise.resolve(true));
+  const oldSettings = useRef({ widgets: preferences.widgets, probes: preferences.probes, viewport }).current;
+  const load = useCallback(async () => {
+    const saved = await rpc<Monitor[] | null>('monitor-widgets', { action: 'list' });
+    if (saved) return saved;
+    const previous = (Object.keys(widgetTitles) as Widget[]).filter(kind => oldSettings.widgets[kind]).map(kind => ({
+      id: widgetId(), kind, target: kind === 'disk' ? '/' : kind === 'http' || kind === 'icmp' ? oldSettings.probes[kind] : undefined,
+    }));
+    const positions = placeWidgets(previous, oldSettings.viewport);
+    return previous.length ? rpc<Monitor[]>('monitor-widgets', { action: 'import',
+      items: previous.map(item => ({ ...item, position: positions.get(item.id) })) }) : [];
+  }, [oldSettings]);
+  useEffect(() => {
+    let active = true;
+    void load().then(saved => {
+      if (active) { current.current = saved; setItems(saved); setReady(true); }
+    }, error => { if (active) notify(errorText(error)); });
+    return () => { active = false; };
+  }, [load, notify]);
+  function change(request: () => object) {
+    const next = queue.current.then(async () => {
+      try {
+        const updated = await rpc<Monitor[]>('monitor-widgets', request());
+        current.current = updated;
+        setItems(updated);
+        return true;
+      } catch (error) { notify(errorText(error)); return false; }
+    });
+    queue.current = next;
+    return next;
+  }
+  return { items, ready,
+    add(kind: Widget) {
+      void change(() => {
+        const existing = (kind === 'cpu' || kind === 'memory') && current.current.find(item => item.kind === kind);
+        if (existing) return { action: 'remove', id: existing.id };
+        const item = { id: widgetId(), kind, target: kind === 'disk' ? '/' : undefined };
+        const position = placeWidgets([...current.current, item], viewport).get(item.id);
+        return { action: 'add', item: { ...item, position } };
+      });
+    },
+    remove: (id: string) => change(() => ({ action: 'remove', id })),
+    update: (id: string, changes: Changes) => change(() => ({ action: 'update', id, ...changes })),
+  };
+}
 
 function Chart({ data, color, limit, label }: { data: Sample[]; color: string; limit: number; label: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -67,26 +165,63 @@ function Chart({ data, color, limit, label }: { data: Sample[]; color: string; l
   return <canvas ref={canvas} className="monitor-chart" role="img" aria-label={label}/>;
 }
 
-function WidgetFrame({ kind, children }: { kind: Widget; children: ReactNode }) {
-  const { preferences, t, update } = useUi();
-  const title = t(widgetTitles[kind]);
-  return <Frame className="monitor-widget" bgColor="$material" boxShadow="$out" role="region" aria-label={title}>
-    <TitleBar className="monitor-heading" title={title}>
-      <TitleBar.OptionsBox><TitleBar.Close aria-label={`${t('Скрыть')} ${title}`}
-        onClick={() => update({ widgets: { ...preferences.widgets, [kind]: false } })}/></TitleBar.OptionsBox>
+function WidgetFrame({ item, position, viewport, raised, raise, update, remove, children }: {
+  item: Monitor; position: Position; viewport: NativeSize; raised: boolean; raise: () => void;
+  update: ChangeMonitor; remove: () => void; children: ReactNode;
+}) {
+  const { t } = useUi();
+  const title = [t(widgetTitles[item.kind]), item.target].filter(Boolean).join(' · ');
+  const drag = useRef<{ pointer: number; start: Position; origin: Position }>();
+  const [draft, setDraft] = useState<Position>();
+  function moved(event: PointerEvent<HTMLDivElement>, start: NonNullable<typeof drag.current>) {
+    return snap({ x: start.origin.x + event.clientX - start.start.x, y: start.origin.y + event.clientY - start.start.y },
+      viewport, item.kind);
+  }
+  const shown = draft ?? position;
+  return <Frame className="monitor-widget" bgColor="$material" boxShadow="$out" role="region" aria-label={title}
+    style={{ left: shown.x, top: shown.y, width: widgetWidth(viewport), height: widgetHeight(item.kind), zIndex: raised ? 1 : 0 }}
+    onPointerDown={raise} onFocus={raise} onContextMenu={(event: MouseEvent) => event.preventDefault()}>
+    <TitleBar className={'monitor-heading ' + Cursor.Move} title={title} tabIndex={0} aria-label={t('Переместить виджет')}
+      onPointerDown={(event: PointerEvent<HTMLDivElement>) => {
+        if (event.button !== 0 || (event.target as HTMLElement).closest('button')) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        drag.current = { pointer: event.pointerId, start: { x: event.clientX, y: event.clientY }, origin: shown };
+      }} onPointerMove={(event: PointerEvent<HTMLDivElement>) => {
+        const start = drag.current;
+        if (start?.pointer === event.pointerId) setDraft(moved(event, start));
+      }} onPointerUp={(event: PointerEvent<HTMLDivElement>) => {
+        const start = drag.current;
+        if (start?.pointer !== event.pointerId) return;
+        drag.current = undefined;
+        const next = moved(event, start);
+        if (next.x === start.origin.x && next.y === start.origin.y) { setDraft(undefined); return; }
+        setDraft(next);
+        void update({ position: next }).finally(() => {
+          if (!drag.current) setDraft(previous => previous === next ? undefined : previous);
+        });
+      }} onLostPointerCapture={() => {
+        if (drag.current) { drag.current = undefined; setDraft(undefined); }
+      }} onKeyDown={event => {
+        if (event.target !== event.currentTarget) return;
+        const direction = { ArrowLeft: [-grid, 0], ArrowRight: [grid, 0], ArrowUp: [0, -grid], ArrowDown: [0, grid] }[event.key];
+        if (!direction) return;
+        event.preventDefault();
+        if (!event.repeat) void update({ position: snap({ x: shown.x + direction[0], y: shown.y + direction[1] }, viewport, item.kind) });
+      }}>
+      <TitleBar.OptionsBox><TitleBar.Close aria-label={t('Удалить виджет')} title={t('Удалить виджет')} onClick={remove}/></TitleBar.OptionsBox>
     </TitleBar>
     <Frame className="monitor-body">{children}</Frame>
   </Frame>;
 }
 
-function ProbeWidget({ kind }: { kind: 'http' | 'icmp' }) {
-  const { preferences, update, t } = useUi();
-  const endpoint = preferences.probes[kind];
+function ProbeWidget({ kind, endpoint, update }: { kind: 'http' | 'icmp'; endpoint: string; update: ChangeMonitor }) {
+  const { t } = useUi();
   const [draft, setDraft] = useState(endpoint);
   const [data, setData] = useState<Sample[]>([]);
-  const [status, setStatus] = useState('');
+  const [result, setResult] = useState<Probe>();
+  const [error, setError] = useState('');
   useEffect(() => {
-    setData([]); setStatus('');
+    setDraft(endpoint); setData([]); setResult(undefined); setError('');
     if (!endpoint) return;
     let active = true;
     let timer: number | undefined;
@@ -95,37 +230,84 @@ function ProbeWidget({ kind }: { kind: 'http' | 'icmp' }) {
         const result = await rpc<Probe>('network-probe', { action: kind, target: endpoint });
         if (!active) return;
         setData(values => append(values, result.ok ? result.milliseconds ?? null : null));
-        setStatus(result.missing ? `${t('Не установлен пакет')} ${result.missing}`
-          : [t(result.ok ? 'Доступен' : 'Недоступен'), result.status, result.milliseconds == null ? null : `${result.milliseconds} ms`]
-              .filter(Boolean).join(' · '));
+        setResult(result); setError('');
       } catch (error) {
-        if (active) { setData(values => append(values, null)); setStatus(t(errorText(error))); }
+        if (active) { setData(values => append(values, null)); setError(errorText(error)); }
       }
       if (active) timer = window.setTimeout(probe, 7000);
     }
     void probe();
     return () => { active = false; window.clearTimeout(timer); };
-  }, [kind, endpoint, preferences.language]);
+  }, [kind, endpoint]);
   const ceiling = Math.max(20, Math.ceil(Math.max(0, ...data.map(value => value ?? 0)) / 20) * 20);
-  return <WidgetFrame kind={kind}>
+  const status = error ? t(error) : !result ? '—' : result.missing ? t('Не установлен пакет') + ' ' + result.missing
+    : [t(result.ok ? 'Доступен' : 'Недоступен'), result.status, result.milliseconds == null ? null : result.milliseconds + ' ms']
+        .filter(Boolean).join(' · ');
+  return <>
     <Chart data={data} color={colors[kind]} limit={ceiling} label={t('График задержки')}/>
-    <Frame className="monitor-values"><output>{status || '—'}</output><span>{ceiling} ms</span></Frame>
-    <form className="monitor-target" onSubmit={event => {
-      event.preventDefault(); update({ probes: { ...preferences.probes, [kind]: draft.trim() } });
+    <Frame className="monitor-values"><output title={status}>{status}</output><span>{ceiling} ms</span></Frame>
+    <form className="monitor-target" noValidate onSubmit={event => {
+      event.preventDefault();
+      const target = draft.trim();
+      if (kind === 'http' && target) {
+        try {
+          const url = new URL(target);
+          if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || /\s/.test(target)) throw new Error();
+        } catch { setError('Некорректный адрес проверки'); return; }
+      }
+      if (kind === 'icmp' && target && !/^[A-Za-z0-9:][A-Za-z0-9.:-]{0,252}$/.test(target)) {
+        setError('Некорректный адрес проверки'); return;
+      }
+      setError('');
+      if (target !== endpoint) void update({ target });
     }}>
       <TextInput type={kind === 'http' ? 'url' : 'text'} value={draft} onChange={event => setDraft(event.currentTarget.value)}
-        placeholder={kind === 'http' ? 'https://…' : '192.168.1.1'} aria-label={t('Адрес проверки')}/>
+        maxLength={kind === 'http' ? 511 : 253} placeholder={kind === 'http' ? 'https://…' : '192.168.1.1'} aria-label={t('Адрес проверки')}/>
       <Button type="submit">{t('Применить')}</Button>
     </form>
-  </WidgetFrame>;
+  </>;
 }
 
-export function MonitorWidgets() {
-  const { preferences, t } = useUi();
-  const widgets = preferences.widgets;
-  const enabled = widgets.cpu || widgets.memory || widgets.disk;
-  const [history, setHistory] = useState<{ cpu: Sample[]; memory: Sample[]; disk: Sample[] }>({ cpu: [], memory: [], disk: [] });
-  const [metrics, setMetrics] = useState<Metrics>();
+function UsageChart({ kind, history, usage, unavailable }: { kind: 'cpu' | 'memory' | 'disk'; history: Sample[];
+  usage?: Usage | null; unavailable?: boolean }) {
+  const { t } = useUi();
+  const value = unavailable ? null : history.at(-1);
+  const status = value == null ? unavailable ? t('Диск недоступен') : '—' : Math.round(value) + '%';
+  return <>
+    <Chart data={history} color={colors[kind]} limit={100} label={t('График использования')}/>
+    <Frame className="monitor-values"><output title={status}>{status}</output>
+      {usage && <span>{gib(usage.used)} / {gib(usage.total)} {t('ГиБ')}</span>}</Frame>
+  </>;
+}
+
+function DiskWidget({ path, metrics, update }: { path: string; metrics?: DiskMetrics; update: ChangeMonitor }) {
+  const { t } = useUi();
+  const [history, setHistory] = useState<Sample[]>([]);
+  const mounted = metrics?.volumes.find(volume => volume.path === path);
+  const usage = metrics?.usage[path];
+  useEffect(() => {
+    if (usage !== undefined) setHistory(values => append(values, usage ? percent(usage) : null));
+  }, [usage, path]);
+  const options = metrics?.volumes.map(volume => volume.path) ?? [];
+  if (!mounted) options.unshift(path);
+  return <>
+    <UsageChart kind="disk" history={history} usage={usage} unavailable={!!metrics && (!mounted || usage === null)}/>
+    <Frame className="monitor-target disk-target" title={mounted && mounted.source + ' · ' + mounted.filesystem}>
+      <Dropdown options={options} value={path} aria-label={t('Точка монтирования')}
+        onChange={event => void update({ target: event.currentTarget.value })}/>
+    </Frame>
+  </>;
+}
+
+export function MonitorWidgets({ layout, viewport }: { layout: ReturnType<typeof useMonitorWidgets>; viewport: NativeSize }) {
+  const { t } = useUi();
+  const { items } = layout;
+  const enabled = items.some(item => item.kind === 'cpu' || item.kind === 'memory');
+  const diskPaths = JSON.stringify([...new Set(items.filter(item => item.kind === 'disk').map(item => item.target || '/'))].sort());
+  const [raised, setRaised] = useState('');
+  const [disks, setDisks] = useState<DiskMetrics>();
+  const [history, setHistory] = useState<{ cpu: Sample[]; memory: Sample[] }>({ cpu: [], memory: [] });
+  const [memory, setMemory] = useState<Usage>();
   useEffect(() => {
     if (!enabled) return;
     let active = true;
@@ -137,27 +319,42 @@ export function MonitorWidgets() {
         if (!active) return;
         const total = current.cpu.total - (previous?.total ?? current.cpu.total);
         const idle = current.cpu.idle - (previous?.idle ?? current.cpu.idle);
-        setMetrics(current);
+        setMemory(current.memory);
         setHistory(values => ({ cpu: append(values.cpu, total > 0 ? (total - idle) * 100 / total : null),
-          memory: append(values.memory, percent(current.memory)), disk: append(values.disk, percent(current.disk)) }));
+          memory: append(values.memory, percent(current.memory)) }));
         previous = current.cpu;
-      } catch { if (active) setMetrics(undefined); }
+      } catch { if (active) setMemory(undefined); }
       if (active) timer = window.setTimeout(poll, 2000);
     }
     void poll();
     return () => { active = false; window.clearTimeout(timer); };
   }, [enabled]);
+  useEffect(() => {
+    const paths: string[] = JSON.parse(diskPaths);
+    if (!paths.length) { setDisks(undefined); return; }
+    let active = true;
+    let timer: number | undefined;
+    async function poll(delay: number) {
+      try {
+        const metrics = await rpc<DiskMetrics>('system', { action: 'disk-metrics', paths });
+        if (active) setDisks(metrics);
+      } catch { if (active) setDisks(undefined); }
+      if (active) timer = window.setTimeout(() => void poll(3000), delay);
+    }
+    void poll(350);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [diskPaths]);
+  const positions = placeWidgets(items, viewport);
   return <aside className="monitor-widgets" aria-label={t('Виджеты рабочего стола')}>
-    {(['cpu', 'memory', 'disk'] as const).filter(kind => widgets[kind]).map(kind => {
-      const value = metrics && history[kind].at(-1);
-      const usage = kind !== 'cpu' && metrics?.[kind];
-      return <WidgetFrame key={kind} kind={kind}>
-        <Chart data={history[kind]} color={colors[kind]} limit={100} label={t('График использования')}/>
-        <Frame className="monitor-values"><output>{value == null ? '—' : `${Math.round(value)}%`}</output>
-          {usage && <span>{gib(usage.used)} / {gib(usage.total)} {t('ГиБ')}</span>}</Frame>
+    {items.map(item => {
+      const { id, kind, target } = item;
+      const update: ChangeMonitor = changes => layout.update(id, changes);
+      return <WidgetFrame key={id} item={item} position={positions.get(id)!} viewport={viewport}
+        raised={raised === id} raise={() => setRaised(id)} update={update} remove={() => void layout.remove(id)}>
+        {kind === 'http' || kind === 'icmp' ? <ProbeWidget kind={kind} endpoint={target ?? ''} update={update}/>
+          : kind === 'disk' ? <DiskWidget key={target} path={target || '/'} metrics={disks} update={update}/>
+          : <UsageChart kind={kind} history={history[kind]} usage={kind === 'memory' ? memory : undefined}/>}
       </WidgetFrame>;
     })}
-    {widgets.http && <ProbeWidget kind="http"/>}
-    {widgets.icmp && <ProbeWidget kind="icmp"/>}
   </aside>;
 }

@@ -31,7 +31,8 @@ from app_icons import AppIcons
 from audio import Audio
 from chooser import FileChooser
 from fonts import Fonts
-from mounts import mounted_media
+from mounts import DiskMetrics, mounted_media
+from monitor_config import monitor_config
 from pacing import application_pacing
 from stream_quality import StreamQuality
 from status_notifier import StatusNotifier
@@ -92,6 +93,7 @@ class Session:
         self.terminals = {}
         self.jobs = {}
         self.pings = {}
+        self.disks = DiskMetrics()
         self.commands = []
         self.applications = {}
         self.launches = {}
@@ -514,6 +516,8 @@ class Session:
             self.terminal_history[identifier] = (offset + excess, history)
 
     def system(self, action, data):
+        if action == 'disk-metrics':
+            return self.disks.read(data.get('paths'))
         if action == 'metrics':
             cpu = [int(number) for number in Path('/proc/stat').read_text().splitlines()[0].split()[1:9]]
             memory = dict((parts[0].rstrip(':'), int(parts[1]))
@@ -669,6 +673,8 @@ class Session:
             return library(self.home, action, data)
         if operation == 'desktop-shortcuts':
             return desktop_shortcuts(self.home, action, data)
+        if operation == 'monitor-widgets':
+            return monitor_config(self.home, action, data)
         if operation == 'wallpapers':
             return wallpapers(self.home, action, data)
         if operation == 'audio-volume':
@@ -811,6 +817,7 @@ class Session:
         return {'ok': process.returncode == 0, 'milliseconds': float(match[1]) if match else None}
 
     def close(self):
+        self.disks.close()
         for identifier in list(self.pings):
             self.icmp_probe('close', {'id': identifier})
         self.workspace_state.close()

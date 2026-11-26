@@ -66,7 +66,7 @@ The XDG FileChooser portal opens the WebGUI Explorer for compatible file dialogs
 
 **WebGUI Settings** has tabs for the interface, wallpapers, streaming, and About. Choose English or Russian labels, light or dark themes, and text and icon scales. Upload PNG, JPEG, WebP or animated GIF wallpapers, or select an image on the host. Custom wallpapers are saved separately in the user's home directory and can be renamed or deleted from the wallpaper gallery. The Explorer context menu also offers **Set as wallpaper** for images.
 
-Open **Desktop context menu → Widgets** to toggle separate charts for CPU, memory, root filesystem use, HTTP, and ICMP. Each probe has its own address, status, and latency history. Widgets start hidden and keep their individual visibility settings. The ICMP widget uses `iputils-ping`.
+Open **Desktop context menu → Widgets** to show CPU and memory charts or add individual disk, HTTP, and ICMP widgets. Choose a mounted filesystem in each disk widget and set each network check's address separately. Drag the title bar or move it with the arrow keys to snap each widget to an 8-pixel grid. CLD/OS saves the targets and positions in the Linux user's profile. ICMP checks use `iputils-ping`.
 
 In the terminal, open **Font…** from the context menu to select a font from the host's fontconfig catalog. The selected font is loaded on demand. The **My Server** window shows processes, services, packages, logs, networking, storage, and account information. System actions use the host's authorization policy.
 
@@ -76,7 +76,7 @@ The store in the Start menu installs web apps into the Linux account's library a
 
 With Media Player installed, browser-supported audio and video files open in it by default. The player reads authorized files using HTTP range requests and starts playback when the browser allows autoplay. FFmpeg prepares seekable copies of fragmented MP4s by remuxing the audio and video tracks without transcoding them. Files the browser cannot play open through the host's MIME association.
 
-The app store uses the English-language CLD/OS catalog at `https://cld-store.dekimdev.ru`. In addition to the standard desktop apps, it includes Internet Radio, Markdown Editor, Minesweeper, Card Games, Function Plotter, IRC Client, Web Shortcut Creator, 3D Model Viewer, Binary Editor, and DOOM. The DOOM player runs a user-supplied `.jsdos` bundle locally in the browser. [Hosted catalog](https://cld-store.dekimdev.ru/v1/apps)
+The app store uses the English-language CLD/OS catalog at `https://cld-store.dekimdev.ru`. In addition to the standard desktop apps, it includes Internet Radio, Markdown Editor, Minesweeper, Klondike Solitaire, FreeCell Solitaire, Function Plotter, IRC Client, 3D Model Viewer, Binary Editor, and DOOM. The DOOM app bundles both Freedoom campaigns and opens custom `.jsdos` files locally in the browser. Create shortcuts to HTTPS web apps from **Desktop context menu → Create shortcut → Web app**. [Hosted catalog](https://cld-store.dekimdev.ru/v1/apps)
 
 The IRC client connects to servers that offer secure IRCv3 WebSocket access. 3D Model Viewer supports GLB, glTF, OBJ, STL, PLY and FBX. Binary Editor opens and saves files up to 4 MiB through Explorer, with disassembly for executable formats supported by the host's `objdump` from `binutils`.
 

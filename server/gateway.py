@@ -37,6 +37,7 @@ APP_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,62}')
 VERSION = re.compile(r'[0-9]{1,6}(?:\.[0-9]{1,6}){2}')
 STATEFUL_RELEASES = {'calculator': (1, 0, 1), 'character-map': (1, 0, 3), 'clock': (1, 0, 1),
                      'notepad': (1, 0, 2), 'paint': (1, 0, 2), 'media-player': (1, 2, 3)}
+RETIRED_APPS = {'store:host-administration', 'store:web-shortcuts', 'store:card-games'}
 
 
 @dataclass
@@ -49,7 +50,8 @@ class Session:
     subscriptions: int = 0
     store_retry: float = 0
     store_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    next_probe: dict = field(default_factory=dict)
+    probes: dict = field(default_factory=dict)
+    probe_slots: dict = field(default_factory=lambda: {kind: asyncio.Semaphore(4) for kind in ('http', 'icmp')})
 
     async def call(self, data):
         async with self.lock:
@@ -238,46 +240,64 @@ async def rpc(request):
 
 
 async def network_probe(session, data):
-    started = time.monotonic()
     action = data.get('action')
-    if action not in ('http', 'icmp'):
-        raise web.HTTPBadRequest(text='Некорректный адрес проверки')
-    if started < session.next_probe.get(action, 0):
-        raise web.HTTPTooManyRequests(text='Подождите перед следующей проверкой')
-    session.next_probe[action] = started + 4
     target = data.get('target')
-    if not isinstance(target, str) or not 0 < len(target) < 512 or any(c.isspace() for c in target):
+    if (action not in ('http', 'icmp') or not isinstance(target, str) or not 0 < len(target) < 512
+            or any(c.isspace() or ord(c) < 32 for c in target)):
         raise web.HTTPBadRequest(text='Некорректный адрес проверки')
     try:
-        if data.get('action') == 'http':
+        if action == 'http':
             address = urlsplit(target)
             if address.scheme not in ('http', 'https') or not address.hostname or address.username is not None:
                 raise ValueError
-            async with ClientSession(timeout=ClientTimeout(total=3)) as client:
-                async with client.get(target, allow_redirects=False) as response:
-                    return {'ok': 200 <= response.status < 400, 'status': response.status,
-                            'milliseconds': round((time.monotonic() - started) * 1000)}
-        if data.get('action') == 'icmp' and re.fullmatch(r'[A-Za-z0-9:][A-Za-z0-9.:-]{0,252}', target):
-            operation = {'operation': 'icmp-probe'}
-            probe = await asyncio.shield(session.call({**operation, 'action': 'start', 'target': target}))
-            if 'missing' in probe:
-                return probe
-            operation['id'] = probe['id']
-            try:
-                async with asyncio.timeout(3):
-                    while True:
-                        result = await asyncio.shield(session.call({**operation, 'action': 'get'}))
-                        if result is not None:
-                            return result
-                        await asyncio.sleep(.12)
-            finally:
-                with contextlib.suppress(web.HTTPException):
-                    await asyncio.shield(session.call({**operation, 'action': 'close'}))
-        raise ValueError
-    except (ClientError, TimeoutError):
-        return {'ok': False}
+        elif not re.fullmatch(r'[A-Za-z0-9:][A-Za-z0-9.:-]{0,252}', target):
+            raise ValueError
     except ValueError:
         raise web.HTTPBadRequest(text='Некорректный адрес проверки') from None
+
+    now = time.monotonic()
+    session.probes = {key: (stamp, task) for key, (stamp, task) in session.probes.items()
+                      if not task.done() or now - stamp < 4}
+    key = action, target
+    if key not in session.probes:
+        if sum(kind == action for kind, _ in session.probes) >= 32:
+            raise web.HTTPTooManyRequests(text='Подождите перед следующей проверкой')
+        session.probes[key] = now, asyncio.create_task(run_probe(session, action, target))
+    return await asyncio.shield(session.probes[key][1])
+
+
+async def run_probe(session, action, target):
+    async with session.probe_slots[action]:
+        try:
+            return await check_probe(session, action, target)
+        except (ClientError, TimeoutError):
+            return {'ok': False}
+        except ValueError:
+            raise web.HTTPBadRequest(text='Некорректный адрес проверки') from None
+
+
+async def check_probe(session, action, target):
+    if action == 'http':
+        started = time.monotonic()
+        async with ClientSession(timeout=ClientTimeout(total=3)) as client:
+            async with client.get(target, allow_redirects=False) as response:
+                return {'ok': 200 <= response.status < 400, 'status': response.status,
+                        'milliseconds': round((time.monotonic() - started) * 1000)}
+    operation = {'operation': 'icmp-probe'}
+    probe = await session.call({**operation, 'action': 'start', 'target': target})
+    if 'missing' in probe:
+        return probe
+    operation['id'] = probe['id']
+    try:
+        async with asyncio.timeout(3):
+            while True:
+                result = await asyncio.shield(session.call({**operation, 'action': 'get'}))
+                if result is not None:
+                    return result
+                await asyncio.sleep(.12)
+    finally:
+        with contextlib.suppress(web.HTTPException):
+            await asyncio.shield(session.call({**operation, 'action': 'close'}))
 
 
 async def applications(session):
@@ -293,7 +313,7 @@ async def applications(session):
             except ValueError:
                 continue
     if STORE:
-        result.extend(app for app in await installed_apps(session) if app['id'] != 'store:host-administration')
+        result.extend(app for app in await installed_apps(session) if app['id'] not in RETIRED_APPS)
     return sorted(result, key=lambda app: app['name'].casefold())
 
 

@@ -89,7 +89,8 @@ export function StorePane({ launch, changed }: { launch: (app: InstalledApp) => 
         </Frame>;
       })}
       {delisted.map(app => <Frame className="store-release" key={app.id}><Icon name={applicationIcon(app)} size={32}/><strong>{t(app.name)}</strong>
-        <Frame className="store-actions">{app.id !== 'store:host-administration' && <Button onClick={() => launch(app)}>{t('Открыть')}</Button>}
+        <Frame className="store-actions">{!['store:host-administration', 'store:web-shortcuts', 'store:card-games'].includes(app.id)
+          && <Button onClick={() => launch(app)}>{t('Открыть')}</Button>}
           <Button disabled={busy} onClick={() => void modify('remove', app.id.slice(6))}>{t('Удалить')}</Button></Frame></Frame>)}
     </Frame>
     <Frame className="status" role="status">{t(status || (busy ? 'Загрузка…' : 'Готово'))}</Frame>
@@ -122,28 +123,13 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
   const editImage = appId === 'store:paint';
   const binaryEditor = appId === 'store:binary-editor';
   const doom = appId === 'store:doom';
-  const usesForm = ['store:samba-dc', 'store:web-shortcuts', 'store:binary-editor', 'store:internet-radio', 'store:irc-client'].includes(appId);
+  const usesForm = ['store:samba-dc', 'store:binary-editor', 'store:internet-radio', 'store:irc-client'].includes(appId);
   const editsDocument = editImage || binaryEditor || doom || ['store:notepad', 'store:markdown-editor', 'store:model-viewer'].includes(appId);
 
   useLayoutEffect(() => {
     function receive(event: MessageEvent) {
       if (event.origin !== origin || event.source !== iframe.current?.contentWindow) return;
       if (event.data?.kind === 'cld:ready') { setReady(true); sendSettings(); }
-      if (visible && appId === 'store:web-shortcuts' && event.data?.kind === 'cld:web-shortcut') {
-        const { id, name, url } = event.data;
-        if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id) || typeof name !== 'string' || name.length > 120
-            || typeof url !== 'string' || url.length > 4096) return;
-        const reply = (result: object) => iframe.current?.contentWindow?.postMessage({ kind: 'cld:web-shortcut-result', id, ...result }, origin);
-        try {
-          const address = new URL(url);
-          if (address.protocol !== 'https:' || address.origin === location.origin || address.username || address.password) throw new Error();
-          void rpc<{ created: string[] }>('desktop-shortcuts', { action: 'add',
-            entries: [{ kind: 'web', target: address.href, label: name.trim() || address.hostname }] }).then(result => {
-            window.dispatchEvent(new Event('cld-shortcuts-updated'));
-            reply({ created: result.created.length > 0 });
-          }, error => reply({ error: t(errorText(error)) }));
-        } catch { reply({ error: t('Укажите HTTPS-адрес веб-приложения') }); }
-      }
       if (visible && binaryEditor && event.data?.kind === 'cld:disassemble') {
         const { id, path } = event.data;
         if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id) || typeof path !== 'string' || path.length > 4096) return;

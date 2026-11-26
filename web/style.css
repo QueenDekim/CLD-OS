@@ -164,17 +164,22 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
   background: var(--r95-color-material); color: var(--r95-color-materialText); box-shadow: var(--r95-shadow-out);
   font-variant-numeric: tabular-nums; }
 .toast.network-notice { bottom: 76px; display: flex; align-items: center; gap: 8px; pointer-events: none; }
-.monitor-widgets { position: absolute; inset: 8px 8px 34px auto; z-index: 1; width: min(258px, calc(100vw - 16px));
-  display: flex; flex-direction: column; gap: 7px; overflow: auto; padding: 2px; pointer-events: none; }
-.monitor-widget { display: flex; flex: none; flex-direction: column; min-width: 0; padding: 3px; pointer-events: auto; }
-.monitor-heading { display: flex; min-height: 19px; justify-content: space-between; }
-.monitor-body { display: grid; gap: 4px; padding: 4px; }
-.monitor-chart { width: 100%; display: block; height: 46px; border: 1px inset var(--r95-color-material); }
+.monitor-widgets { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
+.monitor-widget { position: absolute; display: flex; flex-direction: column; min-width: 0; padding: 3px; pointer-events: auto; }
+.monitor-heading { display: flex; flex-shrink: 0; min-height: 19px; justify-content: space-between; touch-action: none; }
+.monitor-heading > :first-child { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.monitor-heading > :last-child { flex-shrink: 0; }
+.monitor-heading:focus-visible { outline: 1px dotted currentColor; outline-offset: -3px; }
+.monitor-body { display: grid; flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr) auto; gap: 4px; padding: 4px; }
+.monitor-body:has(.monitor-target) { grid-template-rows: minmax(0, 1fr) auto auto; }
+.monitor-chart { width: 100%; display: block; height: 100%; border: 1px inset var(--r95-color-material); }
 .monitor-values { display: flex; justify-content: space-between; gap: 5px; align-items: baseline; font-variant-numeric: tabular-nums; }
-.monitor-values output { font-weight: bold; overflow-wrap: anywhere; }
+.monitor-values output { font-weight: bold; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .monitor-values span { white-space: nowrap; font-size: .86em; }
 .monitor-target { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; align-items: center; }
-.monitor-target input { min-width: 0; width: 100%; }
+.monitor-target input, .disk-target select { min-width: 0; width: 100%; }
+.disk-target { grid-template-columns: minmax(0, 1fr); }
+.disk-target > * { min-width: 0; width: 100%; }
 .power p { margin: 7px 0; }
 .power button { align-self: flex-end; }
 .desktop .shell-taskbar { z-index: 100000; }
