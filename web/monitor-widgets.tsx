@@ -310,6 +310,12 @@ function DiskWidget({ path, metrics, update }: { path: string; metrics?: DiskMet
   const occupied = usage && Math.min(100, Math.max(0, percent(usage)));
   const options = metrics?.volumes.map(volume => volume.path) ?? [];
   if (!mounted) options.unshift(path);
+  const capacity = (name: string, bytes: number) => {
+    const value = gib(bytes) + '\u00a0' + t('ГиБ');
+    return <span title={name + ' ' + value}>
+      <i aria-hidden="true"/><span className="disk-capacity-caption"><span>{name}</span> <span>{value}</span></span>
+    </span>;
+  };
   return <>
     <Frame className="disk-visuals">
     <Frame className="disk-activity" title={t('Скорость чтения и записи устройства')}>
@@ -323,8 +329,8 @@ function DiskWidget({ path, metrics, update }: { path: string; metrics?: DiskMet
       <Frame className="disk-pie" role="img" aria-label={t('Занято на диске') + ' ' + Math.round(occupied) + '%'}
         style={{ '--disk-used': occupied + '%' } as CSSProperties}/>
       <Frame className="disk-pie-values">
-        <span><i/>{t('Занято на диске')} {gib(usage.used)} {t('ГиБ')}</span>
-        <span><i/>{t('Свободно на диске')} {gib(Math.max(0, usage.total - usage.used))} {t('ГиБ')}</span>
+        {capacity(t('Занято'), usage.used)}
+        {capacity(t('Свободно'), Math.max(0, usage.total - usage.used))}
       </Frame>
     </Frame> : <output className="disk-pie-empty">{metrics && (!mounted || usage === null) ? t('Диск недоступен') : '—'}</output>}
     </Frame>

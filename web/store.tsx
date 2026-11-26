@@ -132,6 +132,11 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
     function receive(event: MessageEvent) {
       if (event.origin !== origin || event.source !== iframe.current?.contentWindow) return;
       if (event.data?.kind === 'cld:ready') { setReady(true); sendSettings(); }
+      if (visible && document.activeElement === iframe.current && event.data?.kind === 'cld:keyboard-layout') {
+        const { layout } = event.data;
+        if (layout === 'RU' || layout === 'EN' || layout === null)
+          window.dispatchEvent(new CustomEvent('cld:keyboard-layout', { detail: layout }));
+      }
       if (visible && binaryEditor && event.data?.kind === 'cld:disassemble') {
         const { id, path, listing, offset, action, query, address } = event.data;
         if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id)) return;

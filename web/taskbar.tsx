@@ -10,6 +10,8 @@ import { NativeTray } from './native-overlays';
 import { SessionSound } from './session-sound';
 import { useUi } from './preferences';
 import { escapeKeyboard } from './pointer-lock';
+import { watchKeyboardLayout } from './keyboard-layout';
+import type { KeyboardLayout } from './keyboard-layout';
 import type { Identity } from './api';
 
 export const taskbarHeight = 28;
@@ -30,8 +32,15 @@ export function DesktopTaskbar({ user, tasks, active, shortcuts, restore, minimi
   handlers.current = { restore, minimize };
   const current = useRef({ tasks, active });
   current.current = { tasks, active };
-  const [layout, setLayout] = useState('EN');
+  const [layout, setLayout] = useState<KeyboardLayout | null>(null);
   const { add, remove, focus, subscribe } = useModal();
+
+  useEffect(() => {
+    const stop = watchKeyboardLayout(setLayout);
+    const frameLayout = (event: Event) => setLayout((event as CustomEvent<KeyboardLayout | null>).detail);
+    window.addEventListener('cld:keyboard-layout', frameLayout);
+    return () => { window.removeEventListener('cld:keyboard-layout', frameLayout); stop(); };
+  }, []);
 
   useEffect(() => {
     const offRestore = subscribe(ModalEvents.RestoreModal, ({ id }) => { if (id) handlers.current.restore(id); });
@@ -68,10 +77,6 @@ export function DesktopTaskbar({ user, tasks, active, shortcuts, restore, minimi
       } else keyboard?.unlock();
     };
     const shortcut = (event: KeyboardEvent) => {
-      if (event.type === 'keydown' && /^\p{L}$/u.test(event.key)) {
-        if (/^[а-яё]$/i.test(event.key)) setLayout('RU');
-        else if (/^[a-z]$/i.test(event.key)) setLayout('EN');
-      }
       if (!document.fullscreenElement) return;
       const start = event.key === 'Meta' || event.code === 'MetaLeft' || event.code === 'MetaRight';
       if (!start && !(event.altKey && event.code === 'Tab')) return;
@@ -161,7 +166,8 @@ export function DesktopTaskbar({ user, tasks, active, shortcuts, restore, minimi
       </Frame>
     </Frame>}/>
     <Frame ref={tray} className="taskbar-tray" aria-label={t('Область уведомлений')}>
-      <NativeTray/><SessionSound onError={onError}/><span className="keyboard-layout" title={t('Раскладка клавиатуры')}>{layout}</span>
+      <NativeTray/><SessionSound onError={onError}/><span className="keyboard-layout"
+        title={t(layout ? 'Раскладка клавиатуры' : 'Раскладка появится после нажатия буквы')}>{layout ?? '—'}</span>
     </Frame>
   </Frame>;
 }

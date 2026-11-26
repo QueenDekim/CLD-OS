@@ -1,6 +1,7 @@
 """Structured host administration commands executed by the authenticated admin socket."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import pwd
@@ -8,9 +9,10 @@ import re
 import shutil
 import stat
 import subprocess
-import tempfile
+import sys
 from uuid import uuid4
 import xml.etree.ElementTree as ET
+import configuration_files as configurations
 from samba_setup import activate as activate_samba, prepare as prepare_samba
 from samba_directory import browse as browse_samba, open_directory, relative_container
 
@@ -36,6 +38,8 @@ SAMBA_VIEWS = {
     'password': ('domain', 'passwordsettings', 'show'), 'replication': ('drs', 'showrepl'),
     'roles': ('fsmo', 'show'), 'shares': ('testparm',),
 }
+PACKAGE_SOURCES = ('apt', 'snap', 'flatpak', 'flatpak-user', 'pipx')
+PACKAGE_NAME = r'[a-zA-Z0-9][a-zA-Z0-9.+_:-]{0,127}'
 
 
 def execute(*args, allow_failure=False, content=None, accepted=(0,), merge_logs=False):
@@ -76,8 +80,104 @@ def guest_resources(payload):
 
 def configuration_files(package):
     output = execute('dpkg-query', '-W', '-f=${Conffiles}', package, allow_failure=True)
-    return [parts[0] for line in output.splitlines() if (parts := line.split()) and parts[0].startswith('/etc/')
+    return [Path(parts[0]) for line in output.splitlines() if (parts := line.split()) and parts[0].startswith('/etc/')
             and 'obsolete' not in parts]
+
+
+def package_commands(source, uid):
+    tool = 'flatpak' if source == 'flatpak-user' else source
+    account = pwd.getpwuid(uid).pw_name
+    as_user = ('/usr/sbin/runuser', '-u', account, '--')
+    binary = shutil.which(tool)
+    if not binary:
+        return (), (), 'snapd' if source == 'snap' else tool
+    if source == 'pipx':
+        return (*as_user, binary), (), ''
+    if source.startswith('flatpak'):
+        return (*as_user, binary) if source == 'flatpak-user' else (binary,), (
+            '--user' if source == 'flatpak-user' else '--system',), ''
+    return (binary,), (), ''
+
+
+def package_rows(source, command, scope, apps_only=False):
+    if source == 'apt':
+        lines = execute('dpkg-query', '-W', '-f=${db:Status-Status}\t${binary:Package}\t${Version}\n').splitlines()
+        rows = [line.split('\t')[1:] for line in lines if line.startswith('installed\t')]
+    elif source == 'snap':
+        rows = [line.split()[:2] for line in execute(*command, 'list').splitlines()[1:]]
+    elif source == 'pipx':
+        records = json.loads(execute(*command, 'list', '--json')).get('venvs', {})
+        rows = [[name, str(venv.get('metadata', {}).get('main_package', {}).get('package_version') or '')]
+                for name, venv in records.items()]
+    else:
+        selection = ('--app',) if apps_only else ()
+        rows = [line.split('\t') for line in execute(*command, 'list', *scope, *selection,
+                                                    '--columns=application,version').splitlines()]
+    return [row for row in rows if row and re.fullmatch(PACKAGE_NAME, row[0])]
+
+
+def configuration_admin(payload, uid):
+    action = payload['action']
+    source = payload.get('source', 'apt')
+    if action == 'inventory':
+        query = str(payload.get('query', '')).strip().casefold()[:80]
+        offset = payload.get('offset', 0)
+        if type(offset) is not int or not 0 <= offset <= 100000:
+            raise ValueError('Invalid application list offset')
+        sources = PACKAGE_SOURCES if source == 'all' else (source,)
+        def list_source(item):
+            if item not in PACKAGE_SOURCES:
+                raise ValueError('Select a package source')
+            command, scope, missing = package_commands(item, uid)
+            if missing:
+                return [], False
+            try:
+                return [{'id': name, 'source': item, 'version': version[0] if version else ''}
+                        for name, *version in package_rows(item, command, scope, apps_only=True) if query in name.casefold()], False
+            except (ValueError, subprocess.SubprocessError, OSError):
+                return [], True
+        records, unavailable = [], []
+        with ThreadPoolExecutor(max_workers=len(sources)) as pool:
+            for item, (rows, failed) in zip(sources, pool.map(list_source, sources)):
+                records.extend(rows)
+                if failed:
+                    unavailable.append(item)
+        records.sort(key=lambda row: (row['id'].casefold(), row['source']))
+        return {'applications': records[offset:offset + 100], 'total': len(records), 'unavailable': unavailable}
+    if source not in PACKAGE_SOURCES:
+        raise ValueError('Select a package source')
+    name = target(payload, PACKAGE_NAME)
+    command, scope, missing = package_commands(source, uid)
+    if missing:
+        return {'missing': missing}
+    if not any(row[0] == name for row in package_rows(source, command, scope, apps_only=True)):
+        raise ValueError('The selected application is no longer installed')
+    filename, body = payload.get('file'), payload.get('body')
+    system_files = []
+    if source == 'apt':
+        system_files = configuration_files(name)
+    elif source == 'snap':
+        system_files = configurations.discover(configurations.snap_paths(Path('/var/snap') / name), system=True)
+    if action in ('list', 'files'):
+        files = configurations.operate('files', None, None, system_files, system=True)
+        if action == 'files':
+            files += user_configuration('files', source, name, uid)
+        return {'files': files[:160]} if action == 'files' else {
+            'rows': [{'id': filename, 'values': [filename]} for filename in files[:160]]}
+    if action not in ('read', 'save') or not isinstance(filename, str):
+        raise ValueError('Invalid configuration file operation')
+    if Path(filename) in system_files:
+        result = configurations.operate(action, filename, body, (Path(filename),), system=True)
+    else:
+        result = user_configuration(action, source, name, uid, filename, body)
+    return result if action == 'read' else {**result, 'text': 'Configuration saved. Reload its service when ready.'}
+
+
+def user_configuration(action, source, name, uid, filename=None, body=None):
+    account = pwd.getpwuid(uid).pw_name
+    output = execute('/usr/sbin/runuser', '-u', account, '--', sys.executable, configurations.__file__,
+                     action, source, name, content=json.dumps({'file': filename, 'body': body}))
+    return json.loads(output)
 
 
 def docker_logs(docker, identifier):
@@ -328,7 +428,15 @@ def run_host_admin(payload, uid=0):
             return {'text': execute(binary, '--permanent', f'{option}={rule}')}
     elif section == 'samba':
         if action == 'install':
-            return package_job('/usr/bin/apt-get', 'install', '-y', 'samba-ad-dc', 'samba-ad-provision')
+            return package_job('/bin/sh', '-ec', '''
+for package do
+    if ! /usr/bin/apt-cache --no-all-versions show "$package" >/dev/null 2>&1; then
+        /usr/bin/apt-get -o APT::Get::List-Cleanup=false update || true
+        break
+    fi
+done
+exec /usr/bin/apt-get install -y "$@"
+''', 'cld-samba-install', 'samba-ad-dc', 'samba-ad-provision')
         if not installed('samba-ad-dc') or not shutil.which('samba-tool'):
             return {'missing': 'samba-ad-dc'}
         if action == 'prepare':
@@ -406,79 +514,36 @@ def run_host_admin(payload, uid=0):
                               '-i', adapter, accepted=(0, 124))
             return {'text': packets or 'No packet headers captured during the interval.'}
     elif section == 'config':
-        package = target(payload, r'[a-z0-9][a-z0-9.+_:-]{0,127}')
-        files = configuration_files(package)
-        if action == 'list':
-            return {'rows': [{'id': name, 'values': [name]} for name in files]}
-        filename = payload.get('file')
-        if filename not in files:
-            raise ValueError('Select a configuration file owned by this package')
-        path = Path(filename)
-        attributes = path.lstat()
-        if not stat.S_ISREG(attributes.st_mode) or not path.resolve().is_relative_to('/etc') or attributes.st_size > 16000:
-            raise ValueError('Only regular UTF-8 configuration files up to 16 KB under /etc can be edited')
-        if action == 'read':
-            return {'config': path.read_text(encoding='utf-8')}
-        if action == 'save':
-            body = payload.get('body')
-            if not isinstance(body, str) or '\0' in body or len(body.encode()) > 16000:
-                raise ValueError('Use a UTF-8 configuration file up to 16 KB')
-            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as output:
-                pending = Path(output.name)
-                output.write(body)
-                output.flush()
-                os.fchmod(output.fileno(), stat.S_IMODE(attributes.st_mode))
-                os.fchown(output.fileno(), attributes.st_uid, attributes.st_gid)
-                os.fsync(output.fileno())
-            try:
-                os.replace(pending, path)
-            finally:
-                pending.unlink(missing_ok=True)
-            return {'text': 'Configuration saved. Reload its service when ready.'}
+        return configuration_admin(payload, uid)
     elif section == 'packages':
         source = payload.get('source')
-        if source not in ('apt', 'snap', 'flatpak', 'flatpak-user', 'pipx'):
+        if source not in PACKAGE_SOURCES:
             raise ValueError('Select a package source')
-        tool = 'flatpak' if source == 'flatpak-user' else source
-        if source != 'apt' and not shutil.which(tool):
-            return {'missing': 'snapd' if source == 'snap' else tool}
-        account = pwd.getpwuid(uid).pw_name
-        run_as_account = ('/usr/sbin/runuser', '-u', account, '--')
-        flatpak = (*run_as_account, '/usr/bin/flatpak') if source == 'flatpak-user' else ('/usr/bin/flatpak',)
-        flatpak_scope = '--user' if source == 'flatpak-user' else '--system'
-        pipx = (*run_as_account, shutil.which(tool)) if source == 'pipx' else ()
+        command, scope, missing = package_commands(source, uid)
+        if missing:
+            return {'missing': missing}
         if action == 'list':
             query = str(payload.get('query', '')).strip().casefold()[:80]
-            if source == 'apt':
-                lines = execute('dpkg-query', '-W', '-f=${db:Status-Status}\t${binary:Package}\t${Version}\n').splitlines()
-                rows = [line.split('\t')[1:] for line in lines if line.startswith('installed\t')]
-            elif source == 'snap':
-                rows = [line.split()[:2] for line in execute('snap', 'list').splitlines()[1:]]
-            elif source == 'pipx':
-                records = json.loads(execute(*pipx, 'list', '--json')).get('venvs', {})
-                rows = [[name, str(venv.get('metadata', {}).get('main_package', {}).get('package_version') or '')]
-                        for name, venv in records.items()]
-            else:
-                rows = [line.split('\t') for line in execute(*flatpak, 'list', flatpak_scope, '--columns=application,version').splitlines()]
-            return {'rows': [{'id': row[0], 'values': row} for row in rows if row and query in row[0].casefold()][:150]}
-        name = target(payload, r'[a-zA-Z0-9][a-zA-Z0-9.+_:.-]{0,127}')
+            rows = package_rows(source, command, scope)
+            return {'rows': [{'id': row[0], 'values': row} for row in rows if query in row[0].casefold()][:150]}
+        name = target(payload, PACKAGE_NAME)
         if action == 'remove':
             commands = {'apt': ('/usr/bin/apt-get', 'remove', '-y', name), 'snap': ('/usr/bin/snap', 'remove', name),
-                        'flatpak': (*flatpak, 'uninstall', flatpak_scope, '-y', '--', name),
-                        'flatpak-user': (*flatpak, 'uninstall', flatpak_scope, '-y', '--', name),
-                        'pipx': (*pipx, 'uninstall', name)}
+                        'flatpak': (*command, 'uninstall', *scope, '-y', '--', name),
+                        'flatpak-user': (*command, 'uninstall', *scope, '-y', '--', name),
+                        'pipx': (*command, 'uninstall', name)}
             if source == 'apt' and name.split(':')[0] == 'cld-os':
                 raise ValueError('Remove CLD/OS using APT on the host')
             return package_job(*commands[source])
         if action == 'reinstall' and source == 'apt':
             return package_job('/usr/bin/apt-get', 'install', '--reinstall', '-y', name)
         if action == 'reinstall' and source == 'pipx':
-            return package_job(*pipx, 'reinstall', name)
+            return package_job(*command, 'reinstall', name)
         if action == 'reinstall' and source in ('flatpak', 'flatpak-user'):
-            origin = execute(*flatpak, 'info', flatpak_scope, '--show-origin', '--', name)
+            origin = execute(*command, 'info', *scope, '--show-origin', '--', name)
             if not origin:
                 raise ValueError('The installed Flatpak has no remote origin')
-            return package_job(*flatpak, 'install', '--reinstall', flatpak_scope, '-y', '--', origin, name)
+            return package_job(*command, 'install', '--reinstall', *scope, '-y', '--', origin, name)
         if action == 'refresh' and source == 'snap':
             return package_job('/usr/bin/snap', 'refresh', name)
     raise ValueError('Unsupported host administration operation')
