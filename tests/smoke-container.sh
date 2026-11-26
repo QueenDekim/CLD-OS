@@ -69,11 +69,15 @@ async def probe(persisted):
                 assert data == 'Q0xEL09T'
             else:
                 await rpc('files', action='write', path=path, content='Q0xEL09T')
-                await rpc('run', command='/usr/bin/xterm -T "CLD Container Smoke"')
-                async with asyncio.timeout(12):
-                    while not (window := next((item for item in await rpc('windows')
-                                               if item['title'] == 'CLD Container Smoke'), None)):
-                        await asyncio.sleep(0.2)
+                await rpc('run', command='/usr/bin/xterm -T "CLD Container Smoke" -e /usr/bin/sleep 60')
+                for _ in range(60):
+                    windows = await rpc('windows')
+                    if window := next((item for item in windows if item['title'] == 'CLD Container Smoke'), None):
+                        break
+                    await asyncio.sleep(0.2)
+                else:
+                    raise AssertionError(('xterm window did not appear', [window['title'] for window in windows]))
+                async with asyncio.timeout(8):
                     async with client.ws_connect(origin + f"/api/stream/frame/{window['id']}", ssl=context) as stream:
                         await stream.send_json({'action': 'priority', 'active': True})
                         assert await stream.receive_bytes()

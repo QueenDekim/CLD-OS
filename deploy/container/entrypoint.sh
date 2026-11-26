@@ -45,6 +45,7 @@ if [[ $CLD_TLS_CERT == /etc/cld-os/tls/cert.pem && $CLD_TLS_KEY == /etc/cld-os/t
     /usr/lib/cld-os/init-local-tls.sh
 fi
 install -d -m 0755 /run/cld-os
+install -d -m 1777 -o root -g root /tmp/.X11-unix
 
 services=()
 stop_services() {
