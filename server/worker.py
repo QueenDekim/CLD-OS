@@ -525,9 +525,19 @@ class Session:
             memory = dict((parts[0].rstrip(':'), int(parts[1]))
                           for line in Path('/proc/meminfo').read_text().splitlines()
                           if len(parts := line.split()) >= 2)
+            total = memory['MemTotal']
+            free = min(total, memory['MemFree'])
+            shared = min(total - free, memory.get('Shmem', 0))
+            buffers = min(total - free - shared, memory.get('Buffers', 0))
+            # Cached includes shmem and tmpfs. Count those separately from reclaimable caches.
+            cached = max(0, memory.get('Cached', 0) - memory.get('Shmem', 0)) + memory.get('SReclaimable', 0)
+            other = total - free - shared - buffers
+            cached = min(other, cached)
+            breakdown = {'used': other - cached, 'free': free, 'cached': cached, 'buffers': buffers, 'shared': shared}
             disk = shutil.disk_usage('/')
             return {'cpu': {'total': sum(cpu), 'idle': sum(cpu[3:5])},
-                    'memory': {'total': memory['MemTotal'] * 1024, 'used': (memory['MemTotal'] - memory['MemAvailable']) * 1024},
+                    'memory': {'total': total * 1024, 'used': (total - memory['MemAvailable']) * 1024,
+                               'breakdown': {name: value * 1024 for name, value in breakdown.items()}},
                     'disk': {'total': disk.total, 'used': disk.used}}
         if action == 'info':
             return {'host': socket.gethostname(), 'os': platform.freedesktop_os_release().get('PRETTY_NAME', 'Linux'),

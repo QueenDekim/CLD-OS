@@ -14,8 +14,10 @@ type Position = { x: number; y: number };
 type Monitor = { id: string; kind: Widget; target?: string; position?: Position };
 type Changes = Partial<Pick<Monitor, 'target' | 'position'>>;
 type ChangeMonitor = (changes: Changes) => Promise<boolean>;
-type Metrics = { cpu: { total: number; idle: number }; memory: Usage };
 type Usage = { total: number; used: number };
+type MemoryUsage = Usage & { breakdown?: Record<'used' | 'free' | 'cached' | 'buffers' | 'shared', number> };
+type Metrics = { cpu: { total: number; idle: number }; memory: MemoryUsage };
+type Capacity = { label: string; bytes: number; color: string; description?: string };
 type DiskIo = { device: string; read: number; written: number; time: number };
 type DiskMetrics = { volumes: { path: string; source: string; filesystem: string }[]; usage: Record<string, Usage | null>;
   io: Record<string, DiskIo> };
@@ -278,10 +280,66 @@ function ProbeWidget({ kind, endpoint, update }: { kind: 'http' | 'icmp'; endpoi
   </>;
 }
 
-function UsageChart({ kind, history, usage }: { kind: 'cpu' | 'memory'; history: Sample[]; usage?: Usage }) {
+function MonitorPie({ parts, total, label }: { parts: Capacity[]; total: number; label: string }) {
+  let end = 0;
+  const stops = parts.map(part => {
+    const start = end;
+    end += part.bytes;
+    return `${part.color} ${100 * start / total}% ${100 * end / total}%`;
+  });
+  return <Frame className="monitor-pie" role="img" aria-label={label}
+    style={{ '--monitor-pie-fill': `conic-gradient(${stops.join(', ')})` } as CSSProperties}/>;
+}
+
+function CapacityLegend({ parts, total, compact = false, children }: {
+  parts: Capacity[]; total: number; compact?: boolean; children?: ReactNode;
+}) {
+  const { t, preferences } = useUi();
+  const number = new Intl.NumberFormat(preferences.language, { maximumFractionDigits: 1 });
+  return <Frame className="monitor-pie-values">
+    {parts.map(({ label, bytes, color, description }) => {
+      const mebibytes = compact && bytes < 2 ** 30;
+      const amount = compact ? number.format(bytes / (mebibytes ? 2 ** 20 : 2 ** 30)) : gib(bytes);
+      const value = amount + '\u00a0' + t(mebibytes ? 'МиБ' : 'ГиБ');
+      const portion = number.format(total > 0 ? 100 * bytes / total : 0);
+      return <span key={label} title={`${description || label} · ${value} (${portion}%)`}>
+        <i aria-hidden="true" style={{ backgroundColor: color }}/>
+        <span className="monitor-pie-caption"><span>{label}</span> <span>{value}</span></span>
+      </span>;
+    })}
+    {children}
+  </Frame>;
+}
+
+function UsageChart({ kind, history, usage }: { kind: 'cpu' | 'memory'; history: Sample[]; usage?: MemoryUsage }) {
   const { t } = useUi();
   const value = history.at(-1);
   const status = value == null ? '—' : Math.round(value) + '%';
+  const breakdown = usage?.breakdown;
+  const parts = breakdown && [
+    { label: t('Занято'), bytes: breakdown.used, color: '#2020bf' },
+    { label: t('Свободно'), bytes: breakdown.free, color: '#e567c0' },
+    { label: t('Кэш'), bytes: breakdown.cached, color: '#248e87', description: t('Файловый кэш и освобождаемый кэш ядра') },
+    { label: t('Буферы'), bytes: breakdown.buffers, color: '#db981f' },
+    { label: t('Общая'), bytes: breakdown.shared, color: '#8250aa', description: t('Разделяемая память и tmpfs') },
+  ];
+  if (usage && usage.total > 0 && parts) {
+    const available = gib(Math.max(0, usage.total - usage.used)) + ' ' + t('ГиБ');
+    return <>
+      <Frame className="monitor-visuals">
+        <Frame className="memory-activity">
+          <Chart data={history} color={colors.memory} limit={100} label={t('График использования памяти')}/>
+          <output className="memory-percent">{status}</output>
+        </Frame>
+        <MonitorPie parts={parts} total={usage.total} label={t('Распределение оперативной памяти')}/>
+      </Frame>
+      <Frame className="memory-legend">
+        <CapacityLegend parts={parts} total={usage.total} compact>
+          <span className="memory-available" title={t('Доступно памяти') + ' ' + available}>{t('Доступно')} {available}</span>
+        </CapacityLegend>
+      </Frame>
+    </>;
+  }
   return <>
     <Chart data={history} color={colors[kind]} limit={100} label={t('График использования')}/>
     <Frame className="monitor-values"><output title={status}>{status}</output>
@@ -307,17 +365,14 @@ function DiskWidget({ path, metrics, update }: { path: string; metrics?: DiskMet
     ? (value / 2 ** 20).toFixed(1) + ' MiB/s' : Math.round(value / 1024) + ' KiB/s';
   const mounted = metrics?.volumes.find(volume => volume.path === path);
   const usage = metrics?.usage[path];
-  const occupied = usage && Math.min(100, Math.max(0, percent(usage)));
   const options = metrics?.volumes.map(volume => volume.path) ?? [];
   if (!mounted) options.unshift(path);
-  const capacity = (name: string, bytes: number) => {
-    const value = gib(bytes) + '\u00a0' + t('ГиБ');
-    return <span title={name + ' ' + value}>
-      <i aria-hidden="true"/><span className="disk-capacity-caption"><span>{name}</span> <span>{value}</span></span>
-    </span>;
-  };
+  const parts = usage && [
+    { label: t('Занято'), bytes: usage.used, color: '#2020bf' },
+    { label: t('Свободно'), bytes: Math.max(0, usage.total - usage.used), color: '#e567c0' },
+  ];
   return <>
-    <Frame className="disk-visuals">
+    <Frame className="monitor-visuals">
     <Frame className="disk-activity" title={t('Скорость чтения и записи устройства')}>
       {activity ? <>
         <Chart data={rates.read} secondary={rates.written} color="#73dadd" limit={peak} label={t('Скорость чтения и записи устройства')}/>
@@ -325,13 +380,9 @@ function DiskWidget({ path, metrics, update }: { path: string; metrics?: DiskMet
           <span>{t('Запись')} {speed(rates.written.at(-1))}</span></Frame>
       </> : <span className="disk-pie-empty">{t('Нет данных о чтении и записи')}</span>}
     </Frame>
-    {usage && occupied != null ? <Frame className="disk-pie-panel">
-      <Frame className="disk-pie" role="img" aria-label={t('Занято на диске') + ' ' + Math.round(occupied) + '%'}
-        style={{ '--disk-used': occupied + '%' } as CSSProperties}/>
-      <Frame className="disk-pie-values">
-        {capacity(t('Занято'), usage.used)}
-        {capacity(t('Свободно'), Math.max(0, usage.total - usage.used))}
-      </Frame>
+    {usage && usage.total > 0 && parts ? <Frame className="disk-pie-panel">
+      <MonitorPie parts={parts} total={usage.total} label={t('Занято на диске') + ' ' + Math.round(percent(usage)) + '%'}/>
+      <CapacityLegend parts={parts} total={usage.total}/>
     </Frame> : <output className="disk-pie-empty">{metrics && (!mounted || usage === null) ? t('Диск недоступен') : '—'}</output>}
     </Frame>
     <Frame className="monitor-target disk-target" title={mounted && mounted.source + ' · ' + mounted.filesystem}>
@@ -349,7 +400,7 @@ export function MonitorWidgets({ layout, viewport }: { layout: ReturnType<typeof
   const [raised, setRaised] = useState('');
   const [disks, setDisks] = useState<DiskMetrics>();
   const [history, setHistory] = useState<{ cpu: Sample[]; memory: Sample[] }>({ cpu: [], memory: [] });
-  const [memory, setMemory] = useState<Usage>();
+  const [memory, setMemory] = useState<MemoryUsage>();
   useEffect(() => {
     if (!enabled) return;
     let active = true;
