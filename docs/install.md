@@ -49,6 +49,51 @@ sudo apt install ./cld-os_amd64.deb
 
 If you already downloaded the `.deb` file, pass its path to `sudo apt install ./package-name.deb`. APT installs dependencies from the configured system repositories. GitHub releases include the package checksum in `SHA256SUMS`.
 
+## Run with Docker
+
+The `linux/amd64` image runs CLD/OS on Debian 12. The container starts the gateway and PAM broker, and launches headless graphical sessions with Xvfb. Sign in with a Linux account inside the container. See the native installation above for managing host services through systemd.
+
+Pull the current release or substitute a version tag from [GitHub Releases](https://github.com/QueenDekim/CLD-OS/releases).
+If package access is restricted, sign in with `docker login ghcr.io` using a classic GitHub token with `read:packages`. [GitHub Container Registry authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)
+
+```sh
+image=ghcr.io/queendekim/cld-os:latest
+docker pull "$image"
+```
+
+In Bash, save the initial password for the container's `desktop` account in a file readable by your account. Installations that use another username can set `CLD_USERNAME` when creating the container.
+
+```bash
+password_file="$HOME/.config/cld-os/container-password"
+install -d -m 0700 "$(dirname "$password_file")"
+(
+  umask 077
+  read -r -s -p 'Initial desktop password: ' password
+  printf '\n'
+  printf '%s\n' "$password" > "$password_file"
+)
+chmod 0600 "$password_file"
+
+docker run -d --name cld-os --restart unless-stopped \
+  -p 127.0.0.1:18443:18443 \
+  --mount type=volume,source=cld-os-home,target=/home \
+  --mount type=volume,source=cld-os-tls,target=/etc/cld-os/tls \
+  --mount "type=bind,source=$password_file,target=/run/secrets/cld-os-password,readonly" \
+  "$image"
+```
+
+Open [https://localhost:18443](https://localhost:18443) and sign in as `desktop`. CLD/OS generates a self-signed certificate on first start. To check health using that certificate, copy it from the container. For access from another machine, use an SSH tunnel or the HTTPS proxy setup below.
+
+```sh
+docker cp cld-os:/etc/cld-os/tls/cert.pem ./cld-os-local.crt
+curl -fsS --cacert ./cld-os-local.crt https://localhost:18443/health
+docker logs cld-os
+```
+
+For Nginx Proxy Manager in Docker, add `--network npm-network` and `-e CLD_ORIGIN=https://desktop.example.org` when running CLD/OS. Set the upstream to `https://cld-os:18443`, enable WebSocket forwarding, and configure a browser-trusted certificate for the public hostname. If you also use local access, set `CLD_ADDITIONAL_ORIGINS=https://localhost:18443`.
+
+To upgrade, pull the new tag, then run `docker stop cld-os` and `docker rm cld-os`. Run the same `docker run` command with the new image, the same username, and the same named volumes. The home volume keeps files and desktop settings. The TLS volume keeps the certificate and its key. The replacement container recreates the Linux account and sets its password from the mounted file. Update that file before replacing the container if you changed the password in WebGUI.
+
 ## Upgrade
 
 For an APT installation, refresh the index and upgrade CLD/OS.

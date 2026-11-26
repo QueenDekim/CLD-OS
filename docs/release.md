@@ -26,11 +26,20 @@ sudo apt install "./build/cld-os_${CLD_VERSION}_amd64.deb"
 
 Installing the package restarts an existing running CLD/OS service and ends its active workspaces.
 
+### Local Docker build
+
+On a host with Docker, build from the same `amd64` package and run the container smoke test.
+
+```sh
+sh deploy/container/build.sh "build/cld-os_${CLD_VERSION}_amd64.deb"
+sh tests/smoke-container.sh "cld-os:$CLD_VERSION"
+```
+
 ## GitHub Actions
 
-The [Debian package workflow](../.github/workflows/deb.yml) runs on pushes to `main`, pull requests, manual dispatches, and version-tag pushes. It builds the frontend with Node.js 22 and packages it for `amd64` in a Debian 12 container. It uploads the `.deb` and `SHA256SUMS` as workflow artifacts.
+The [release workflow](../.github/workflows/deb.yml) runs on pushes to `main`, pull requests, manual dispatches, and version-tag pushes. It builds the frontend with Node.js 22 and packages it for `amd64` in a Debian 12 container. A second job installs that package in a Debian 12 image and checks HTTPS, PAM login, headless X11 streaming, and volume persistence.
 
-To publish a GitHub release, push a tag that exactly matches `sh deploy/version.sh` for the tagged commit. The release job verifies the artifact checksum before uploading both files.
+To publish a release, push a tag that exactly matches `sh deploy/version.sh` for the tagged commit. The release job verifies the artifacts, pushes the tested image to `ghcr.io/queendekim/cld-os` with the version tag and `latest`, and attaches the `.deb` and `SHA256SUMS` to the GitHub release. GitHub creates the package as private. Set the package visibility to **Public** to enable anonymous pulls. [GitHub package visibility](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
 
 ```sh
 version=$(sh deploy/version.sh)

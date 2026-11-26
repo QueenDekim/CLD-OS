@@ -10,6 +10,8 @@ CLD/OS provides a browser desktop for Debian and Ubuntu hosts. It uses the React
 
 Install the `amd64` package on Debian-based distributions from the signed APT archive or a standalone `.deb`. The package includes the WebGUI and the `cld-os` administration command. [Installation and configuration guide](docs/install.md)
 
+You can also run the Debian 12 image from `ghcr.io/queendekim/cld-os`. [Docker deployment](docs/install.md#run-with-docker)
+
 ***Tested on Ubuntu 24.04 and Debian 12***
 
 Use `cld-os` for local administration or open **Start → CLD/OS Service** in the WebGUI as a member of `cld-os-admin`. Both interfaces can stage, validate, and apply service configuration.
