@@ -30,6 +30,7 @@ from gpu import StreamSettings
 from app_icons import AppIcons
 from audio import Audio
 from chooser import FileChooser
+from cpu_metrics import cpu_snapshot
 from fonts import Fonts
 from mounts import DiskMetrics, mounted_media
 from disassembly import Listing
@@ -521,7 +522,6 @@ class Session:
         if action == 'disk-metrics':
             return self.disks.read(data.get('paths'))
         if action == 'metrics':
-            cpu = [int(number) for number in Path('/proc/stat').read_text().splitlines()[0].split()[1:9]]
             memory = dict((parts[0].rstrip(':'), int(parts[1]))
                           for line in Path('/proc/meminfo').read_text().splitlines()
                           if len(parts := line.split()) >= 2)
@@ -535,7 +535,7 @@ class Session:
             cached = min(other, cached)
             breakdown = {'used': other - cached, 'free': free, 'cached': cached, 'buffers': buffers, 'shared': shared}
             disk = shutil.disk_usage('/')
-            return {'cpu': {'total': sum(cpu), 'idle': sum(cpu[3:5])},
+            return {'cpu': cpu_snapshot(),
                     'memory': {'total': total * 1024, 'used': (total - memory['MemAvailable']) * 1024,
                                'breakdown': {name: value * 1024 for name, value in breakdown.items()}},
                     'disk': {'total': disk.total, 'used': disk.used}}

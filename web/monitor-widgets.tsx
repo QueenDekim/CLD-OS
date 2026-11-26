@@ -16,8 +16,11 @@ type Changes = Partial<Pick<Monitor, 'target' | 'position'>>;
 type ChangeMonitor = (changes: Changes) => Promise<boolean>;
 type Usage = { total: number; used: number };
 type MemoryUsage = Usage & { breakdown?: Record<'used' | 'free' | 'cached' | 'buffers' | 'shared', number> };
-type Metrics = { cpu: { total: number; idle: number }; memory: MemoryUsage };
-type Capacity = { label: string; bytes: number; color: string; description?: string };
+type CpuTicks = { total: number; idle: number };
+type CoreTicks = CpuTicks & { threads: number[] };
+type Metrics = { cpu: CpuTicks & { cores?: CoreTicks[] }; memory: MemoryUsage };
+type CoreUsage = { threads: number[]; load: Sample };
+type PiePart = { label: string; amount: number; color: string; description?: string };
 type DiskIo = { device: string; read: number; written: number; time: number };
 type DiskMetrics = { volumes: { path: string; source: string; filesystem: string }[]; usage: Record<string, Usage | null>;
   io: Record<string, DiskIo> };
@@ -27,12 +30,19 @@ const colors = { cpu: '#82f073', memory: '#67d7ee', disk: '#eaca63', http: '#ec9
 const sampleLimit = 48;
 const append = (samples: Sample[], value: Sample) => [...samples.slice(1 - sampleLimit), value];
 const percent = ({ used, total }: Usage) => total > 0 ? used * 100 / total : 0;
+function cpuPercent(current: CpuTicks, previous?: CpuTicks): Sample {
+  if (!previous || current.total <= previous.total) return null;
+  const total = current.total - previous.total;
+  const idle = current.idle - previous.idle;
+  return Math.min(100, Math.max(0, (total - idle) * 100 / total));
+}
+const percentLabel = (load: Sample | undefined) => load == null ? '—' : Math.round(load) + '%';
 const gib = (value: number) => (value / 2 ** 30).toFixed(1);
 const grid = 8;
 const gridFloor = (value: number) => Math.max(0, Math.floor(value / grid) * grid);
 const widgetId = () => crypto.randomUUID().replaceAll('-', '');
 const widgetWidth = (viewport: NativeSize) => Math.min(256, gridFloor(viewport.width - 2 * grid));
-const widgetHeight: Record<Widget, number> = { cpu: 112, memory: 160, disk: 152, http: 136, icmp: 136 };
+const widgetHeight: Record<Widget, number> = { cpu: 168, memory: 160, disk: 152, http: 136, icmp: 136 };
 
 function snap(position: Position, viewport: NativeSize, kind: Widget): Position {
   const clamp = (value: number, available: number) => Math.min(gridFloor(available), Math.max(0, Math.round(value / grid) * grid));
@@ -294,7 +304,7 @@ function ProbeWidget({ kind, endpoint, update }: { kind: 'http' | 'icmp'; endpoi
   </>;
 }
 
-function MonitorPie({ parts, total, label }: { parts: Capacity[]; total: number; label: string }) {
+function MonitorPie({ parts, total, label, divide = false }: { parts: PiePart[]; total: number; label: string; divide?: boolean }) {
   const center = { x: 40, y: 17 };
   const radius = { x: 38, y: 15 };
   const depth = 7;
@@ -310,10 +320,10 @@ function MonitorPie({ parts, total, label }: { parts: Capacity[]; total: number;
     return `M ${point(start)} ${arc(start, end)} L ${point(end, depth)} ${arc(end, start, depth, false)} Z`;
   }
   let angle = -Math.PI / 2;
-  const sectors = parts.filter(part => part.bytes > 0).map(({ label, bytes, color }) => {
+  const sectors = parts.filter(part => part.amount > 0).map(part => {
     const start = angle;
-    angle += 2 * Math.PI * bytes / total;
-    return { label, color, start, end: angle };
+    angle += 2 * Math.PI * part.amount / total;
+    return { ...part, start, end: angle };
   });
   const ellipse = { cx: center.x, cy: center.y, rx: radius.x, ry: radius.y };
   const outline = '#302348';
@@ -327,18 +337,23 @@ function MonitorPie({ parts, total, label }: { parts: Capacity[]; total: number;
     })}
     <path d={`M ${point(Math.PI)} L ${point(Math.PI, depth)} ${arc(Math.PI, 0, depth, false)} L ${point(0)}`}
       fill="none" stroke={outline}/>
-    <ellipse {...ellipse} fill={sectors[0]?.color ?? outline}/>
-    {sectors.length > 1 && sectors.map(({ label, color, start, end }) =>
-      <path key={label} d={`M ${center.x} ${center.y} L ${point(start)} ${arc(start, end)} Z`} fill={color}/>)}
+    <ellipse {...ellipse} fill={sectors[0]?.color ?? outline}>
+      {sectors.length === 1 && sectors[0].description && <title>{sectors[0].description}</title>}
+    </ellipse>
+    {sectors.length > 1 && sectors.map(({ label, color, description, start, end }) =>
+      <path key={label} d={`M ${center.x} ${center.y} L ${point(start)} ${arc(start, end)} Z`} fill={color}
+        stroke={divide ? outline : undefined} strokeWidth={divide ? .4 : undefined}>
+        {description && divide && <title>{description}</title>}
+      </path>)}
     <ellipse {...ellipse} fill="none" stroke={outline}/>
   </svg>;
 }
 
-function CapacityLegend({ parts, total, compact = false }: { parts: Capacity[]; total: number; compact?: boolean }) {
+function CapacityLegend({ parts, total, compact = false }: { parts: PiePart[]; total: number; compact?: boolean }) {
   const { t, preferences } = useUi();
   const number = new Intl.NumberFormat(preferences.language, { maximumFractionDigits: 1 });
   return <Frame className="monitor-pie-values">
-    {parts.map(({ label, bytes, color, description }) => {
+    {parts.map(({ label, amount: bytes, color, description }) => {
       const mebibytes = compact && bytes < 2 ** 30;
       const amount = compact ? number.format(bytes / (mebibytes ? 2 ** 20 : 2 ** 30)) : gib(bytes);
       const value = amount + '\u00a0' + t(mebibytes ? 'МиБ' : 'ГиБ');
@@ -351,29 +366,64 @@ function CapacityLegend({ parts, total, compact = false }: { parts: Capacity[]; 
   </Frame>;
 }
 
-function UsageChart({ kind, history, usage }: { kind: 'cpu' | 'memory'; history: Sample[]; usage?: MemoryUsage }) {
+function CpuWidget({ history, cores }: { history: Sample[]; cores: CoreUsage[] }) {
+  const { t } = useUi();
+  const slices = cores.map(({ threads, load }, index) => {
+    const label = t('Ядро №') + (index + 1);
+    const level = (load ?? 0) / 100;
+    const color = `hsl(137 ${10 + 56 * level}% ${84 - 50 * level}%)`;
+    const value = percentLabel(load);
+    const description = `${label} · ${value} · ${t('Потоки ЦП')} ${threads.join(', ')}`;
+    return { label, amount: 1, color, description, value };
+  });
+  return <>
+    <Frame className="monitor-visuals">
+      <Frame className="monitor-activity">
+        <Chart data={history} color={colors.cpu} limit={100} label={t('График загрузки процессора')}/>
+        <Frame className="monitor-summary">
+          <span>{t('Общая загрузка')}</span><output>{percentLabel(history.at(-1))}</output>
+        </Frame>
+      </Frame>
+      {slices.length > 0
+        ? <MonitorPie parts={slices} total={slices.length} label={t('Загрузка по ядрам')} divide/>
+        : <output className="monitor-pie-empty">—</output>}
+    </Frame>
+    <Frame className="cpu-legend" boxShadow="$in">
+      <Frame className="cpu-legend-title" title={t('Темнее сектор — выше загрузка ядра')}>
+        <span>{t('Ядра процессора')}</span><span>{slices.length || '—'}</span>
+      </Frame>
+      <Frame className="cpu-core-list" role="list" aria-label={t('Загрузка по ядрам')} tabIndex={0}>
+        {slices.map(({ label, value, color, description }) =>
+          <span key={label} className="cpu-core" role="listitem" title={description}>
+            <i aria-hidden="true" style={{ backgroundColor: color }}/><span>{label}</span><span>{value}</span>
+          </span>)}
+      </Frame>
+    </Frame>
+  </>;
+}
+
+function MemoryWidget({ history, usage }: { history: Sample[]; usage?: MemoryUsage }) {
   const { t, preferences } = useUi();
-  const value = history.at(-1);
-  const status = value == null ? '—' : Math.round(value) + '%';
+  const status = percentLabel(history.at(-1));
   const breakdown = usage?.breakdown;
   const parts = breakdown && [
-    { label: t('Занято'), bytes: breakdown.used, color: '#2020bf' },
-    { label: t('Свободно'), bytes: breakdown.free, color: '#e567c0' },
-    { label: t('Кэш'), bytes: breakdown.cached, color: '#248e87', description: t('Файловый кэш и освобождаемый кэш ядра') },
-    { label: t('Буферы'), bytes: breakdown.buffers, color: '#db981f' },
-    { label: t('Разделяемая память'), bytes: breakdown.shared, color: '#8250aa', description: t('Разделяемая память и tmpfs') },
+    { label: t('Занято'), amount: breakdown.used, color: '#2020bf' },
+    { label: t('Свободно'), amount: breakdown.free, color: '#e567c0' },
+    { label: t('Кэш'), amount: breakdown.cached, color: '#248e87', description: t('Файловый кэш и освобождаемый кэш ядра') },
+    { label: t('Буферы'), amount: breakdown.buffers, color: '#db981f' },
+    { label: t('Разделяемая память'), amount: breakdown.shared, color: '#8250aa', description: t('Разделяемая память и tmpfs') },
   ];
   if (usage && usage.total > 0 && parts) {
     const number = new Intl.NumberFormat(preferences.language, { maximumFractionDigits: 1 });
     const available = number.format(Math.max(0, usage.total - usage.used) / 2 ** 30) + '\u00a0' + t('ГиБ');
     return <>
       <Frame className="monitor-visuals">
-        <Frame className="memory-activity">
-          <Frame className="memory-plot">
+        <Frame className="monitor-activity">
+          <Frame className="monitor-plot">
             <Chart data={history} color={colors.memory} limit={100} label={t('График использования памяти')}/>
             <output className="memory-percent">{status}</output>
           </Frame>
-          <Frame className="memory-available" title={t('Доступно памяти') + ' ' + available}>
+          <Frame className="monitor-summary" title={t('Доступно памяти') + ' ' + available}>
             <span>{t('Доступно')}</span><span>{available}</span>
           </Frame>
         </Frame>
@@ -385,7 +435,7 @@ function UsageChart({ kind, history, usage }: { kind: 'cpu' | 'memory'; history:
     </>;
   }
   return <>
-    <Chart data={history} color={colors[kind]} limit={100} label={t('График использования')}/>
+    <Chart data={history} color={colors.memory} limit={100} label={t('График использования памяти')}/>
     <Frame className="monitor-values"><output title={status}>{status}</output>
       {usage && <span>{gib(usage.used)} / {gib(usage.total)} {t('ГиБ')}</span>}</Frame>
   </>;
@@ -412,8 +462,8 @@ function DiskWidget({ path, metrics, update }: { path: string; metrics?: DiskMet
   const options = metrics?.volumes.map(volume => volume.path) ?? [];
   if (!mounted) options.unshift(path);
   const parts = usage && [
-    { label: t('Занято'), bytes: usage.used, color: '#2020bf' },
-    { label: t('Свободно'), bytes: Math.max(0, usage.total - usage.used), color: '#e567c0' },
+    { label: t('Занято'), amount: usage.used, color: '#2020bf' },
+    { label: t('Свободно'), amount: Math.max(0, usage.total - usage.used), color: '#e567c0' },
   ];
   return <>
     <Frame className="monitor-visuals">
@@ -422,12 +472,12 @@ function DiskWidget({ path, metrics, update }: { path: string; metrics?: DiskMet
         <Chart data={rates.read} secondary={rates.written} color="#73dadd" limit={peak} label={t('Скорость чтения и записи устройства')}/>
         <Frame className="disk-activity-values"><span>{t('Чтение')} {speed(rates.read.at(-1))}</span>
           <span>{t('Запись')} {speed(rates.written.at(-1))}</span></Frame>
-      </> : <span className="disk-pie-empty">{t('Нет данных о чтении и записи')}</span>}
+      </> : <span className="monitor-pie-empty">{t('Нет данных о чтении и записи')}</span>}
     </Frame>
     {usage && usage.total > 0 && parts ? <Frame className="disk-pie-panel">
       <MonitorPie parts={parts} total={usage.total} label={t('Занято на диске') + ' ' + Math.round(percent(usage)) + '%'}/>
       <CapacityLegend parts={parts} total={usage.total}/>
-    </Frame> : <output className="disk-pie-empty">{metrics && (!mounted || usage === null) ? t('Диск недоступен') : '—'}</output>}
+    </Frame> : <output className="monitor-pie-empty">{metrics && (!mounted || usage === null) ? t('Диск недоступен') : '—'}</output>}
     </Frame>
     <Frame className="monitor-target disk-target" title={mounted && mounted.source + ' · ' + mounted.filesystem}>
       <Dropdown options={options} value={path} aria-label={t('Точка монтирования')}
@@ -444,6 +494,7 @@ export function MonitorWidgets({ layout, viewport }: { layout: ReturnType<typeof
   const [raised, setRaised] = useState('');
   const [disks, setDisks] = useState<DiskMetrics>();
   const [history, setHistory] = useState<{ cpu: Sample[]; memory: Sample[] }>({ cpu: [], memory: [] });
+  const [cores, setCores] = useState<CoreUsage[]>([]);
   const [memory, setMemory] = useState<MemoryUsage>();
   useEffect(() => {
     if (!enabled) return;
@@ -454,13 +505,15 @@ export function MonitorWidgets({ layout, viewport }: { layout: ReturnType<typeof
       try {
         const current = await rpc<Metrics>('system', { action: 'metrics' });
         if (!active) return;
-        const total = current.cpu.total - (previous?.total ?? current.cpu.total);
-        const idle = current.cpu.idle - (previous?.idle ?? current.cpu.idle);
+        const oldCores = new Map(previous?.cores?.map(core => [core.threads.join(','), core]));
+        setCores((current.cpu.cores ?? []).map(core =>
+          ({ threads: core.threads, load: cpuPercent(core, oldCores.get(core.threads.join(','))) })));
         setMemory(current.memory);
-        setHistory(values => ({ cpu: append(values.cpu, total > 0 ? (total - idle) * 100 / total : null),
+        const cpu = cpuPercent(current.cpu, previous);
+        setHistory(values => ({ cpu: append(values.cpu, cpu),
           memory: append(values.memory, percent(current.memory)) }));
         previous = current.cpu;
-      } catch { if (active) setMemory(undefined); }
+      } catch { if (active) { setMemory(undefined); setCores([]); } }
       if (active) timer = window.setTimeout(poll, 2000);
     }
     void poll();
@@ -490,7 +543,8 @@ export function MonitorWidgets({ layout, viewport }: { layout: ReturnType<typeof
         raised={raised === id} raise={() => setRaised(id)} update={update} remove={() => void layout.remove(id)}>
         {kind === 'http' || kind === 'icmp' ? <ProbeWidget kind={kind} endpoint={target ?? ''} update={update}/>
           : kind === 'disk' ? <DiskWidget key={target} path={target || '/'} metrics={disks} update={update}/>
-          : <UsageChart kind={kind} history={history[kind]} usage={kind === 'memory' ? memory : undefined}/>}
+          : kind === 'cpu' ? <CpuWidget cores={cores} history={history.cpu}/>
+          : <MemoryWidget history={history.memory} usage={memory}/>}
       </WidgetFrame>;
     })}
   </aside>;
