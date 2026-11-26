@@ -32,6 +32,7 @@ from audio import Audio
 from chooser import FileChooser
 from fonts import Fonts
 from mounts import DiskMetrics, mounted_media
+from disassembly import Listing
 from monitor_config import monitor_config
 from pacing import application_pacing
 from stream_quality import StreamQuality
@@ -605,7 +606,7 @@ class Session:
             return service_admin({'action': 'tool', 'payload': data.get('payload')})
         if operation == 'icmp-probe':
             return self.icmp_probe(action, data)
-        if operation == 'binary-tools' and action in ('disassemble', 'page'):
+        if operation == 'binary-tools' and action in ('disassemble', 'page', 'symbols', 'address'):
             return self.disassemble(action, data)
         if operation == 'mounts':
             return mounted_media()
@@ -770,9 +771,9 @@ class Session:
 
     def disassemble(self, action, data):
         now = time.monotonic()
-        for identifier, (touched, output) in list(self.disassemblies.items()):
-            if now - touched > 1800:
-                self.disassemblies.pop(identifier)[1].close()
+        for identifier, listing in list(self.disassemblies.items()):
+            if now - listing.touched > 1800:
+                self.disassemblies.pop(identifier).close()
         if action == 'disassemble':
             path = Path(data['path'])
             tool = shutil.which('objdump')
@@ -786,28 +787,28 @@ class Session:
                                          stderr=subprocess.PIPE, timeout=10)
                 if process.returncode:
                     raise ValueError(process.stderr[:600].decode(errors='replace').strip() or 'Не удалось разобрать бинарный файл')
+                listing = Listing(output)
             except Exception:
                 output.close()
                 raise
             if len(self.disassemblies) >= 8:
-                self.disassemblies.pop(next(iter(self.disassemblies)))[1].close()
+                self.disassemblies.pop(next(iter(self.disassemblies))).close()
             identifier, offset = secrets.token_hex(16), 0
         else:
             identifier, offset = data.get('listing'), data.get('offset')
             if not isinstance(identifier, str) or identifier not in self.disassemblies:
                 raise ValueError('Список устарел. Запустите дизассемблирование снова')
-            _, output = self.disassemblies[identifier]
-        total = os.fstat(output.fileno()).st_size
-        if type(offset) is not int or not 0 <= offset <= total:
-            raise ValueError('Недопустимое смещение')
+            listing = self.disassemblies[identifier]
+        listing.touched = now
         self.disassemblies.pop(identifier, None)
-        self.disassemblies[identifier] = now, output
-        text = os.pread(output.fileno(), 48 * 1024, offset)
-        if offset + len(text) < total and (end := text.rfind(b'\n')) >= 0:
-            text = text[:end + 1]
-        following = offset + len(text)
-        return {'text': text.decode(errors='replace'), 'listing': identifier, 'offset': offset,
-                'next': following if following < total else None, 'end': following, 'total': total}
+        self.disassemblies[identifier] = listing
+        if action == 'symbols':
+            return listing.symbols(data.get('query', ''), offset)
+        if action == 'address':
+            offset, address = listing.at_address(data.get('address'))
+            return {**listing.page(identifier, offset), 'address': address}
+        page = listing.page(identifier, offset)
+        return {**page, **listing.symbols('', 0)} if action == 'disassemble' else page
 
     def icmp_probe(self, action, data):
         if action == 'start':
@@ -847,8 +848,8 @@ class Session:
 
     def close(self):
         self.disks.close()
-        for _, output in self.disassemblies.values():
-            output.close()
+        for listing in self.disassemblies.values():
+            listing.close()
         for identifier in list(self.pings):
             self.icmp_probe('close', {'id': identifier})
         self.workspace_state.close()

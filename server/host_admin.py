@@ -12,6 +12,7 @@ import tempfile
 from uuid import uuid4
 import xml.etree.ElementTree as ET
 from samba_setup import activate as activate_samba, prepare as prepare_samba
+from samba_directory import browse as browse_samba, open_directory, relative_container
 
 
 SERVICES = {
@@ -79,11 +80,52 @@ def configuration_files(package):
             and 'obsolete' not in parts]
 
 
+def docker_logs(docker, identifier):
+    info = json.loads(execute(docker, 'container', 'inspect', '--', identifier))[0]
+    driver = info.get('HostConfig', {}).get('LogConfig', {}).get('Type')
+    identifier = info['Id']
+    path = Path(info.get('LogPath') or '.')
+    expected = ('containers', identifier, f'{identifier}-json.log')
+    if driver == 'json-file' and path.is_absolute() and path.parts[-3:] == expected:
+        try:
+            offset = 0
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as source:
+                info = os.fstat(source.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != 0:
+                    raise OSError('Unexpected Docker log file')
+                offset = max(0, info.st_size - 2 * 1024 * 1024)
+                lines = os.pread(source.fileno(), 2 * 1024 * 1024, offset).splitlines()
+            messages = []
+            for line in lines[1 if offset else 0:]:
+                try:
+                    entry = json.loads(line)
+                    messages.append(f"{entry['time']} {entry['log'].rstrip()}")
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+            if messages:
+                return {'text': '\n'.join(messages[-200:])[-32000:]}
+            if not offset and not lines and not path.with_name(path.name + '.1').exists() and not path.with_name(path.name + '.1.gz').exists():
+                return {'text': 'No log entries'}
+        except OSError:
+            pass
+    unit = f'cld-docker-log-{uuid4().hex[:12]}'
+    execute('systemd-run', '--quiet', '--no-block', f'--unit={unit}', '--property=RuntimeMaxSec=60s',
+            '--property=StandardOutput=journal', '--property=StandardError=journal', '--',
+            docker, 'logs', '--timestamps', '--tail', '200', '--', identifier)
+    return {'logJob': unit, 'pending': True}
+
+
 def docker_admin(payload):
     docker = shutil.which('docker')
     if not docker:
         return {'missing': 'docker.io'}
     action = payload['action']
+    if action == 'log-state':
+        unit = target(payload, r'cld-docker-log-[a-f0-9]{12}') + '.service'
+        state = execute('systemctl', 'is-active', unit, allow_failure=True)
+        text = execute('journalctl', '--no-pager', '-n', '200', '-o', 'cat', '-u', unit)
+        pending = state in ('active', 'activating', 'deactivating')
+        return {'pending': pending, 'text': text[-32000:] or ('' if pending else 'No log entries')}
     inventories = {
         'list': (('container', 'ls', '--all'), '{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'),
         'images': (('image', 'ls', '--no-trunc'), '{{.ID}}\t{{.Repository}}\t{{.Tag}}\t{{.Size}}'),
@@ -113,8 +155,7 @@ def docker_admin(payload):
         execute(docker, 'container', 'rename', '--', identifier, name)
         return {'text': f'Renamed to {name}'}
     if action == 'logs':
-        return {'text': execute(docker, 'logs', '--timestamps', '--tail', '200', '--', identifier, merge_logs=True)[-32000:]
-                or 'No log entries'}
+        return docker_logs(docker, identifier)
     if action == 'stats':
         output = execute(docker, 'stats', '--no-stream', '--format', '{{json .}}', '--', identifier)
         stat = json.loads(output.splitlines()[0]) if output else {}
@@ -296,6 +337,11 @@ def run_host_admin(payload, uid=0):
             return prepare_samba(payload)
         if action == 'activate':
             return activate_samba(payload.get('target'))
+        if action in ('directory', 'directory-objects', 'directory-properties', 'create-ou'):
+            try:
+                return browse_samba(open_directory(), action, payload)
+            except Exception as error:
+                raise ValueError(str(error)[-1000:]) from None
         view = SAMBA_VIEWS.get(action)
         if view:
             if action == 'shares':
@@ -314,6 +360,13 @@ def run_host_admin(payload, uid=0):
             return {'text': execute('samba-tool', 'user', action.split('-')[0], '--', name)}
         if action in ('create-group', 'delete-group', 'delete-user'):
             name = target(payload, r'[A-Za-z0-9_][A-Za-z0-9_. -]{0,127}')
+            if action == 'create-group' and payload.get('parent'):
+                try:
+                    directory = open_directory()
+                    directory.newgroup(name, groupou=relative_container(directory, payload.get('parent')))
+                except Exception as error:
+                    raise ValueError(str(error)[-1000:]) from None
+                return {'text': f'Created directory group {name}'}
             commands = {'create-group': ('group', 'add'), 'delete-group': ('group', 'delete'), 'delete-user': ('user', 'delete')}
             return {'text': execute('samba-tool', *commands[action], '--', name)}
         if action in ('add-member', 'remove-member'):
@@ -324,19 +377,15 @@ def run_host_admin(payload, uid=0):
             command = 'addmembers' if action == 'add-member' else 'removemembers'
             return {'text': execute('samba-tool', 'group', command, '--', group, member)}
         if action in ('create-user', 'reset-password'):
-            from samba.auth import system_session
-            from samba.param import LoadParm
-            from samba.samdb import SamDB
             username = target(payload, r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,19}')
             password = payload.get('password')
             if not isinstance(password, str) or not 8 <= len(password) <= 512 or any(char in password for char in '\0\n\r'):
                 raise ValueError('Enter a new password with at least eight characters')
             try:
-                config = LoadParm()
-                config.load('/etc/samba/smb.conf')
-                directory = SamDB(session_info=system_session(), lp=config)
+                directory = open_directory()
                 if action == 'create-user':
-                    directory.newuser(username, password, force_password_change_at_next_login_req=True)
+                    directory.newuser(username, password, userou=relative_container(directory, payload.get('parent')),
+                                      force_password_change_at_next_login_req=True)
                 else:
                     directory.setpassword(f'(&(objectClass=user)(sAMAccountName={username}))', password,
                                           force_change_at_next_login=True)

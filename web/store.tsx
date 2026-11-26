@@ -133,10 +133,13 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
       if (event.origin !== origin || event.source !== iframe.current?.contentWindow) return;
       if (event.data?.kind === 'cld:ready') { setReady(true); sendSettings(); }
       if (visible && binaryEditor && event.data?.kind === 'cld:disassemble') {
-        const { id, path, listing, offset } = event.data;
+        const { id, path, listing, offset, action, query, address } = event.data;
         if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id)) return;
-        const operation = typeof listing === 'string' && /^[a-f0-9]{32}$/.test(listing) && Number.isSafeInteger(offset) && offset >= 0
-          ? { action: 'page', listing, offset }
+        const operation = typeof listing === 'string' && /^[a-f0-9]{32}$/.test(listing)
+          ? action === 'address' && typeof address === 'string' && address.length <= 18 ? { action, listing, address }
+            : action === 'symbols' && typeof query === 'string' && query.length <= 160 && Number.isSafeInteger(offset) && offset >= 0
+              ? { action, listing, query, offset }
+              : Number.isSafeInteger(offset) && offset >= 0 ? { action: 'page', listing, offset } : undefined
           : typeof path === 'string' && path.length <= 4096 ? { action: 'disassemble', path } : undefined;
         if (!operation) return;
         const reply = (result: object) => iframe.current?.contentWindow?.postMessage({ kind: 'cld:disassembly', id, ...result }, origin);

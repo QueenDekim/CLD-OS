@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import time
 
@@ -22,8 +23,8 @@ def mounts():
             if not separator:
                 continue
             kind, device, _ = filesystem.split(maxsplit=2)
-            root, target = mount.split()[3:5]
-            yield unescape(target), unescape(root), kind, unescape(device)
+            number, root, target = mount.split()[2:5]
+            yield unescape(target), unescape(root), kind, unescape(device), number
 
 
 def is_media(target):
@@ -32,7 +33,7 @@ def is_media(target):
 
 def mounted_media():
     volumes = {target: {'path': target, 'name': Path(target).name}
-               for target, _, kind, _ in mounts()
+               for target, _, kind, _, _ in mounts()
                if kind not in VIRTUAL and is_media(target) and os.access(target, os.R_OK | os.X_OK)}
     return sorted(volumes.values(), key=lambda item: (item['name'].casefold(), item['path']))
 
@@ -49,12 +50,14 @@ class DiskMetrics:
                 or any(not isinstance(path, str) or len(path) > 4096 for path in requested)):
             raise ValueError('Некорректный список дисков')
         volumes = {}
-        for path, root, kind, source in mounts():
+        device_numbers = {}
+        for path, root, kind, source, number in mounts():
             volumes.pop(path, None)
             if path == '/' or (kind not in VIRTUAL and (is_media(path) or (
                     (root == '/' or kind == 'btrfs') and (source.startswith('/dev/') or kind.startswith('fuse')
                     or kind in ('nfs', 'nfs4', 'cifs', 'smb3', 'zfs', 'ceph'))))):
                 volumes[path] = {'path': path, 'source': source, 'filesystem': kind}
+                device_numbers[path] = number
 
         now = time.monotonic()
         self.samples = {key: sample for key, sample in self.samples.items()
@@ -73,6 +76,10 @@ class DiskMetrics:
             self.samples[key] = (now, usage)
             del self.jobs[key]
         stats = {}
+        drive_io = {}
+        with open('/proc/diskstats', encoding='ascii') as source:
+            counters = {f'{parts[0]}:{parts[1]}': (int(parts[5]) * 512, int(parts[9]) * 512)
+                        for line in source if len(parts := line.split()) >= 14}
         for path in dict.fromkeys(requested):
             volume = volumes.get(path)
             if not volume:
@@ -85,7 +92,18 @@ class DiskMetrics:
                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             if key in self.samples:
                 stats[path] = usage
-        return {'volumes': sorted(volumes.values(), key=lambda volume: volume['path']), 'usage': stats}
+            number = device_numbers[path]
+            if number not in counters and volume['source'].startswith('/dev/'):
+                try:
+                    info = os.stat(volume['source'])
+                    if stat.S_ISBLK(info.st_mode):
+                        number = f'{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}'
+                except OSError:
+                    pass
+            if number in counters:
+                read, written = counters[number]
+                drive_io[path] = {'device': number, 'read': read, 'written': written, 'time': now}
+        return {'volumes': sorted(volumes.values(), key=lambda volume: volume['path']), 'usage': stats, 'io': drive_io}
 
     def close(self):
         for process in self.jobs.values():

@@ -35,9 +35,11 @@ COOKIE_AGE = 400 * 24 * 60 * 60
 SESSION_TOKEN = re.compile(r'[A-Za-z0-9_-]{43}')
 APP_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,62}')
 VERSION = re.compile(r'[0-9]{1,6}(?:\.[0-9]{1,6}){2}')
-STATEFUL_RELEASES = {'calculator': (1, 0, 1), 'character-map': (1, 0, 3), 'clock': (1, 0, 1),
+STATEFUL_RELEASES = {'calculator': (1, 0, 1), 'character-map': (1, 0, 6), 'clock': (1, 0, 5),
                      'notepad': (1, 0, 2), 'paint': (1, 0, 2), 'media-player': (1, 2, 4),
-                     'binary-editor': (1, 1, 0), 'doom': (1, 2, 0)}
+                     'binary-editor': (1, 2, 0), 'doom': (1, 2, 0), 'docker-manager': (1, 2, 2),
+                     'samba-dc': (1, 2, 0), 'internet-radio': (1, 2, 0),
+                     'klondike': (1, 0, 2), 'freecell': (1, 0, 2), 'function-plotter': (1, 0, 2)}
 RETIRED_APPS = {'store:host-administration', 'store:web-shortcuts', 'store:card-games'}
 
 

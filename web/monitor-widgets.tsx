@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { MouseEvent, PointerEvent, ReactNode } from 'react';
+import type { CSSProperties, MouseEvent, PointerEvent, ReactNode } from 'react';
 import { Cursor } from '@react95/core/Cursor';
 import { Dropdown } from '@react95/core/Dropdown';
 import { Button, Frame, TextInput, TitleBar } from './design';
@@ -16,7 +16,9 @@ type Changes = Partial<Pick<Monitor, 'target' | 'position'>>;
 type ChangeMonitor = (changes: Changes) => Promise<boolean>;
 type Metrics = { cpu: { total: number; idle: number }; memory: Usage };
 type Usage = { total: number; used: number };
-type DiskMetrics = { volumes: { path: string; source: string; filesystem: string }[]; usage: Record<string, Usage | null> };
+type DiskIo = { device: string; read: number; written: number; time: number };
+type DiskMetrics = { volumes: { path: string; source: string; filesystem: string }[]; usage: Record<string, Usage | null>;
+  io: Record<string, DiskIo> };
 type Probe = { ok: boolean; milliseconds?: number; status?: number; missing?: string };
 type Sample = number | null;
 const colors = { cpu: '#82f073', memory: '#67d7ee', disk: '#eaca63', http: '#ec9ed0', icmp: '#9ba8ff' };
@@ -118,7 +120,8 @@ export function useMonitorWidgets(viewport: NativeSize, notify: (message: string
   };
 }
 
-function Chart({ data, color, limit, label }: { data: Sample[]; color: string; limit: number; label: string }) {
+function Chart({ data, color, limit, label, secondary }: { data: Sample[]; color: string; limit: number; label: string;
+  secondary?: Sample[] }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const surface = canvas.current!;
@@ -146,25 +149,29 @@ function Chart({ data, color, limit, label }: { data: Sample[]; color: string; l
       const dx = width / (sampleLimit - 1);
       const yAt = (value: number) => 2 + (height - 7) * (1 - Math.min(1, Math.max(0, value / limit)));
       context.lineWidth = 1.6;
-      context.strokeStyle = color;
-      context.beginPath();
-      data.forEach((value, index) => {
-        const x = width - 2 - (data.length - 1 - index) * dx;
-        if (value === null) {
-          context.fillStyle = '#e59380';
-          context.fillRect(x - 1, height - 4, 2, 3);
-          return;
-        }
-        if (data[index - 1] == null) context.moveTo(x - 2, yAt(value));
-        context.lineTo(x, yAt(value));
-      });
-      context.stroke();
+      function stroke(points: Sample[], lineColor: string) {
+        context.strokeStyle = lineColor;
+        context.beginPath();
+        points.forEach((value, index) => {
+          const x = width - 2 - (points.length - 1 - index) * dx;
+          if (value === null) {
+            context.fillStyle = '#e59380';
+            context.fillRect(x - 1, height - 4, 2, 3);
+            return;
+          }
+          if (points[index - 1] == null) context.moveTo(x - 2, yAt(value));
+          context.lineTo(x, yAt(value));
+        });
+        context.stroke();
+      }
+      stroke(data, color);
+      if (secondary) stroke(secondary, '#efad64');
     }
     const observer = new ResizeObserver(draw);
     observer.observe(surface);
     draw();
     return () => observer.disconnect();
-  }, [data, color, limit]);
+  }, [data, color, limit, secondary]);
   return <canvas ref={canvas} className="monitor-chart" role="img" aria-label={label}/>;
 }
 
@@ -271,11 +278,10 @@ function ProbeWidget({ kind, endpoint, update }: { kind: 'http' | 'icmp'; endpoi
   </>;
 }
 
-function UsageChart({ kind, history, usage, unavailable }: { kind: 'cpu' | 'memory' | 'disk'; history: Sample[];
-  usage?: Usage | null; unavailable?: boolean }) {
+function UsageChart({ kind, history, usage }: { kind: 'cpu' | 'memory'; history: Sample[]; usage?: Usage }) {
   const { t } = useUi();
-  const value = unavailable ? null : history.at(-1);
-  const status = value == null ? unavailable ? t('Диск недоступен') : '—' : Math.round(value) + '%';
+  const value = history.at(-1);
+  const status = value == null ? '—' : Math.round(value) + '%';
   return <>
     <Chart data={history} color={colors[kind]} limit={100} label={t('График использования')}/>
     <Frame className="monitor-values"><output title={status}>{status}</output>
@@ -285,16 +291,43 @@ function UsageChart({ kind, history, usage, unavailable }: { kind: 'cpu' | 'memo
 
 function DiskWidget({ path, metrics, update }: { path: string; metrics?: DiskMetrics; update: ChangeMonitor }) {
   const { t } = useUi();
-  const [history, setHistory] = useState<Sample[]>([]);
+  const [rates, setRates] = useState<{ read: Sample[]; written: Sample[] }>({ read: [], written: [] });
+  const previous = useRef<DiskIo>();
+  const activity = metrics?.io?.[path];
+  useEffect(() => {
+    const old = previous.current;
+    previous.current = activity;
+    if (!old || !activity || activity.device !== old.device || activity.time <= old.time) return;
+    const period = activity.time - old.time;
+    setRates(value => ({ read: append(value.read, Math.max(0, activity.read - old.read) / period),
+      written: append(value.written, Math.max(0, activity.written - old.written) / period) }));
+  }, [activity]);
+  const peak = Math.max(1024, ...rates.read.map(value => value ?? 0), ...rates.written.map(value => value ?? 0));
+  const speed = (value: Sample | undefined) => value == null ? '—' : value >= 2 ** 20
+    ? (value / 2 ** 20).toFixed(1) + ' MiB/s' : Math.round(value / 1024) + ' KiB/s';
   const mounted = metrics?.volumes.find(volume => volume.path === path);
   const usage = metrics?.usage[path];
-  useEffect(() => {
-    if (usage !== undefined) setHistory(values => append(values, usage ? percent(usage) : null));
-  }, [usage, path]);
+  const occupied = usage && Math.min(100, Math.max(0, percent(usage)));
   const options = metrics?.volumes.map(volume => volume.path) ?? [];
   if (!mounted) options.unshift(path);
   return <>
-    <UsageChart kind="disk" history={history} usage={usage} unavailable={!!metrics && (!mounted || usage === null)}/>
+    <Frame className="disk-visuals">
+    <Frame className="disk-activity" title={t('Скорость чтения и записи устройства')}>
+      {activity ? <>
+        <Chart data={rates.read} secondary={rates.written} color="#73dadd" limit={peak} label={t('Скорость чтения и записи устройства')}/>
+        <Frame className="disk-activity-values"><span>{t('Чтение')} {speed(rates.read.at(-1))}</span>
+          <span>{t('Запись')} {speed(rates.written.at(-1))}</span></Frame>
+      </> : <span className="disk-pie-empty">{t('Нет данных о чтении и записи')}</span>}
+    </Frame>
+    {usage && occupied != null ? <Frame className="disk-pie-panel">
+      <Frame className="disk-pie" role="img" aria-label={t('Занято на диске') + ' ' + Math.round(occupied) + '%'}
+        style={{ '--disk-used': occupied + '%' } as CSSProperties}/>
+      <Frame className="disk-pie-values">
+        <span><i/>{t('Занято на диске')} {gib(usage.used)} {t('ГиБ')}</span>
+        <span><i/>{t('Свободно на диске')} {gib(Math.max(0, usage.total - usage.used))} {t('ГиБ')}</span>
+      </Frame>
+    </Frame> : <output className="disk-pie-empty">{metrics && (!mounted || usage === null) ? t('Диск недоступен') : '—'}</output>}
+    </Frame>
     <Frame className="monitor-target disk-target" title={mounted && mounted.source + ' · ' + mounted.filesystem}>
       <Dropdown options={options} value={path} aria-label={t('Точка монтирования')}
         onChange={event => void update({ target: event.currentTarget.value })}/>

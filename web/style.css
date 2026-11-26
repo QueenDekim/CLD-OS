@@ -183,6 +183,22 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .monitor-target input, .disk-target select { min-width: 0; width: 100%; }
 .disk-target { grid-template-columns: minmax(0, 1fr); }
 .disk-target > * { min-width: 0; width: 100%; }
+.monitor-body:has(.disk-target) { grid-template-rows: minmax(0, 1fr) auto; }
+.disk-visuals { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: 8px; }
+.disk-activity, .disk-pie-panel { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-width: 0; gap: 2px; }
+.disk-activity-values, .disk-pie-values { font-size: max(9px, .78em); }
+.disk-activity-values span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.disk-activity-values span::before { content: "■ "; color: #147777; }
+.disk-activity-values span + span::before { color: #976121; }
+.disk-pie { position: relative; width: min(100%, 66px); height: 38px; justify-self: center; align-self: center; }
+.disk-pie::before, .disk-pie::after { content: ""; position: absolute; inset: 0 0 8px; border-radius: 50%;
+  outline: 1px solid #302348; background: conic-gradient(#2020bf 0 var(--disk-used), #e567c0 var(--disk-used) 100%); }
+.disk-pie::before { transform: translateY(7px); filter: brightness(.58); }
+.disk-pie-values { min-width: 0; display: grid; gap: 2px; font-variant-numeric: tabular-nums; }
+.disk-pie-values span { display: flex; align-items: center; gap: 4px; }
+.disk-pie-values i { flex: none; width: 9px; height: 9px; background: #2020bf; outline: 1px solid #302348; }
+.disk-pie-values span + span i { background: #e567c0; }
+.disk-pie-empty { align-self: center; padding: 4px; }
 .power p { margin: 7px 0; }
 .power button { align-self: flex-end; }
 .desktop .shell-taskbar { z-index: 100000; }
