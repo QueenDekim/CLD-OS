@@ -37,8 +37,10 @@ SAMBA_VIEWS = {
 }
 
 
-def execute(*args, allow_failure=False, content=None, accepted=(0,)):
-    result = subprocess.run(args, stdin=subprocess.DEVNULL if content is None else None, input=content, capture_output=True, text=True,
+def execute(*args, allow_failure=False, content=None, accepted=(0,), merge_logs=False):
+    stderr = subprocess.STDOUT if merge_logs else subprocess.PIPE
+    result = subprocess.run(args, stdin=subprocess.DEVNULL if content is None else None, input=content,
+                            stdout=subprocess.PIPE, stderr=stderr, text=True,
                             encoding='utf-8', errors='replace', timeout=8,
                             env={**os.environ, 'LC_ALL': 'C', 'SYSTEMD_COLORS': '0', 'SYSTEMD_PAGER': ''})
     if result.returncode not in accepted and not allow_failure:
@@ -127,7 +129,7 @@ def run_host_admin(payload, uid=0):
             args = ('--time', '3') if action in ('stop', 'restart') else ()
             return {'text': execute('docker', 'container', action, *args, identifier)}
         if action == 'logs':
-            return {'text': execute('docker', 'logs', '--tail', '100', identifier)[-14000:]}
+            return {'text': execute('docker', 'logs', '--tail', '100', identifier, merge_logs=True)[-14000:] or 'No log entries'}
     elif section == 'qemu':
         if not shutil.which('virsh'):
             return {'missing': 'libvirt-clients'}
