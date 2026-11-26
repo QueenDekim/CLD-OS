@@ -5,6 +5,7 @@ import { Range } from '@react95/core/Range';
 import { Button } from './design';
 import { errorText, rpc, stream } from './api';
 import { useUi } from './preferences';
+import { setAudioLevel, useAudioLevel } from './audio-level';
 
 type Playback = { context: AudioContext; socket?: WebSocket; output?: AudioWorkletNode; gain?: GainNode; decoder?: AudioDecoder };
 const opusConfig = { codec: 'opus', sampleRate: 48000, numberOfChannels: 2 };
@@ -13,16 +14,16 @@ export function SessionSound({ onError }: { onError: (text: string) => void }) {
   const { t } = useUi();
   const playback = useRef<Playback>();
   const preferPcm = useRef(false);
-  const [enabled, setEnabled] = useState(false);
   const [opening, setOpening] = useState(false);
-  const [volume, setVolume] = useState(100);
+  const { volume, muted } = useAudioLevel();
+  const changed = useRef(false);
   const level = useRef(100);
   const pending = useRef<number>();
   const timer = useRef<number>();
 
   function applyVolume(value: number) {
     level.current = value;
-    setVolume(value);
+    setAudioLevel({ volume: value });
     if (playback.current?.gain) {
       const { gain, context } = playback.current;
       gain.gain.setTargetAtTime(value / 100, context.currentTime, .015);
@@ -49,7 +50,7 @@ export function SessionSound({ onError }: { onError: (text: string) => void }) {
   useEffect(() => {
     let mounted = true;
     void rpc<number>('audio-volume', { action: 'get' }).then(value => {
-      if (mounted && pending.current === undefined) applyVolume(value);
+      if (mounted && !changed.current) applyVolume(value);
     }).catch(() => {});
     window.addEventListener('pagehide', saveVolume);
     return () => {
@@ -57,16 +58,28 @@ export function SessionSound({ onError }: { onError: (text: string) => void }) {
       window.removeEventListener('pagehide', saveVolume);
       saveVolume();
       stop();
+      setAudioLevel();
     };
   }, []);
 
-  async function toggle() {
-    if (playback.current) {
-      stop();
-      setEnabled(false);
-      setOpening(false);
-      return;
-    }
+  useEffect(() => {
+    if (muted) return;
+    const activate = (event: Event) => {
+      if (!event.isTrusted || (event.target instanceof Element && event.target.closest('.sound-icon'))) return;
+      document.removeEventListener('pointerdown', activate, true);
+      document.removeEventListener('keydown', activate, true);
+      void start();
+    };
+    document.addEventListener('pointerdown', activate, true);
+    document.addEventListener('keydown', activate, true);
+    return () => {
+      document.removeEventListener('pointerdown', activate, true);
+      document.removeEventListener('keydown', activate, true);
+    };
+  }, [muted]);
+
+  async function start() {
+    if (playback.current) return;
     let play: Playback | undefined;
     try {
       setOpening(true);
@@ -87,12 +100,11 @@ export function SessionSound({ onError }: { onError: (text: string) => void }) {
       function opened() {
         if (ready) return;
         ready = true;
-        setOpening(false); setEnabled(true);
+        setOpening(false);
       }
       const failed = (message?: string) => {
         if (playback.current !== current) return;
         stop(current);
-        setEnabled(false);
         setOpening(false);
         if (message) onError(message);
       };
@@ -144,14 +156,19 @@ export function SessionSound({ onError }: { onError: (text: string) => void }) {
     }
   }
 
-  const label = t(opening ? 'Подключение звука' : enabled ? 'Выключить звук' : 'Включить звук');
-  const SoundIcon = enabled ? Systray220 : Systray221;
+  const label = t(muted ? 'Включить звук' : 'Выключить звук');
+  const SoundIcon = muted ? Systray221 : Systray220;
   return <>
-    <Button className="tray-icon sound-icon" title={label} aria-label={label} aria-pressed={enabled}
-      onClick={() => void toggle()}><SoundIcon variant="16x16_4" aria-hidden="true"/></Button>
+    <Button className="tray-icon sound-icon" title={opening ? t('Подключение звука') : label} aria-label={label} aria-pressed={!muted}
+      onClick={() => {
+        setAudioLevel({ muted: !muted });
+        if (muted) void start();
+        else { stop(); setOpening(false); }
+      }}><SoundIcon variant="16x16_4" aria-hidden="true"/></Button>
     <Range className="tray-volume" title={`${t('Громкость')} ${volume}%`} aria-label={t('Громкость')}
-      value={volume} min={0} max={100} disabled={!enabled} onChange={event => {
+      value={volume} min={0} max={100} disabled={muted} onInput={event => {
         const value = Number(event.currentTarget.value);
+        changed.current = true;
         applyVolume(value);
         pending.current = value;
         window.clearTimeout(timer.current);

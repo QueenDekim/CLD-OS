@@ -5,6 +5,7 @@ import type { InstalledApp } from './api';
 import { FilePicker } from './explorer';
 import { Icon, applicationIcon } from './icons';
 import { useUi } from './preferences';
+import { useAudioLevel } from './audio-level';
 import { useApplicationState } from './workspace-state';
 
 type Release = { id: string; name: string; description: string; version: string };
@@ -107,6 +108,7 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
   onUnsupported: (playback: DefaultPlayback) => void;
 }) {
   const { preferences, t } = useUi();
+  const audio = useAudioLevel();
   const iframe = useRef<HTMLIFrameElement>(null);
   const [picker, setPicker] = useState(false);
   const [documentRequest, setDocumentRequest] = useState<DocumentRequest>();
@@ -131,10 +133,14 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
       if (event.origin !== origin || event.source !== iframe.current?.contentWindow) return;
       if (event.data?.kind === 'cld:ready') { setReady(true); sendSettings(); }
       if (visible && binaryEditor && event.data?.kind === 'cld:disassemble') {
-        const { id, path } = event.data;
-        if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id) || typeof path !== 'string' || path.length > 4096) return;
+        const { id, path, listing, offset } = event.data;
+        if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id)) return;
+        const operation = typeof listing === 'string' && /^[a-f0-9]{32}$/.test(listing) && Number.isSafeInteger(offset) && offset >= 0
+          ? { action: 'page', listing, offset }
+          : typeof path === 'string' && path.length <= 4096 ? { action: 'disassemble', path } : undefined;
+        if (!operation) return;
         const reply = (result: object) => iframe.current?.contentWindow?.postMessage({ kind: 'cld:disassembly', id, ...result }, origin);
-        void rpc('binary-tools', { action: 'disassemble', path }).then(value => reply({ value }), error => reply({ error: t(errorText(error)) }));
+        void rpc('binary-tools', operation).then(value => reply({ value }), error => reply({ error: t(errorText(error)) }));
       }
       if (visible && adminSections[appId] && event.data?.kind === 'cld:host-admin') {
         const { id, payload } = event.data;
@@ -184,11 +190,11 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
         current.current.onUnsupported(file);
       }
     }
-    function sendSettings() { iframe.current?.contentWindow?.postMessage({ kind: 'cld:settings', language, theme, text, icons }, origin); }
+    function sendSettings() { iframe.current?.contentWindow?.postMessage({ kind: 'cld:settings', language, theme, text, icons, audio }, origin); }
     addEventListener('message', receive);
     sendSettings();
     return () => removeEventListener('message', receive);
-  }, [origin, language, theme, text, icons, visible, editsDocument, binaryEditor, appId, t]);
+  }, [origin, language, theme, text, icons, audio, visible, editsDocument, binaryEditor, appId, t]);
 
   useEffect(() => {
     if (ready && playback) {

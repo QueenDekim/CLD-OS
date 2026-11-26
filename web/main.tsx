@@ -183,6 +183,7 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
   const title = item.native ? item.title : t(item.title);
   const Maximize = item.maximized ? TitleBar.Restore : TitleBar.Maximize;
   return <RetroFrame ref={frame} id={`cld-window-${item.id}`} role="dialog" aria-label={title} className={`window-frame desk-window ${item.app} ${item.maximized ? 'maximized' : ''}`} hidden={item.hidden}
+    data-store-app={item.store ? item.id.slice('web-store:'.length) : undefined}
     style={{ left, top, zIndex: item.z, width: contentWidth === undefined ? item.shellSize?.width : contentWidth + chrome.width,
       height: contentHeight === undefined ? item.shellSize?.height : contentHeight + chrome.height }} onPointerDown={onFocus}
     data-native-width={item.native?.width} data-native-height={item.native?.height} data-resizable={item.app === 'settings' ? false : item.native?.resizable}>

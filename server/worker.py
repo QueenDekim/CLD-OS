@@ -94,6 +94,7 @@ class Session:
         self.jobs = {}
         self.pings = {}
         self.disks = DiskMetrics()
+        self.disassemblies = {}
         self.commands = []
         self.applications = {}
         self.launches = {}
@@ -604,21 +605,8 @@ class Session:
             return service_admin({'action': 'tool', 'payload': data.get('payload')})
         if operation == 'icmp-probe':
             return self.icmp_probe(action, data)
-        if operation == 'binary-tools' and action == 'disassemble':
-            path = Path(data['path'])
-            tool = shutil.which('objdump')
-            if not tool:
-                return {'missing': 'binutils'}
-            if not path.is_absolute() or not path.is_file() or path.stat().st_size > FILE_LIMIT:
-                raise ValueError('Выберите бинарный файл размером до 4 МиБ')
-            with tempfile.TemporaryFile() as output:
-                process = subprocess.run([tool, '-d', '-C', '--', str(path)], stdin=subprocess.DEVNULL, stdout=output,
-                                         stderr=subprocess.PIPE, timeout=6)
-                if process.returncode:
-                    raise ValueError(process.stderr[:600].decode(errors='replace').strip() or 'Не удалось разобрать бинарный файл')
-                output.seek(0)
-                text = output.read(48 * 1024 + 1)
-            return {'text': text[:48 * 1024].decode(errors='replace'), 'truncated': len(text) > 48 * 1024}
+        if operation == 'binary-tools' and action in ('disassemble', 'page'):
+            return self.disassemble(action, data)
         if operation == 'mounts':
             return mounted_media()
         if operation == 'stream-gpu':
@@ -780,6 +768,47 @@ class Session:
             for instance in self.live_positions.keys() - self.window_instances():
                 del self.live_positions[instance]
 
+    def disassemble(self, action, data):
+        now = time.monotonic()
+        for identifier, (touched, output) in list(self.disassemblies.items()):
+            if now - touched > 1800:
+                self.disassemblies.pop(identifier)[1].close()
+        if action == 'disassemble':
+            path = Path(data['path'])
+            tool = shutil.which('objdump')
+            if not tool:
+                return {'missing': 'binutils'}
+            if not path.is_absolute() or not path.is_file() or path.stat().st_size > FILE_LIMIT:
+                raise ValueError('Выберите бинарный файл размером до 4 МиБ')
+            output = tempfile.TemporaryFile()
+            try:
+                process = subprocess.run([tool, '-d', '-C', '--', str(path)], stdin=subprocess.DEVNULL, stdout=output,
+                                         stderr=subprocess.PIPE, timeout=10)
+                if process.returncode:
+                    raise ValueError(process.stderr[:600].decode(errors='replace').strip() or 'Не удалось разобрать бинарный файл')
+            except Exception:
+                output.close()
+                raise
+            if len(self.disassemblies) >= 8:
+                self.disassemblies.pop(next(iter(self.disassemblies)))[1].close()
+            identifier, offset = secrets.token_hex(16), 0
+        else:
+            identifier, offset = data.get('listing'), data.get('offset')
+            if not isinstance(identifier, str) or identifier not in self.disassemblies:
+                raise ValueError('Список устарел. Запустите дизассемблирование снова')
+            _, output = self.disassemblies[identifier]
+        total = os.fstat(output.fileno()).st_size
+        if type(offset) is not int or not 0 <= offset <= total:
+            raise ValueError('Недопустимое смещение')
+        self.disassemblies.pop(identifier, None)
+        self.disassemblies[identifier] = now, output
+        text = os.pread(output.fileno(), 48 * 1024, offset)
+        if offset + len(text) < total and (end := text.rfind(b'\n')) >= 0:
+            text = text[:end + 1]
+        following = offset + len(text)
+        return {'text': text.decode(errors='replace'), 'listing': identifier, 'offset': offset,
+                'next': following if following < total else None, 'end': following, 'total': total}
+
     def icmp_probe(self, action, data):
         if action == 'start':
             target = data.get('target')
@@ -818,6 +847,8 @@ class Session:
 
     def close(self):
         self.disks.close()
+        for _, output in self.disassemblies.values():
+            output.close()
         for identifier in list(self.pings):
             self.icmp_probe('close', {'id': identifier})
         self.workspace_state.close()

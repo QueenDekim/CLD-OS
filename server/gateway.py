@@ -36,7 +36,8 @@ SESSION_TOKEN = re.compile(r'[A-Za-z0-9_-]{43}')
 APP_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,62}')
 VERSION = re.compile(r'[0-9]{1,6}(?:\.[0-9]{1,6}){2}')
 STATEFUL_RELEASES = {'calculator': (1, 0, 1), 'character-map': (1, 0, 3), 'clock': (1, 0, 1),
-                     'notepad': (1, 0, 2), 'paint': (1, 0, 2), 'media-player': (1, 2, 3)}
+                     'notepad': (1, 0, 2), 'paint': (1, 0, 2), 'media-player': (1, 2, 4),
+                     'binary-editor': (1, 1, 0), 'doom': (1, 2, 0)}
 RETIRED_APPS = {'store:host-administration', 'store:web-shortcuts', 'store:card-games'}
 
 

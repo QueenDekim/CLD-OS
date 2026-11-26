@@ -79,6 +79,63 @@ def configuration_files(package):
             and 'obsolete' not in parts]
 
 
+def docker_admin(payload):
+    docker = shutil.which('docker')
+    if not docker:
+        return {'missing': 'docker.io'}
+    action = payload['action']
+    inventories = {
+        'list': (('container', 'ls', '--all'), '{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'),
+        'images': (('image', 'ls', '--no-trunc'), '{{.ID}}\t{{.Repository}}\t{{.Tag}}\t{{.Size}}'),
+        'networks': (('network', 'ls'), '{{.ID}}\t{{.Name}}\t{{.Driver}}\t{{.Scope}}'),
+        'volumes': (('volume', 'ls'), '{{.Name}}\t{{.Name}}\t{{.Driver}}\t{{.Scope}}'),
+    }
+    if action in inventories:
+        command, format_ = inventories[action]
+        listing = execute(docker, *command, '--format', format_)
+        columns = format_.count('\t') + 1
+        line_items = [line.split('\t') for line in listing.splitlines()[:150]]
+        return {'rows': [{'id': values[0], 'values': (values + [''] * columns)[1:columns]} for values in line_items]}
+    if action == 'pull-image':
+        image = target(payload, r'[A-Za-z0-9][A-Za-z0-9._:/@-]{0,254}')
+        return package_job(docker, 'image', 'pull', '--', image)
+    if action == 'remove-image':
+        image = target(payload, r'(?:sha256:)?[a-f0-9]{12,64}')
+        return {'text': execute(docker, 'image', 'rm', '--', image)}
+    identifier = target(payload, r'[a-f0-9]{12,64}')
+    if action in ('start', 'stop', 'restart', 'pause', 'unpause', 'rm'):
+        args = ('--time', '3') if action in ('stop', 'restart') else ()
+        return {'text': execute(docker, 'container', action, *args, '--', identifier)}
+    if action == 'rename':
+        name = payload.get('name')
+        if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{1,63}', name):
+            raise ValueError('Enter a valid Docker container name')
+        execute(docker, 'container', 'rename', '--', identifier, name)
+        return {'text': f'Renamed to {name}'}
+    if action == 'logs':
+        return {'text': execute(docker, 'logs', '--timestamps', '--tail', '200', '--', identifier, merge_logs=True)[-32000:]
+                or 'No log entries'}
+    if action == 'stats':
+        output = execute(docker, 'stats', '--no-stream', '--format', '{{json .}}', '--', identifier)
+        stat = json.loads(output.splitlines()[0]) if output else {}
+        return {'details': {'CPU': stat.get('CPUPerc'), 'Memory': stat.get('MemUsage'), 'Memory usage': stat.get('MemPerc'),
+                            'Network I/O': stat.get('NetIO'), 'Block I/O': stat.get('BlockIO'), 'Processes': stat.get('PIDs')}}
+    if action == 'inspect':
+        result = json.loads(execute(docker, 'container', 'inspect', '--', identifier))[0]
+        state = result.get('State', {})
+        network = result.get('NetworkSettings', {})
+        ports = [f"{binding['HostIp']}:{binding['HostPort']} → {container}"
+                 for container, bindings in (network.get('Ports') or {}).items() for binding in bindings or []]
+        return {'details': {
+            'Container ID': result['Id'], 'Image': result.get('Config', {}).get('Image'), 'Created': result.get('Created'),
+            'Status': state.get('Status'), 'Health': state.get('Health', {}).get('Status'),
+            'Restart policy': result.get('HostConfig', {}).get('RestartPolicy', {}).get('Name'),
+            'Network': ', '.join(network.get('Networks') or {}), 'Published ports': ', '.join(ports),
+            'Mounts': '\n'.join(f"{item.get('Source')} → {item.get('Destination')}" for item in result.get('Mounts', [])),
+        }}
+    raise ValueError('Unsupported Docker operation')
+
+
 def run_host_admin(payload, uid=0):
     if not isinstance(payload, dict):
         raise ValueError('Invalid host administration request')
@@ -119,17 +176,7 @@ def run_host_admin(payload, uid=0):
         if action == 'logs':
             return {'text': execute('journalctl', '--no-pager', '-n', '100', '-u', unit)[-12000:]}
     elif section == 'docker':
-        if not shutil.which('docker'):
-            return {'missing': 'docker.io'}
-        if action == 'list':
-            rows = execute('docker', 'container', 'ls', '--all', '--format', '{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}')
-            return {'rows': [{'id': parts[0], 'values': parts[1:]} for line in rows.splitlines()[:100] if len(parts := line.split('\t')) == 4]}
-        identifier = target(payload, r'[a-f0-9]{12,64}')
-        if action in ('start', 'stop', 'restart', 'pause', 'unpause', 'rm'):
-            args = ('--time', '3') if action in ('stop', 'restart') else ()
-            return {'text': execute('docker', 'container', action, *args, identifier)}
-        if action == 'logs':
-            return {'text': execute('docker', 'logs', '--tail', '100', identifier, merge_logs=True)[-14000:] or 'No log entries'}
+        return docker_admin(payload)
     elif section == 'qemu':
         if not shutil.which('virsh'):
             return {'missing': 'libvirt-clients'}
