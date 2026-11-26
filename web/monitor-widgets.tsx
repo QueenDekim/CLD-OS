@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CSSProperties, MouseEvent, PointerEvent, ReactNode } from 'react';
+import type { MouseEvent, PointerEvent, ReactNode } from 'react';
 import { Cursor } from '@react95/core/Cursor';
 import { Dropdown } from '@react95/core/Dropdown';
 import { Button, Frame, TextInput, TitleBar } from './design';
@@ -32,31 +32,45 @@ const grid = 8;
 const gridFloor = (value: number) => Math.max(0, Math.floor(value / grid) * grid);
 const widgetId = () => crypto.randomUUID().replaceAll('-', '');
 const widgetWidth = (viewport: NativeSize) => Math.min(256, gridFloor(viewport.width - 2 * grid));
-const widgetHeight = (kind: Widget) => kind === 'cpu' || kind === 'memory' ? 112 : 136;
+const widgetHeight: Record<Widget, number> = { cpu: 112, memory: 160, disk: 152, http: 136, icmp: 136 };
 
 function snap(position: Position, viewport: NativeSize, kind: Widget): Position {
   const clamp = (value: number, available: number) => Math.min(gridFloor(available), Math.max(0, Math.round(value / grid) * grid));
-  return { x: clamp(position.x, viewport.width - widgetWidth(viewport)), y: clamp(position.y, viewport.height - widgetHeight(kind)) };
+  return { x: clamp(position.x, viewport.width - widgetWidth(viewport)), y: clamp(position.y, viewport.height - widgetHeight[kind]) };
 }
 
 function placeWidgets(items: Monitor[], viewport: NativeSize) {
   const width = widgetWidth(viewport);
   const placed = new Map<string, Position>();
   const occupied: { position: Position; height: number }[] = [];
+  const fits = (x: number, y: number, height: number) =>
+    occupied.every(({ position: other, height: h }) => x >= other.x + width + grid || x + width + grid <= other.x
+      || y >= other.y + h + grid || y + height + grid <= other.y);
   function place(item: Monitor, position: Position) {
     placed.set(item.id, position);
-    occupied.push({ position, height: widgetHeight(item.kind) });
+    occupied.push({ position, height: widgetHeight[item.kind] });
   }
-  for (const item of items) if (item.position) place(item, snap(item.position, viewport, item.kind));
+  const saved = items.flatMap(item => item.position ? [{ item, position: item.position }] : [])
+    .sort((a, b) => a.position.y - b.position.y || a.position.x - b.position.x);
+  for (const { item, position } of saved) {
+    const { x, y: start } = snap(position, viewport, item.kind);
+    const height = widgetHeight[item.kind];
+    if (fits(x, start, height)) {
+      place(item, { x, y: start });
+      continue;
+    }
+    for (let y = start + grid; y + height <= viewport.height; y += grid) {
+      if (fits(x, y, height)) { place(item, { x, y }); break; }
+    }
+  }
   for (const item of items) {
     if (placed.has(item.id)) continue;
-    const height = widgetHeight(item.kind);
+    const height = widgetHeight[item.kind];
     const right = gridFloor(viewport.width - width - grid);
     let free: Position | undefined;
     for (let x = right; x >= 0 && !free; x -= width + grid) {
       for (let y = grid; y + height <= viewport.height; y += grid) {
-        if (occupied.every(({ position: other, height: h }) => x >= other.x + width + grid || x + width + grid <= other.x
-            || y >= other.y + h + grid || y + height + grid <= other.y)) {
+        if (fits(x, y, height)) {
           free = { x, y };
           break;
         }
@@ -191,7 +205,7 @@ function WidgetFrame({ item, position, viewport, raised, raise, update, remove, 
   }
   const shown = draft ?? position;
   return <Frame className="monitor-widget" bgColor="$material" boxShadow="$out" role="region" aria-label={title}
-    style={{ left: shown.x, top: shown.y, width: widgetWidth(viewport), height: widgetHeight(item.kind), zIndex: raised ? 1 : 0 }}
+    style={{ left: shown.x, top: shown.y, width: widgetWidth(viewport), height: widgetHeight[item.kind], zIndex: raised ? 1 : 0 }}
     onPointerDown={raise} onFocus={raise} onContextMenu={(event: MouseEvent) => event.preventDefault()}>
     <TitleBar className={'monitor-heading ' + Cursor.Move} title={title} tabIndex={0} aria-label={t('Переместить виджет')}
       onPointerDown={(event: PointerEvent<HTMLDivElement>) => {
@@ -281,19 +295,46 @@ function ProbeWidget({ kind, endpoint, update }: { kind: 'http' | 'icmp'; endpoi
 }
 
 function MonitorPie({ parts, total, label }: { parts: Capacity[]; total: number; label: string }) {
-  let end = 0;
-  const stops = parts.map(part => {
-    const start = end;
-    end += part.bytes;
-    return `${part.color} ${100 * start / total}% ${100 * end / total}%`;
+  const center = { x: 40, y: 17 };
+  const radius = { x: 38, y: 15 };
+  const depth = 7;
+  function point(angle: number, offset = 0) {
+    const x = center.x + radius.x * Math.cos(angle);
+    const y = center.y + radius.y * Math.sin(angle) + offset;
+    return `${x.toFixed(3)} ${y.toFixed(3)}`;
+  }
+  function arc(start: number, end: number, offset = 0, clockwise = true) {
+    return `A ${radius.x} ${radius.y} 0 ${Math.abs(end - start) > Math.PI ? 1 : 0} ${clockwise ? 1 : 0} ${point(end, offset)}`;
+  }
+  function wall(start: number, end: number) {
+    return `M ${point(start)} ${arc(start, end)} L ${point(end, depth)} ${arc(end, start, depth, false)} Z`;
+  }
+  let angle = -Math.PI / 2;
+  const sectors = parts.filter(part => part.bytes > 0).map(({ label, bytes, color }) => {
+    const start = angle;
+    angle += 2 * Math.PI * bytes / total;
+    return { label, color, start, end: angle };
   });
-  return <Frame className="monitor-pie" role="img" aria-label={label}
-    style={{ '--monitor-pie-fill': `conic-gradient(${stops.join(', ')})` } as CSSProperties}/>;
+  const ellipse = { cx: center.x, cy: center.y, rx: radius.x, ry: radius.y };
+  const outline = '#302348';
+  return <svg className="monitor-pie" viewBox="0 0 80 41" role="img" aria-label={label}>
+    <path d={wall(0, Math.PI)} fill={outline}/>
+    {sectors.map(({ label, color, start, end }) => {
+      // The front half is visible between the right and left ends of the ellipse.
+      const frontStart = Math.max(start, 0), frontEnd = Math.min(end, Math.PI);
+      return frontStart < frontEnd &&
+        <path key={label} className="monitor-pie-wall" d={wall(frontStart, frontEnd)} fill={color}/>;
+    })}
+    <path d={`M ${point(Math.PI)} L ${point(Math.PI, depth)} ${arc(Math.PI, 0, depth, false)} L ${point(0)}`}
+      fill="none" stroke={outline}/>
+    <ellipse {...ellipse} fill={sectors[0]?.color ?? outline}/>
+    {sectors.length > 1 && sectors.map(({ label, color, start, end }) =>
+      <path key={label} d={`M ${center.x} ${center.y} L ${point(start)} ${arc(start, end)} Z`} fill={color}/>)}
+    <ellipse {...ellipse} fill="none" stroke={outline}/>
+  </svg>;
 }
 
-function CapacityLegend({ parts, total, compact = false, children }: {
-  parts: Capacity[]; total: number; compact?: boolean; children?: ReactNode;
-}) {
+function CapacityLegend({ parts, total, compact = false }: { parts: Capacity[]; total: number; compact?: boolean }) {
   const { t, preferences } = useUi();
   const number = new Intl.NumberFormat(preferences.language, { maximumFractionDigits: 1 });
   return <Frame className="monitor-pie-values">
@@ -307,12 +348,11 @@ function CapacityLegend({ parts, total, compact = false, children }: {
         <span className="monitor-pie-caption"><span>{label}</span> <span>{value}</span></span>
       </span>;
     })}
-    {children}
   </Frame>;
 }
 
 function UsageChart({ kind, history, usage }: { kind: 'cpu' | 'memory'; history: Sample[]; usage?: MemoryUsage }) {
-  const { t } = useUi();
+  const { t, preferences } = useUi();
   const value = history.at(-1);
   const status = value == null ? '—' : Math.round(value) + '%';
   const breakdown = usage?.breakdown;
@@ -321,22 +361,26 @@ function UsageChart({ kind, history, usage }: { kind: 'cpu' | 'memory'; history:
     { label: t('Свободно'), bytes: breakdown.free, color: '#e567c0' },
     { label: t('Кэш'), bytes: breakdown.cached, color: '#248e87', description: t('Файловый кэш и освобождаемый кэш ядра') },
     { label: t('Буферы'), bytes: breakdown.buffers, color: '#db981f' },
-    { label: t('Общая'), bytes: breakdown.shared, color: '#8250aa', description: t('Разделяемая память и tmpfs') },
+    { label: t('Разделяемая память'), bytes: breakdown.shared, color: '#8250aa', description: t('Разделяемая память и tmpfs') },
   ];
   if (usage && usage.total > 0 && parts) {
-    const available = gib(Math.max(0, usage.total - usage.used)) + ' ' + t('ГиБ');
+    const number = new Intl.NumberFormat(preferences.language, { maximumFractionDigits: 1 });
+    const available = number.format(Math.max(0, usage.total - usage.used) / 2 ** 30) + '\u00a0' + t('ГиБ');
     return <>
       <Frame className="monitor-visuals">
         <Frame className="memory-activity">
-          <Chart data={history} color={colors.memory} limit={100} label={t('График использования памяти')}/>
-          <output className="memory-percent">{status}</output>
+          <Frame className="memory-plot">
+            <Chart data={history} color={colors.memory} limit={100} label={t('График использования памяти')}/>
+            <output className="memory-percent">{status}</output>
+          </Frame>
+          <Frame className="memory-available" title={t('Доступно памяти') + ' ' + available}>
+            <span>{t('Доступно')}</span><span>{available}</span>
+          </Frame>
         </Frame>
         <MonitorPie parts={parts} total={usage.total} label={t('Распределение оперативной памяти')}/>
       </Frame>
-      <Frame className="memory-legend">
-        <CapacityLegend parts={parts} total={usage.total} compact>
-          <span className="memory-available" title={t('Доступно памяти') + ' ' + available}>{t('Доступно')} {available}</span>
-        </CapacityLegend>
+      <Frame className="memory-legend" boxShadow="$in">
+        <CapacityLegend parts={parts} total={usage.total} compact/>
       </Frame>
     </>;
   }

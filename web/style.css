@@ -190,20 +190,24 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .disk-activity-values span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .disk-activity-values span::before { content: "■ "; color: #147777; }
 .disk-activity-values span + span::before { color: #976121; }
-.monitor-pie { position: relative; width: min(100%, 66px); height: min(100%, 38px); justify-self: center; align-self: center; }
-.monitor-pie::before, .monitor-pie::after { content: ""; position: absolute; inset: 0 0 min(8px, 24%); border-radius: 50%;
-  outline: 1px solid #302348; background: var(--monitor-pie-fill); }
-.monitor-pie::before { transform: translateY(min(7px, 24%)); filter: brightness(.58); }
+.monitor-pie { display: block; width: min(100%, 80px); height: min(100%, 41px); justify-self: center; align-self: center; }
+.monitor-pie-wall { filter: brightness(.62); }
 .monitor-pie-values { min-width: 0; display: grid; gap: 2px; font-variant-numeric: tabular-nums; }
 .monitor-pie-values > span { display: grid; grid-template-columns: 7px minmax(0, 1fr); gap: 4px; align-items: baseline; }
 .monitor-pie-caption { overflow: hidden; }
 .monitor-pie-caption > span { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: top; }
 .monitor-pie-values i { width: 7px; height: 7px; outline: 1px solid #302348; }
-.memory-legend .monitor-pie-values { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 8px; }
-.memory-activity { position: relative; min-height: 0; min-width: 0; }
-.memory-percent { position: absolute; inset: 3px 3px auto auto; font-size: clamp(9px, .75em, 12px); color: #d3f7ff;
+.monitor-body:has(.memory-legend) { gap: 6px; }
+.memory-legend { padding: 4px 6px; min-width: 0; }
+.memory-legend .monitor-pie-caption { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+.memory-legend .monitor-pie-caption > :last-child { flex: none; }
+.memory-activity { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; min-width: 0; gap: 4px; }
+.memory-plot { position: relative; min-height: 0; min-width: 0; }
+.memory-percent { position: absolute; inset: 3px auto auto 3px; font-size: clamp(9px, .75em, 12px); color: #d3f7ff;
   background: #10222b; padding: 0 2px; line-height: 1; pointer-events: none; }
-.monitor-pie-values > .memory-available { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.memory-available { display: flex; justify-content: space-between; gap: 4px; font-size: clamp(9px, .75em, 12px);
+  line-height: 1.1; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.memory-available > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .disk-pie-empty { align-self: center; padding: 4px; }
 .power p { margin: 7px 0; }
 .power button { align-self: flex-end; }
