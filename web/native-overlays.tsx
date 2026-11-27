@@ -8,27 +8,28 @@ import { Icon } from './icons';
 import { ContextMenu } from './context-menu';
 import type { MenuState } from './context-menu';
 import { useUi } from './preferences';
-import { useTouchPointer } from './touch-pointer';
-import type { TouchPointer } from './touch-pointer';
+import { useTouchContacts } from './touch-pointer';
+import type { TouchContact } from './touch-pointer';
 
 type Point = { x: number; y: number };
-export type PopupInput = Point & { popup: number; button?: number; down?: boolean; tap?: true };
+type PopupInput = { popup: number } & ((Point & { button?: number; down?: boolean }) | { contacts: TouchContact[] });
 const limit = (value: number, max: number) => Math.max(0, Math.min(value, max));
 
 function NativePopup({ popup, style, send }: {
   popup: PopupSurface; style: { left: number; top: number; width: number; height: number };
   send: (data: PopupInput) => void;
 }) {
-  function pointer({ x, y, button, down }: TouchPointer, target: HTMLImageElement) {
-    const bounds = target.getBoundingClientRect();
-    send({ popup: popup.id, x: Math.floor((x - bounds.left) * popup.width / Math.max(1, bounds.width)),
-      y: Math.floor((y - bounds.top) * popup.height / Math.max(1, bounds.height)), button, down,
-      tap: button !== undefined && down === undefined ? true : undefined });
+  function position({ x, y }: Point, bounds: DOMRect) {
+    return { x: Math.floor((x - bounds.left) * popup.width / Math.max(1, bounds.width)),
+      y: Math.floor((y - bounds.top) * popup.height / Math.max(1, bounds.height)) };
   }
-  const touch = useTouchPointer<HTMLImageElement>(pointer);
+  const touch = useTouchContacts<HTMLImageElement>((contacts, target) => {
+    const bounds = target.getBoundingClientRect();
+    send({ popup: popup.id, contacts: contacts.map(contact => ({ ...contact, ...position(contact, bounds) })) });
+  });
   function mouse(event: PointerEvent<HTMLImageElement>, down?: boolean) {
-    pointer({ x: event.clientX, y: event.clientY, ...(down !== undefined && { button: event.button + 1, down }) },
-      event.currentTarget);
+    send({ popup: popup.id, ...position({ x: event.clientX, y: event.clientY }, event.currentTarget.getBoundingClientRect()),
+      ...(down !== undefined && { button: event.button + 1, down }) });
   }
   return <img className="native-popup" data-xid={popup.id} alt="" draggable={false} src={popup.icon} style={style}
     onContextMenu={event => event.preventDefault()}
@@ -86,7 +87,11 @@ export function NativeTray() {
   const closeMenu = useCallback(() => setMenu(undefined), []);
   const update = useRef<() => void>(() => {});
   const interaction = useRef(0);
-  const dismiss = useCallback(() => { void rpc('tray', { action: 'dismiss' }).catch(() => {}); }, []);
+  const touchRequests = useRef<Promise<unknown>>(Promise.resolve());
+  const touchMotionPending = useRef(false);
+  const dismiss = useCallback(() => {
+    touchRequests.current = touchRequests.current.then(() => rpc('tray', { action: 'dismiss' })).catch(() => {});
+  }, []);
   useEffect(() => {
     let running = true;
     let reading = false;
@@ -133,7 +138,17 @@ export function NativeTray() {
       }}><Icon name="application" source={icon.icon} size={20}/></Button>)}
     {anchor && first && <NativeOverlay popups={state.popups} scale={1}
       origin={{ x: anchor.x - first.x, y: anchor.y - first.y - first.height }}
-      send={data => { if (data.button) interaction.current = Date.now();
+      send={data => {
+        if ('contacts' in data) {
+          const motion = data.contacts.every(contact => contact.phase === 'update');
+          if (motion && touchMotionPending.current) return;
+          if (motion) touchMotionPending.current = true;
+          interaction.current = Date.now();
+          touchRequests.current = touchRequests.current.then(() => rpc('tray', { action: 'touch', ...data })).catch(() => {})
+            .finally(() => { if (motion) touchMotionPending.current = false; });
+          return;
+        }
+        if (data.button) interaction.current = Date.now();
         void rpc('tray', { action: 'pointer', ...data }).catch(() => {}); }} dismiss={dismiss}/>}
     <ContextMenu menu={menu} close={closeMenu}/>
   </>;

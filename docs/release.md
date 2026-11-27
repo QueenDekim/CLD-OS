@@ -7,7 +7,7 @@ Set the three-part version in `package.json` and `package-lock.json`. Commit the
 On an `amd64` Debian 12 or Ubuntu 24.04 host, install Node.js 22 or later and the build dependencies. Run these commands from the repository root.
 
 ```sh
-sudo apt install gcc libc6-dev libpam0g-dev dpkg-dev git
+sudo apt install gcc libc6-dev libpam0g-dev dpkg-dev git pkg-config xserver-xorg-dev
 npm ci
 export CLD_VERSION="$(sh deploy/version.sh)"
 export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"

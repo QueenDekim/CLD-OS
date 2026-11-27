@@ -774,7 +774,10 @@ class Session:
                     return self.notifier.pointer(identifier, int(data['button']), 12, screen.height_in_pixels - 16)
             if action == 'pointer' and self.graphics.connection:
                 return self.graphics.surfaces.tray_pointer(data)
+            if action == 'touch' and self.graphics.connection:
+                return self.graphics.touch('tray', None, data)
             if action == 'dismiss' and self.graphics.connection and self.graphics.surfaces.owner == 'tray':
+                self.graphics.finish_touches('tray')
                 return self.graphics.dismiss_popups('tray')
             tray = self.graphics.tray()
             if self.notifier:

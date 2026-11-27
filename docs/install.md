@@ -1,6 +1,6 @@
 # Installing CLD/OS
 
-The `amd64` package supports Debian 12 and Ubuntu 24.04 with systemd. On Ubuntu, enable the Universe repository so APT can install the dependencies. The package installs the WebGUI, the PAM broker, the `cld-os` administration command, and runtime dependencies such as Xvfb and FFmpeg. A headless host can use software H.264 encoding.
+The `amd64` package supports Debian 12 and Ubuntu 24.04 with systemd. On Ubuntu, enable the Universe repository so APT can install the dependencies. The package installs the WebGUI, the PAM broker, the `cld-os` administration command, and runtime dependencies including Xorg's dummy video driver and FFmpeg. A headless host can use software H.264 encoding.
 
 ## Install from the APT repository
 
@@ -51,7 +51,7 @@ If you already downloaded the `.deb` file, pass its path to `sudo apt install ./
 
 ## Run with Docker
 
-The `linux/amd64` image runs CLD/OS on Debian 12. The container starts the gateway and PAM broker, and launches headless graphical sessions with Xvfb. Sign in with a Linux account inside the container. See the native installation above for managing host services through systemd.
+The `linux/amd64` image runs CLD/OS on Debian 12. The container starts the gateway and PAM broker, and launches headless Xorg sessions with a virtual framebuffer and touchscreen. Sign in with a Linux account inside the container. See the native installation above for managing host services through systemd.
 
 The container includes X11 utilities such as XClock, XEyes, XCalc, and XEdit in the Programs window. To run Google Chrome, [build the Chrome variant locally](release.md#local-docker-build).
 

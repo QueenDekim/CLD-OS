@@ -23,13 +23,23 @@ async function rpc(operation, data) {
   }, { operation, ...data });
 }
 const send = (type, touchPoints = []) => device.send('Input.dispatchTouchEvent', { type, touchPoints });
-const tap = (x, y) => page.touchscreen.tap(x, y);
 const expect = fields => page.waitForFunction(({ selector, fields }) => {
   const name = document.querySelector(selector)?.getAttribute('aria-label') ?? '';
   return Object.entries(fields).every(([key, value]) => new RegExp(` ${key}=${value}(?: |$)`).test(name));
 }, { selector, fields });
 
 try {
+  await page.addInitScript(() => {
+    const frameSockets = [];
+    class TestWebSocket extends WebSocket {
+      constructor(url, protocols) {
+        super(url, protocols);
+        if (String(url).includes('/api/stream/frame/')) frameSockets.push(this);
+      }
+    }
+    window.WebSocket = TestWebSocket;
+    window.closeTouchTestStream = () => frameSockets.at(-1)?.close();
+  });
   await page.goto(origin);
   await page.getByLabel('Пользователь Linux').fill(process.env.CLD_BROWSER_USER);
   await page.getByLabel('Пароль').fill(process.env.CLD_BROWSER_PASSWORD);
@@ -43,42 +53,32 @@ try {
   await canvas.locator('..').locator('.native-status').waitFor({ state: 'hidden' });
   const rect = await canvas.boundingBox();
   const start = { x: Math.round(rect.x + 105), y: Math.round(rect.y + 180), id: 1 };
-  await tap(start.x, start.y);
-  await expect({ left: 1, released: 1, release: '105,180' });
-
   await send('touchStart', [start]);
-  await send('touchMove', [{ ...start, x: start.x + 65 }]);
-  await expect({ left: 2, drag: '[1-9][0-9]*' });
-  await send('touchMove', [{ ...start, x: Math.round(rect.x + rect.width + 55) }]);
+  await expect({ begin: 1, active: 1, device: 1, mouse: 0, p1: '105,180' });
   await send('touchEnd');
-  await expect({ left: 2, released: 2, release: '495,180' });
+  await expect({ end: 1, active: 0, mouse: 0 });
 
-  await send('touchStart', [start]);
-  await send('touchMove', [{ ...start, x: start.x + 65 }]);
-  await expect({ left: 3 });
-  await send('touchCancel');
-  await expect({ released: 3 });
-
-  const fingers = [start, { x: start.x + 55, y: start.y + 15, id: 2 }];
+  const fingers = [start, { x: start.x + 55, y: start.y - 55, id: 2 }];
   await send('touchStart', fingers);
-  const scrolled = fingers.map(contact => ({ ...contact, y: contact.y - 95 }));
-  await send('touchMove', scrolled);
-  await expect({ vertical: '[2-9][0-9]*', left: 3 });
-  await send('touchMove', scrolled.map(contact => ({ ...contact, x: contact.x + 75 })));
-  await expect({ horizontal: '[2-9][0-9]*', left: 3 });
+  await expect({ begin: 3, active: 2, peak: 2, device: 3, mouse: 0, p2: '105,180', p3: '160,125' });
+  await send('touchMove', [{ ...fingers[0], x: start.x + 65 }, { ...fingers[1], y: start.y - 86 }]);
+  await expect({ active: 2, p2: '170,180', p3: '160,94' });
   await send('touchEnd');
-  await expect({ left: 3, released: 3 });
+  await expect({ end: 3, active: 0, mouse: 0 });
 
   await send('touchStart', [start]);
-  await expect({ right: 1, left: 3 });
-  await send('touchEnd');
-  const popup = page.locator('.native-popup');
-  await popup.waitFor();
-  await popup.tap();
-  await expect({ menu: 1, left: 3, released: 3 });
-  await popup.waitFor({ state: 'hidden' });
+  await send('touchMove', [{ ...start, x: Math.round(rect.x + rect.width + 55) }]);
+  await expect({ active: 1, p4: '495,180' });
+  await send('touchCancel');
+  await expect({ end: 4, active: 0, closed: '495,180' });
+
+  await send('touchStart', [start]);
+  await expect({ begin: 5, active: 1 });
+  await page.evaluate(() => window.closeTouchTestStream());
+  await expect({ end: 5, active: 0, device: 5, mouse: 0 });
+  await send('touchCancel');
   assert.equal(await page.evaluate(() => document.pointerLockElement), null);
-  console.log('Touch tap, drag outside the canvas, cancellation, two-finger scrolling, and native context menu verified');
+  console.log('GTK received native touchscreen events, independent contacts, outside-window coordinates and releases on cancellation and disconnect');
 } finally {
   if (path) await rpc('files', { action: 'delete', path }).catch(() => {});
   await page.evaluate(() => fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).catch(() => {});

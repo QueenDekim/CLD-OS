@@ -4,7 +4,7 @@
 
 # CLD/OS
 
-CLD/OS provides a browser desktop for Debian and Ubuntu hosts. It uses the React95 Win95 theme and icons for its Start menu, taskbar, Explorer, terminal, settings, and system tools. Users sign in through Linux PAM, and their applications and file operations run with their Linux UID and groups. The host can run headless using a per-account Xvfb display.
+CLD/OS provides a browser desktop for Debian and Ubuntu hosts. It uses the React95 Win95 theme and icons for its Start menu, taskbar, Explorer, terminal, settings, and system tools. Users sign in through Linux PAM, and their applications and file operations run with their Linux UID and groups. The host can run headless using a per-account Xorg display with a virtual framebuffer.
 
 ## Install and administer
 
@@ -32,7 +32,7 @@ Click the account name or avatar in **Start** to open the profile. CLD/OS uses t
 
 Native applications use their existing X11 windows, including compatible Qt, GTK, and Electron applications. CLD/OS streams each window over WebSocket. Windows that start maximised or fullscreen are returned to windowed mode during startup. Maximising a window in WebGUI fills the workspace up to the taskbar.
 
-On a touchscreen, tap to click, drag with one finger, press and hold to open a context menu, or swipe with two fingers to scroll. Streamed windows and their native menus receive these gestures as X11 mouse and wheel events.
+Streamed applications see a virtual touchscreen through XInput2. The browser forwards each contact's position and lifecycle independently, so the application can interpret multi-touch itself.
 
 HTTPS web apps that allow framing can be shared in `/etc/cld-os/web-apps.json` or added to a personal desktop from **Create shortcut → Web app…**. They render in the browser, as do installed WebGUI store apps.
 

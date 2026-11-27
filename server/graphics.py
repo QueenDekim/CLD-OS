@@ -25,6 +25,8 @@ KEYS = {
     'Alt': 'Alt_L', 'Meta': 'Super_L', 'PageUp': 'Page_Up', 'PageDown': 'Page_Down', ' ': 'space',
 }
 DEFAULT_DISPLAY = (1920, 1200)
+TOUCH_PHASE = {'begin': 1, 'update': 2, 'end': 3, 'cancel': 3}
+TOUCH_AXIS_MAX = 65535
 
 
 class Graphics:
@@ -48,6 +50,9 @@ class Graphics:
         self.position_requests = {}
         self.web_positions = {}
         self.display_size = DEFAULT_DISPLAY
+        self.touch_socket = None
+        self.contacts = {}
+        self.touch_id = 0
         self.pointer_grabs = None
 
     def prepare_viewport(self, width, height):
@@ -67,12 +72,16 @@ class Graphics:
         reader, writer = os.pipe()
         try:
             try:
-                xvfb = subprocess.Popen(
-                    ['Xvfb', '-displayfd', str(writer), '-auth', str(authority), '-nolisten', 'tcp',
-                     '-noreset', '-screen', '0', f'{self.display_size[0]}x{self.display_size[1]}x24'], pass_fds=(writer,),
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                )
-                self.processes.append(xvfb)
+                self.touch_socket, driver_socket = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+                self.touch_socket.settimeout(.03)
+                with driver_socket:
+                    process = subprocess.Popen(
+                        ['/usr/lib/xorg/Xorg', '-seat', 'cld', '-config', 'cld-headless.conf', '-displayfd',
+                         str(writer), '-auth', str(authority), '-nolisten', 'tcp', '-noreset'],
+                        env={**os.environ, 'CLD_TOUCH_FD': str(driver_socket.fileno())},
+                        pass_fds=(writer, driver_socket.fileno()), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    )
+                    self.processes.append(process)
             finally:
                 os.close(writer)
             if not select.select([reader], [], [], 8)[0]:
@@ -83,6 +92,9 @@ class Graphics:
             os.environ.update(DISPLAY=f':{number}', XAUTHORITY=str(authority), XDG_SESSION_TYPE='x11',
                               LIBGL_ALWAYS_SOFTWARE='1', GDK_BACKEND='x11', QT_QPA_PLATFORM='xcb',
                               QT_QPA_PLATFORMTHEME='xdgdesktopportal')
+            if not select.select([self.touch_socket], [], [], 2)[0] or self.touch_socket.recv(1) != b'R':
+                raise RuntimeError('Не удалось подключить виртуальный сенсорный экран')
+            self.configure_display()
             self.connection = display.Display()
             self.connection.set_screen_saver(0, 0, X.DontPreferBlanking, X.DontAllowExposures)
             self.keyboard = Keyboard()
@@ -110,6 +122,17 @@ class Graphics:
             raise
         finally:
             os.close(reader)
+
+    def configure_display(self):
+        width, height = self.display_size
+        size = f'{width}x{height}'
+        mode = f'CLD-{size}'
+        clock = (width + 160) * (height + 35) * 25 / 1_000_000
+        timings = [width, width + 48, width + 80, width + 160, height, height + 3, height + 9, height + 35]
+        for command in (['--newmode', mode, f'{clock:.3f}', *map(str, timings)],
+                        ['--addmode', 'DUMMY0', mode], ['--fb', size, '--output', 'DUMMY0', '--mode', mode]):
+            subprocess.run(['xrandr', *command], check=True, timeout=4, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
     def list(self):
         if not self.connection:
@@ -165,6 +188,8 @@ class Graphics:
                             'icon': self.app_icons[xid], 'wmClass': wm_class, 'pid': self.app_pids.get(xid), **limits})
         if self.focused is not None and self.focused not in current:
             self.release_input()
+        for closed in self.windows.keys() - current.keys():
+            self.finish_touches(closed)
         self.windows = current
         grabbed = set()
         if self.pointer_grabs:
@@ -234,14 +259,76 @@ class Graphics:
         position = self.root.translate_coords(target, 0, 0)
         frame_width = max(1, min(12000000, int(data.get('viewWidth', geometry.width))))
         frame_height = max(1, min(12000000, int(data.get('viewHeight', geometry.height))))
-        x = int(data['x']) * geometry.width // frame_width
-        y = int(data['y']) * geometry.height // frame_height
+        x, y = self.root_coordinates(geometry, position, frame_width, frame_height, int(data['x']), int(data['y']), bounded)
+        xtest.fake_input(self.connection, X.MotionNotify, root=self.root, x=x, y=y)
+
+    def root_coordinates(self, geometry, position, width, height, x, y, bounded):
+        x, y = x * geometry.width // width, y * geometry.height // height
         if bounded:
             x, y = max(0, min(x, geometry.width - 1)), max(0, min(y, geometry.height - 1))
         screen = self.connection.screen()
-        xtest.fake_input(self.connection, X.MotionNotify, root=self.root,
-                         x=max(0, min(position.x + x, screen.width_in_pixels - 1)),
-                         y=max(0, min(position.y + y, screen.height_in_pixels - 1)))
+        return (max(0, min(position.x + x, screen.width_in_pixels - 1)),
+                max(0, min(position.y + y, screen.height_in_pixels - 1)))
+
+    def post_touch(self, phase, identifier, x, y):
+        screen = self.connection.screen()
+        x = (x * TOUCH_AXIS_MAX + screen.width_in_pixels // 2) // screen.width_in_pixels
+        y = (y * TOUCH_AXIS_MAX + screen.height_in_pixels // 2) // screen.height_in_pixels
+        self.touch_socket.send(struct.pack('!4I', phase, identifier, x, y))
+
+    def finish_touches(self, owner):
+        for key in list(self.contacts):
+            if key[0] == owner:
+                self.finish_touch(key)
+
+    def finish_touch(self, key):
+        if contact := self.contacts.get(key):
+            self.post_touch(TOUCH_PHASE['end'], *contact)
+            del self.contacts[key]
+
+    def touch(self, owner, target, data):
+        batch = data.get('contacts')
+        if not isinstance(batch, list) or not 0 < len(batch) <= 16 or any(
+                not isinstance(contact, dict) or not isinstance(contact.get('phase'), str)
+                or contact['phase'] not in TOUCH_PHASE
+                or type(contact.get('id')) is not int or not 0 <= contact['id'] <= 2147483647
+                or any(type(contact.get(axis)) is not int for axis in ('x', 'y')) for contact in batch):
+            raise ValueError('Некорректные данные сенсорного экрана')
+        self.surfaces.drain()
+        if 'popup' in data:
+            try:
+                target = self.surfaces.popup(owner, data['popup'])
+            except ValueError:
+                for contact in batch:
+                    self.finish_touch((owner, contact['id']))
+                return
+        if target is None:
+            return
+        self.surfaces.owner = owner
+        geometry = target.get_geometry()
+        position = self.root.translate_coords(target, 0, 0)
+        width = max(1, min(12000000, int(data.get('viewWidth', geometry.width))))
+        height = max(1, min(12000000, int(data.get('viewHeight', geometry.height))))
+        for contact in batch:
+            key = (owner, contact['id'])
+            previous = self.contacts.get(key)
+            phase = contact['phase']
+            if phase == 'begin':
+                if previous or len(self.contacts) >= 16:
+                    continue
+                self.touch_id = self.touch_id % 0xffffffff + 1
+                identifier = self.touch_id
+            elif previous:
+                identifier = previous[0]
+            else:
+                continue
+            coordinates = previous[1:] if phase == 'cancel' else self.root_coordinates(
+                geometry, position, width, height, contact['x'], contact['y'], bounded=phase == 'begin')
+            self.post_touch(TOUCH_PHASE[phase], identifier, *coordinates)
+            if phase in ('end', 'cancel'):
+                del self.contacts[key]
+            else:
+                self.contacts[key] = (identifier, *coordinates)
 
     def window_icon(self, window):
         raw = window.get_property(self.atoms['_NET_WM_ICON'], Xatom.CARDINAL, 0, 65536)
@@ -374,7 +461,12 @@ class Graphics:
         self.connection.flush()
 
     def control(self, xid, kind, data):
+        if kind in ('blur', 'capture-end', 'force-close', 'close'):
+            self.finish_touches(xid)
         window = self.windows[xid]
+        if kind == 'touch':
+            self.touch(xid, window, data)
+            return
         if kind == 'place':
             self.place(window, data)
             return
@@ -455,10 +547,7 @@ class Graphics:
                         raise
                 self.move_pointer(target, data, bounded='popup' in data or data.get('down') is not False)
             if button in (1, 2, 3, 4, 5, 6, 7):
-                if data.get('tap') is True:
-                    xtest.fake_input(self.connection, X.ButtonPress, button)
-                    xtest.fake_input(self.connection, X.ButtonRelease, button)
-                elif data.get('down'):
+                if data.get('down'):
                     xtest.fake_input(self.connection, X.ButtonPress, button)
                     if 'popup' in data:
                         self.surfaces.popup_buttons[button] = int(data['popup'])
@@ -510,6 +599,10 @@ class Graphics:
         self.connection.flush()
 
     def close(self):
+        self.contacts.clear()
+        if self.touch_socket:
+            self.touch_socket.close()
+            self.touch_socket = None
         if self.pointer_grabs:
             self.pointer_grabs.close()
             self.pointer_grabs = None

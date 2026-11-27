@@ -42,7 +42,7 @@ jobs:
           mkdir -p build
           docker run --rm -v "$PWD:/src" -w /src -e CLD_VERSION -e SOURCE_DATE_EPOCH debian:12-slim sh -ec '
             apt-get update -qq
-            apt-get install -y --no-install-recommends gcc libc6-dev libpam0g-dev dpkg-dev
+            apt-get install -y --no-install-recommends gcc libc6-dev libpam0g-dev dpkg-dev pkg-config xserver-xorg-dev
             sh deploy/build-deb.sh
           '
           cd build

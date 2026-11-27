@@ -720,7 +720,7 @@ async def stream(request):
                             wake.set()
                         continue
                     allowed = ('write', 'resize') if operation == 'terminal' else (
-                        *pointer_actions, 'place', 'capture-end', 'key', 'focus', 'blur', 'resize', 'paste', 'dismiss')
+                        *pointer_actions, 'touch', 'place', 'capture-end', 'key', 'focus', 'blur', 'resize', 'paste', 'dismiss')
                     if action not in allowed:
                         continue
                     motion = action in pointer_actions and not payload.get('button')

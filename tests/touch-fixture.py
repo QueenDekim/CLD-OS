@@ -1,47 +1,56 @@
-from Xlib import X, display
+import gi
+
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gdk, Gtk
 
 
-connection = display.Display()
-screen = connection.screen()
-root = screen.root
-window = root.create_window(120, 110, 440, 310, 0, screen.root_depth, X.InputOutput,
-                            X.CopyFromParent, background_pixel=0x226688,
-                            event_mask=X.ButtonPressMask | X.ButtonReleaseMask | X.PointerMotionMask)
-counts = {'left': 0, 'released': 0, 'drag': 0, 'right': 0, 'vertical': 0, 'horizontal': 0, 'menu': 0}
-popup = None
-last_release = (0, 0)
+window = Gtk.Window()
+window.set_default_size(440, 310)
+window.add_events(Gdk.EventMask.TOUCH_MASK | Gdk.EventMask.BUTTON_PRESS_MASK)
+contacts = {}
+positions = {}
+state = {'begin': 0, 'update': 0, 'end': 0, 'peak': 0, 'device': 0, 'mouse': 0}
+closed = (0, 0)
 
 
-def update():
-    state = ' '.join(f'{name}={value}' for name, value in counts.items())
-    window.set_wm_name(f'CLD Touch Probe: {state} release={last_release[0]},{last_release[1]}')
-    connection.flush()
+def report():
+    counters = ' '.join(f'{key}={value}' for key, value in state.items())
+    points = ' '.join(f'p{index}={x},{y}' for index, (x, y) in sorted(positions.items()))
+    window.set_title(f'CLD Touch Probe: {counters} active={len(contacts)} closed={closed[0]},{closed[1]} {points}')
 
 
-window.map()
-update()
-while True:
-    event = connection.next_event()
-    if popup and getattr(event, 'window', None) == popup:
-        if event.type == X.ButtonRelease and event.detail == 1:
-            counts['menu'] += 1
-            popup.destroy()
-            popup = None
-    elif event.type == X.MotionNotify:
-        if not event.state & X.Button1Mask:
-            continue
-        counts['drag'] += 1
-    elif event.type == X.ButtonPress:
-        action = {1: 'left', 3: 'right', 4: 'vertical', 5: 'vertical', 6: 'horizontal', 7: 'horizontal'}.get(event.detail)
-        if action:
-            counts[action] += 1
-    elif event.type == X.ButtonRelease:
-        if event.detail == 1:
-            counts['released'] += 1
-            last_release = (event.event_x, event.event_y)
-        elif event.detail == 3 and not popup:
-            popup = root.create_window(event.root_x, event.root_y, 120, 60, 0, screen.root_depth,
-                                       X.InputOutput, X.CopyFromParent, background_pixel=0x558822,
-                                       override_redirect=True, event_mask=X.ButtonPressMask | X.ButtonReleaseMask)
-            popup.map()
-    update()
+def touch(_widget, event):
+    global closed
+    kind = event.type
+    sequence = event.get_event_sequence()
+    _, x, y = event.get_coords()
+    position = (round(x), round(y))
+    if kind == Gdk.EventType.TOUCH_BEGIN:
+        state['begin'] += 1
+        state['device'] += int(event.get_source_device().get_source() == Gdk.InputSource.TOUCHSCREEN)
+        contacts[sequence] = state['begin']
+        positions[contacts[sequence]] = position
+        state['peak'] = max(state['peak'], len(contacts))
+    elif kind == Gdk.EventType.TOUCH_UPDATE and sequence in contacts:
+        state['update'] += 1
+        positions[contacts[sequence]] = position
+    elif kind in (Gdk.EventType.TOUCH_END, Gdk.EventType.TOUCH_CANCEL) and sequence in contacts:
+        state['end'] += 1
+        closed = position
+        positions.pop(contacts.pop(sequence))
+    report()
+    return True
+
+
+def mouse(_widget, _event):
+    state['mouse'] += 1
+    report()
+    return True
+
+
+window.connect('touch-event', touch)
+window.connect('button-press-event', mouse)
+window.connect('destroy', Gtk.main_quit)
+report()
+window.show_all()
+Gtk.main()

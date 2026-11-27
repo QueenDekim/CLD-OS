@@ -23,7 +23,7 @@ import { useUi } from './preferences';
 import { beginShortcutDrag } from './desktop-shortcuts';
 import type { ShortcutTarget } from './desktop-shortcuts';
 import { useNativePointerLock } from './pointer-lock';
-import { useTouchPointer } from './touch-pointer';
+import { useTouchContacts } from './touch-pointer';
 import { isVideoPacket, StreamVideo } from './stream-video';
 import { loadWorkspaceState, saveWorkspaceState, useWindowState } from './workspace-state';
 
@@ -329,14 +329,15 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
     }
   }
 
-  const touch = useTouchPointer<HTMLCanvasElement>(input => {
+  const touch = useTouchContacts<HTMLCanvasElement>(contacts => {
     if (!canvas.current) return;
-    const cursor = position(input.x, input.y);
-    if (input.button === undefined) queuePointer(cursor);
-    else {
-      clearPointer();
-      send({ action: 'pointer', ...cursor, button: input.button, down: input.down, tap: input.down === undefined });
-    }
+    const target = canvas.current;
+    const { scale, left, top } = surfaceView(target);
+    if (!scale) return;
+    clearPointer();
+    send({ action: 'touch', viewWidth: target.width, viewHeight: target.height, contacts: contacts.map(contact => ({
+      ...contact, x: Math.floor((contact.x - left) / scale), y: Math.floor((contact.y - top) / scale),
+    })) });
   });
 
   const lock = useNativePointerLock(canvas, {
@@ -710,7 +711,8 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
         <Button onClick={lock.request} title={lock.denied ? t('Браузер не разрешил захват мыши') : undefined}>{t('Захватить мышь')}</Button>}
     </Frame>}
     {active && visible && view && <NativeOverlay popups={popups} origin={{ x: view.left, y: view.top }} scale={view.scale}
-      anchor={canvas.current} send={data => send({ action: 'pointer', ...data })} dismiss={() => send({ action: 'dismiss' })}/>}
+      anchor={canvas.current} send={data => send({ action: 'contacts' in data ? 'touch' : 'pointer', ...data })}
+      dismiss={() => send({ action: 'dismiss' })}/>}
   </div>;
 }
 
