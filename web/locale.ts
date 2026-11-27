@@ -27,6 +27,8 @@ const en: Record<string, string> = {
   'Файл загружен': 'File uploaded', 'Ошибка загрузки': 'Upload failed', 'Загрузка': 'Uploading', 'из': 'of',
   'Недопустимое имя': 'Invalid name', 'Недопустимое имя файла': 'Invalid file name', 'Максимальный размер файла — 4 МиБ': 'Maximum file size is 4 MiB',
   'Открыть': 'Open', 'Скачать': 'Download', 'Вставить': 'Paste', 'Вырезать': 'Cut', 'Копировать': 'Copy',
+  'Открыть с помощью…': 'Open with…', 'Загрузка списка программ…': 'Loading programs…',
+  'Программа не может открыть этот файл': 'The program cannot open this file',
   'Копировать файл': 'Copy file', 'Удаление': 'Delete', 'Удалить': 'Delete', 'Свойства': 'Properties', 'Режим доступа': 'Permissions',
   'Выбрано:': 'Selected:', 'Выделить всё': 'Select All', 'Удалить выбранные элементы?': 'Delete the selected items?',
   'Не удалось обработать:': 'Failed to process:',

@@ -24,6 +24,7 @@ KEYS = {
     'ArrowLeft': 'Left', 'ArrowRight': 'Right', 'Control': 'Control_L', 'Shift': 'Shift_L',
     'Alt': 'Alt_L', 'Meta': 'Super_L', 'PageUp': 'Page_Up', 'PageDown': 'Page_Down', ' ': 'space',
 }
+DEFAULT_DISPLAY = (1920, 1200)
 
 
 class Graphics:
@@ -45,7 +46,16 @@ class Graphics:
         self.app_icons = {}
         self.app_pids = {}
         self.position_requests = {}
+        self.web_positions = {}
+        self.display_size = DEFAULT_DISPLAY
         self.pointer_grabs = None
+
+    def prepare_viewport(self, width, height):
+        if any(type(value) is not int or not 1 <= value <= 32767 for value in (width, height)):
+            raise ValueError('Некорректные размеры рабочего стола')
+        if not self.connection:
+            self.display_size = (max(self.display_size[0], min(width, 4096)),
+                                 max(self.display_size[1], min(height, 2400)))
 
     def start(self):
         if self.connection:
@@ -59,7 +69,7 @@ class Graphics:
             try:
                 xvfb = subprocess.Popen(
                     ['Xvfb', '-displayfd', str(writer), '-auth', str(authority), '-nolisten', 'tcp',
-                     '-noreset', '-screen', '0', '1920x1200x24'], pass_fds=(writer,),
+                     '-noreset', '-screen', '0', f'{self.display_size[0]}x{self.display_size[1]}x24'], pass_fds=(writer,),
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 )
                 self.processes.append(xvfb)
@@ -120,7 +130,7 @@ class Graphics:
                         continue
                 geometry = window.get_geometry()
                 position = self.root.translate_coords(window, 0, 0)
-                self.keep_on_screen(window, geometry, position)
+                self.sync_position(window, geometry, position)
                 limits = self.size_limits(window, geometry)
                 ancestor = window
                 for _ in range(5):
@@ -179,6 +189,7 @@ class Graphics:
         self.app_pids = {xid: pid for xid, pid in self.app_pids.items() if xid in current}
         self.frames.retain(current)
         self.position_requests = {xid: position for xid, position in self.position_requests.items() if xid in current}
+        self.web_positions = {xid: position for xid, position in self.web_positions.items() if xid in current}
         self.connection.flush()
         return records
 
@@ -189,18 +200,48 @@ class Graphics:
                 return int(active.value[0])
         return None
 
-    def keep_on_screen(self, window, geometry, position):
+    def sync_position(self, window, geometry, position):
         screen = self.connection.screen()
-        maximum_x = max(0, screen.width_in_pixels - geometry.width)
-        maximum_y = max(0, screen.height_in_pixels - geometry.height)
-        x, y = max(0, min(position.x, maximum_x)), max(0, min(position.y, maximum_y))
+        requested = self.web_positions.get(window.id)
+        if requested is None:
+            maximum_x = max(0, screen.width_in_pixels - geometry.width)
+            maximum_y = max(0, screen.height_in_pixels - geometry.height)
+            x, y = max(0, min(position.x, maximum_x)), max(0, min(position.y, maximum_y))
+        else:
+            left, top, viewport_width, viewport_height = requested
+            x = max(1 - geometry.width, min(left + (screen.width_in_pixels - viewport_width) // 2, screen.width_in_pixels - 1))
+            y = max(1 - geometry.height, min(top + (screen.height_in_pixels - viewport_height) // 2, screen.height_in_pixels - 1))
         if (x, y) == (position.x, position.y):
             self.position_requests.pop(window.id, None)
             return
-        observed = (position.x, position.y, geometry.width, geometry.height)
+        observed = (position.x, position.y, x, y)
         if self.position_requests.get(window.id) != observed:
             self.position_requests[window.id] = observed
-            self.message(window, '_NET_MOVERESIZE_WINDOW', [X.StaticGravity | (3 << 8) | (2 << 12), x, y, 0, 0])
+            self.message(window, '_NET_MOVERESIZE_WINDOW',
+                         [X.StaticGravity | (3 << 8) | (2 << 12), x & 0xffffffff, y & 0xffffffff, 0, 0])
+
+    def place(self, window, data):
+        bounds = tuple(data.get(key) for key in ('left', 'top', 'viewportWidth', 'viewportHeight'))
+        if any(type(value) is not int or abs(value) > 32767 for value in bounds) or min(bounds[2:]) < 1:
+            raise ValueError('Некорректные размеры рабочего стола')
+        if self.web_positions.get(window.id) == bounds:
+            return
+        self.web_positions[window.id] = bounds
+        self.sync_position(window, window.get_geometry(), self.root.translate_coords(window, 0, 0))
+
+    def move_pointer(self, target, data, bounded):
+        geometry = target.get_geometry()
+        position = self.root.translate_coords(target, 0, 0)
+        frame_width = max(1, min(12000000, int(data.get('viewWidth', geometry.width))))
+        frame_height = max(1, min(12000000, int(data.get('viewHeight', geometry.height))))
+        x = int(data['x']) * geometry.width // frame_width
+        y = int(data['y']) * geometry.height // frame_height
+        if bounded:
+            x, y = max(0, min(x, geometry.width - 1)), max(0, min(y, geometry.height - 1))
+        screen = self.connection.screen()
+        xtest.fake_input(self.connection, X.MotionNotify, root=self.root,
+                         x=max(0, min(position.x + x, screen.width_in_pixels - 1)),
+                         y=max(0, min(position.y + y, screen.height_in_pixels - 1)))
 
     def window_icon(self, window):
         raw = window.get_property(self.atoms['_NET_WM_ICON'], Xatom.CARDINAL, 0, 65536)
@@ -334,6 +375,13 @@ class Graphics:
 
     def control(self, xid, kind, data):
         window = self.windows[xid]
+        if kind == 'place':
+            self.place(window, data)
+            return
+        if kind == 'desktop-pointer':
+            self.move_pointer(window, data, bounded=False)
+            self.connection.flush()
+            return
         if kind == 'close':
             if self.focused == xid:
                 self.release_input()
@@ -405,15 +453,7 @@ class Graphics:
                             self.connection.flush()
                             return
                         raise
-                geometry = target.get_geometry()
-                position = self.root.translate_coords(target, 0, 0)
-                frame_width = max(1, min(12000000, int(data.get('viewWidth', geometry.width))))
-                frame_height = max(1, min(12000000, int(data.get('viewHeight', geometry.height))))
-                x = position.x + min(geometry.width - 1, max(0, int(data['x']) * geometry.width // frame_width))
-                y = position.y + min(geometry.height - 1, max(0, int(data['y']) * geometry.height // frame_height))
-                screen = self.connection.screen()
-                xtest.fake_input(self.connection, X.MotionNotify, root=self.root, x=max(0, min(x, screen.width_in_pixels - 1)),
-                                 y=max(0, min(y, screen.height_in_pixels - 1)))
+                self.move_pointer(target, data, bounded='popup' in data or data.get('down') is not False)
             if button in (1, 2, 3, 4, 5):
                 if data.get('down'):
                     xtest.fake_input(self.connection, X.ButtonPress, button)

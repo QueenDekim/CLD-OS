@@ -11,7 +11,7 @@ import type { Identity, InstalledApp, NativeSize, NativeWindow } from './api';
 import { AccountProfileDialog } from './account-profile';
 import { Icon, applicationIcon, fileIcon } from './icons';
 import type { IconName } from './icons';
-import { Applications, NativePane, PowerPane, RunPane, SystemPane, TerminalPane } from './panes';
+import { Applications, NativePane, OpenWithDialog, PowerPane, RunPane, SystemPane, TerminalPane } from './panes';
 import { FilePicker, Files } from './explorer';
 import type { Chooser } from './explorer';
 import { DesktopTaskbar, taskbarHeight } from './taskbar';
@@ -252,6 +252,7 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
   const [editingProfile, setEditingProfile] = useState(false);
   const [shortcutPicker, setShortcutPicker] = useState<'program' | 'file' | 'folder'>();
   const [dialog, setDialog] = useState<DialogRequest>();
+  const [openWith, setOpenWith] = useState<string>();
   const [problem, setProblem] = useState('');
   const [savedLayout] = useState(initialSession);
   const savedSession = useRef(savedLayout.windows ?? {}).current;
@@ -318,6 +319,11 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
   const [blurredWindow, setBlurredWindow] = useState<string>();
   const front = windows.reduce<DesktopWindow | undefined>((current, item) => !item.hidden && (!current || item.z > current.z) ? item : current, undefined);
   const top = front?.id === blurredWindow ? undefined : front;
+  const pointerWindow = windows.reduce<DesktopWindow | undefined>((current, item) =>
+    item.native && !item.hidden && (!current || item.z > current.z) ? item : current, undefined);
+  useLayoutEffect(() => {
+    if (innerWidth && innerHeight) void rpc('viewport', { width: innerWidth, height: innerHeight }).catch(() => {});
+  }, [viewport]);
 
   useLayoutEffect(() => {
     const pending = Object.entries(savedSession).filter(([, { app }]) =>
@@ -572,14 +578,17 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
     setWindows(current => current.map(window => window.id === item.id ? { ...window,
       hidden: action === 'minimize', maximized: action === 'maximize' ? !window.maximized : window.maximized } : window));
   }
-  async function startNative(title: string, icon: IconName, data: object, artwork?: string, password?: string) {
+  async function startNative(title: string, icon: IconName, data: { id?: string; path?: string; sudo?: boolean }, artwork?: string, password?: string) {
     const launchId = crypto.randomUUID().replaceAll('-', '');
     const id = `starting-${launchId}`;
     pendingLaunches.current.add(launchId);
     setWindows(current => [...current, { ...makeWindow(current, id, title, icon, 'starting'), artwork }]);
     try {
-      const result = await rpc<{ passwordRequired?: boolean } | null>('launch', { ...data, launchId, password });
-      if (result?.passwordRequired) {
+      const result = await rpc<{ passwordRequired?: boolean; chooseApplication?: boolean } | null>('launch', { ...data, launchId, password });
+      if (result?.chooseApplication && data.path) {
+        setWindows(current => current.filter(item => item.id !== id));
+        setOpenWith(data.path);
+      } else if (result?.passwordRequired) {
         setWindows(current => current.filter(item => item.id !== id));
         setDialog({ title: 'Запуск с правами sudo', message: title, label: 'Пароль sudo', inputType: 'password',
           confirmText: 'Запустить', confirm: value => void startNative(title, icon, data, artwork, value) });
@@ -683,6 +692,8 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
     return { id, label, artwork: app?.icon, icon,
       open: () => void openShortcut(shortcut), context: (x: number, y: number) => setContext({ x, y, title: label, commands: [
         { label: 'Открыть', icon: <Icon name={icon} source={app?.icon} size={16}/>, action: () => void openShortcut(shortcut) },
+        ...(shortcut.kind === 'file' ? [{ label: 'Открыть с помощью…', icon: <Icon name="apps" size={16}/>,
+          action: () => setOpenWith(shortcut.target) }] : []),
         ...(app && !app.url && !app.terminal ? [{ label: 'Запуск с правами sudo', action: () => launchSudo(app) }] : []),
         ...(shortcut.kind === 'file' && icon === 'image' ? [{ label: 'Установить как обои',
           icon: <Icon name="image" size={16}/>, action: () => setWallpaper(shortcut.target) }] : []),
@@ -778,7 +789,8 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
       onShellResize={resizeShell}
       onResize={size => void rpc('window', { id: item.native?.id, action: 'resize', ...size }).catch(error => notify(errorText(error)))}
       onAction={action => control(item, action)}>
-      {item.app === 'files' && <Files home={user.home} location={item.location} onShortcut={addShortcuts} onOpen={openFile} instance={item.runtime}
+      {item.app === 'files' && <Files home={user.home} location={item.location} onShortcut={addShortcuts} onOpen={openFile}
+        onOpenWith={setOpenWith} instance={item.runtime}
         onWallpaper={setWallpaper} onNavigate={path => setWindows(current => current.map(window =>
           window.id === item.id ? { ...window, location: { path } } : window))}/>}
       {item.app === 'apps' && <Applications apps={apps} onLaunch={launch} onRefresh={refreshApps} onSudo={launchSudo} instance={item.runtime}
@@ -795,7 +807,7 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
         title={t(item.title)} home={user.home} visible={!item.hidden} playback={item.playback}
         onPlayback={file => useMediaFile(item, file)} onUnsupported={useSystemPlayer}/>}
       {item.url && item.runtime && !item.store && <WebSessionFrame instance={item.runtime} url={item.url} title={item.title}/>}
-      {item.native && <NativePane window={item.native} active={item.id === top?.id} visible={!item.hidden}
+      {item.native && <NativePane window={item.native} active={item.id === top?.id} visible={!item.hidden} trackDesktopPointer={item.id === pointerWindow?.id}
         onFocusWindow={() => focus(item.id)} onReleaseFocus={() => setBlurredWindow(item.id)} onGeometry={size => {
         setWindows(current => {
           const old = current.find(win => win.id === item.id)?.frameSize;
@@ -830,6 +842,10 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
     {editingProfile && <AccountProfileDialog username={user.username} home={user.home} profile={profile}
       changed={setProfile} close={() => setEditingProfile(false)}/>}
     <DesktopDialog request={dialog} close={() => setDialog(undefined)}/>
+    {openWith && <OpenWithDialog key={openWith} path={openWith} close={() => setOpenWith(undefined)} choose={app => {
+      setOpenWith(undefined);
+      void startNative(app.name, applicationIcon(app), { path: openWith, id: app.id }, app.icon);
+    }}/>}
     {problem && <ErrorAlert message={problem} close={() => setProblem('')}/>}
     {shortcutPicker === 'program' && <DesktopDialog close={() => setShortcutPicker(undefined)} request={{
       title: 'Ярлык программы', hideActions: true, children: <RetroFrame className="program-shortcut-picker">

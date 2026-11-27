@@ -35,6 +35,15 @@ sh deploy/container/build.sh "build/cld-os_${CLD_VERSION}_amd64.deb"
 sh tests/smoke-container.sh "cld-os:$CLD_VERSION"
 ```
 
+For a local image with Google Chrome from Google's signed APT repository, add `--chrome` before the package path. This variant is intended for local deployment under Google's browser terms. [Chrome terms](https://www.google.com/chrome/terms/)
+
+```sh
+sh deploy/container/build.sh --chrome "build/cld-os_${CLD_VERSION}_amd64.deb"
+curl -fsSLo chrome-seccomp.json https://raw.githubusercontent.com/microsoft/playwright/v1.64.1/utils/docker/seccomp_profile.json
+```
+
+Use `cld-os:$CLD_VERSION-chrome` as the image and add `--security-opt "seccomp=$PWD/chrome-seccomp.json" --shm-size=512m` to the `docker run` command. Keep user namespaces enabled on the host so Chrome can start its renderer sandbox under the desktop account. [Playwright Docker seccomp profile](https://playwright.dev/docs/docker#crawling-and-scraping)
+
 ## GitHub Actions
 
 The [release workflow](../.github/workflows/deb.yml) runs on pushes to `main`, pull requests, manual dispatches, and version-tag pushes. It builds the frontend with Node.js 22 and packages it for `amd64` in a Debian 12 container. A second job installs that package in a Debian 12 image and checks HTTPS, PAM login, headless X11 streaming, and volume persistence.

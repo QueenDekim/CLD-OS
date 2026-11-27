@@ -118,18 +118,35 @@ class Session:
         os.environ.update(self.audio.environment)
         os.chdir(self.home if Path(self.home).is_dir() else '/')
 
-    def apps(self):
+    def refresh_applications(self):
         context = GLib.MainContext.default()
         for _ in range(32):
             if not context.iteration(False):
                 break
         self.applications = {app.get_id(): app for app in Gio.AppInfo.get_all() if app.get_id() and app.should_show()}
-        records = [{'id': key, 'name': app.get_display_name(), 'description': app.get_description() or '',
+
+    def apps(self):
+        self.refresh_applications()
+        return sorted(self.application_records(self.applications.values()), key=lambda app: app['name'].casefold())
+
+    def application_records(self, apps):
+        return [{'id': key, 'name': app.get_display_name(), 'description': app.get_description() or '',
                     'terminal': app.get_boolean('Terminal'), 'wmClass': app.get_startup_wm_class() or app.get_executable(),
                     'categories': (app.get_categories() or '').strip(';').split(';'),
                     'icon': self.icons.get(icon.to_string() if (icon := app.get_icon()) else None)}
-                   for key, app in self.applications.items() if isinstance(app, Gio.DesktopAppInfo)]
-        return sorted(records, key=lambda app: app['name'].casefold())
+                   for app in apps if isinstance(app, Gio.DesktopAppInfo) and (key := app.get_id())]
+
+    @staticmethod
+    def accepts_file(app):
+        return isinstance(app, Gio.DesktopAppInfo) and (app.supports_files() or app.supports_uris())
+
+    def file_applications(self, path):
+        target = Gio.File.new_for_path(str(path))
+        mime = target.query_info('standard::content-type', Gio.FileQueryInfoFlags.NONE, None).get_content_type()
+        preferred = {app.get_id() for app in Gio.AppInfo.get_all_for_type(mime)} if mime else set()
+        self.refresh_applications()
+        candidates = self.application_records(app for app in self.applications.values() if self.accepts_file(app))
+        return sorted(candidates, key=lambda app: (app['id'] not in preferred, app['name'].casefold()))
 
     def display(self):
         self.graphics.start()
@@ -156,25 +173,34 @@ class Session:
         fallback = None
         if data.get('path') is not None:
             path = file_path(data)
+            path.stat()
             target = Gio.File.new_for_path(str(path))
-            try:
-                app = target.query_default_handler(None)
-            except GLib.Error as exc:
-                if not exc.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_FOUND) or not path.is_file():
-                    raise
-                mime, _ = Gio.content_type_guess(str(path), None)
-                app = Gio.AppInfo.get_default_for_type(mime, False)
-            if not app:
-                raise ValueError('Для этого типа файла нет приложения')
+            identifier = data.get('id')
+            if identifier is not None:
+                self.refresh_applications()
+                app = self.applications.get(identifier)
+                if not self.accepts_file(app):
+                    raise ValueError('Программа не может открыть этот файл')
+            else:
+                try:
+                    app = target.query_default_handler(None)
+                except GLib.Error as exc:
+                    if not any(exc.matches(Gio.io_error_quark(), code)
+                               for code in (Gio.IOErrorEnum.NOT_FOUND, Gio.IOErrorEnum.NOT_SUPPORTED)):
+                        raise
+                    mime, _ = Gio.content_type_guess(str(path), None)
+                    app = Gio.AppInfo.get_default_for_type(mime, False)
+                if app is None:
+                    return {'chooseApplication': True}
             files = [target]
-            info = target.query_info('standard::content-type', Gio.FileQueryInfoFlags.NONE, None)
-            if (mime := info.get_content_type()) and mime.startswith('image/'):
+            mime = target.query_info('standard::content-type', Gio.FileQueryInfoFlags.NONE, None).get_content_type()
+            if identifier is None and mime and mime.startswith('image/'):
                 fallback = next((candidate for candidate in Gio.AppInfo.get_recommended_for_type(mime)
                                  if isinstance(candidate, Gio.DesktopAppInfo) and not candidate.equal(app)
                                  and not candidate.get_boolean('Terminal')
                                  and (candidate.supports_files() or candidate.supports_uris())), None)
         else:
-            self.apps()
+            self.refresh_applications()
             app = self.applications[data['id']]
             files = []
         if data.get('sudo') is True:
@@ -610,6 +636,10 @@ class Session:
                 self.exited_terminals.discard(pid)
         if operation == 'apps':
             return self.apps()
+        if operation == 'open-with':
+            return self.file_applications(file_path(data))
+        if operation == 'viewport':
+            return self.graphics.prepare_viewport(data.get('width'), data.get('height'))
         if operation == 'service-config':
             return service_admin({'action': action, 'values': data.get('values')})
         if operation == 'host-admin':

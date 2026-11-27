@@ -46,6 +46,7 @@ try {
     }
   }, readFileSync(new URL('./pointer-grab-fixture.py', import.meta.url)).toString('base64'));
   await pressed.waitFor();
+  await pressed.locator('..').locator('.native-status').waitFor({ state: 'hidden' });
 
   async function acquire() {
     await pressed.click();

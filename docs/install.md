@@ -53,6 +53,8 @@ If you already downloaded the `.deb` file, pass its path to `sudo apt install ./
 
 The `linux/amd64` image runs CLD/OS on Debian 12. The container starts the gateway and PAM broker, and launches headless graphical sessions with Xvfb. Sign in with a Linux account inside the container. See the native installation above for managing host services through systemd.
 
+The container includes X11 utilities such as XClock, XEyes, XCalc, and XEdit in the Programs window. To run Google Chrome, [build the Chrome variant locally](release.md#local-docker-build).
+
 Pull the current release or substitute a version tag from [GitHub Releases](https://github.com/QueenDekim/CLD-OS/releases).
 If package access is restricted, sign in with `docker login ghcr.io` using a classic GitHub token with `read:packages`. [GitHub Container Registry authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)
 
@@ -91,6 +93,12 @@ docker logs cld-os
 ```
 
 For Nginx Proxy Manager in Docker, add `--network npm-network` and `-e CLD_ORIGIN=https://desktop.example.org` when running CLD/OS. Set the upstream to `https://cld-os:18443`, enable WebSocket forwarding, and configure a browser-trusted certificate for the public hostname. If you also use local access, set `CLD_ADDITIONAL_ORIGINS=https://localhost:18443`.
+
+To show a host folder as an external drive on the desktop, add a bind mount under `/media`. The desktop account needs access to the source folder. The last path segment becomes the drive name.
+
+```sh
+--mount 'type=bind,source=/srv/cld-demo,target=/media/Demo Disk'
+```
 
 To upgrade, pull the new tag, then run `docker stop cld-os` and `docker rm cld-os`. Run the same `docker run` command with the new image, the same username, and the same named volumes. The home volume keeps files and desktop settings. The TLS volume keeps the certificate and its key. The replacement container recreates the Linux account and sets its password from the mounted file. Update that file before replacing the container if you changed the password in WebGUI.
 

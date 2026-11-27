@@ -70,6 +70,8 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .dialog-backdrop .desktop-dialog:has(.picker-explorer) { width: min(760px, 100%); height: min(548px, 100%); }
 .dialog-backdrop .desktop-dialog:has(.program-shortcut-picker) { width: min(665px, calc(100vw - 24px)); }
 .program-shortcut-picker { display: flex; height: min(430px, calc(100dvh - 90px)); }
+.open-with-picker { flex-direction: column; gap: 6px; min-width: 0; }
+.open-with-path { flex: 0 0 auto; overflow: hidden; padding: 4px; text-overflow: ellipsis; white-space: nowrap; }
 .picker-explorer { flex: 1; min-height: 0; }
 .picker-explorer .explorer-body { min-height: 44px; }
 .picker-actions { display: grid; gap: 5px; }

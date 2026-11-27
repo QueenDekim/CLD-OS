@@ -35,8 +35,9 @@ function filterPattern(pattern: string) {
   return new RegExp(`^${source}$`, 'i');
 }
 
-export function Files({ home, picker, onShortcut, onOpen, location, onNavigate, onWallpaper, instance }: {
+export function Files({ home, picker, onShortcut, onOpen, onOpenWith, location, onNavigate, onWallpaper, instance }: {
   home: string; picker?: Picker; onShortcut?: (targets: ShortcutTarget[]) => void; onOpen?: (path: string) => Promise<void>;
+  onOpenWith?: (path: string) => void;
   location?: { path: string }; onNavigate?: (path: string) => void; onWallpaper?: (path: string) => void; instance?: string;
 }) {
   const { t, preferences, update } = useUi();
@@ -277,6 +278,8 @@ export function Files({ home, picker, onShortcut, onOpen, location, onNavigate, 
     if (files.length > 1) return [...clipboardCommands(files), ...shortcut, 'divider', removeEntry];
     return [
       { label: 'Открыть', action: () => open(entry), icon: <Icon name={entry.directory ? 'folderOpen' : fileIcon(entry.name)} size={16}/> },
+      ...(!entry.directory && onOpenWith ? [{ label: 'Открыть с помощью…', icon: <Icon name="apps" size={16}/>,
+        action: () => onOpenWith(entry.path) }] : []),
       { label: 'Скачать', icon: <Icon name="download" size={16}/>, disabled: entry.directory, action: () => void download(entry) },
       ...shortcut,
       ...(!entry.directory && onWallpaper && (entry.mime?.startsWith('image/') || fileIcon(entry.name) === 'image')

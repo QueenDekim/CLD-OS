@@ -69,6 +69,8 @@ async def probe(persisted):
                 assert data == 'Q0xEL09T'
             else:
                 await rpc('files', action='write', path=path, content='Q0xEL09T')
+                apps = await rpc('apps')
+                assert {'cld-xclock.desktop', 'cld-xeyes.desktop', 'cld-xedit.desktop'} <= {app['id'] for app in apps}
                 await rpc('run', command='/usr/bin/xterm -T "CLD Container Smoke" -e /usr/bin/sleep 60')
                 for _ in range(60):
                     windows = await rpc('windows')

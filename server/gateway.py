@@ -548,6 +548,7 @@ async def stream(request):
     painted = 0
     controls = asyncio.Queue(maxsize=64)
     pending_motion = None
+    pointer_actions = ('pointer', 'relative-pointer', 'desktop-pointer')
     keyframe = False
     sound_reader = sound_writer = None
     audio_codec = 'opus' if request.query.get('codec') == 'opus' else 'pcm'
@@ -719,10 +720,10 @@ async def stream(request):
                             wake.set()
                         continue
                     allowed = ('write', 'resize') if operation == 'terminal' else (
-                        'pointer', 'relative-pointer', 'capture-end', 'key', 'focus', 'blur', 'resize', 'paste', 'dismiss')
+                        *pointer_actions, 'place', 'capture-end', 'key', 'focus', 'blur', 'resize', 'paste', 'dismiss')
                     if action not in allowed:
                         continue
-                    motion = action in ('pointer', 'relative-pointer') and not payload.get('button')
+                    motion = action in pointer_actions and not payload.get('button')
                     if action == 'relative-pointer' and any(type(payload.get(axis, 0)) is not int or abs(payload.get(axis, 0)) > 32767
                                                             for axis in ('dx', 'dy')):
                         continue
@@ -756,7 +757,7 @@ async def stream(request):
             with contextlib.suppress(web.HTTPBadRequest):
                 await asyncio.shield(session.call({**payload, 'operation': 'window' if operation == 'frame' else operation,
                                                    'id': identifier}))
-                if operation == 'frame' and (payload['action'] not in ('pointer', 'relative-pointer') or payload.get('button')):
+                if operation == 'frame' and (payload['action'] not in (*pointer_actions, 'place') or payload.get('button')):
                     wake.set()
 
     tasks = []

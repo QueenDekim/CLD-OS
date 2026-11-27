@@ -3,7 +3,7 @@ import { RadioButton } from '@react95/core/RadioButton';
 import { Tabs } from '@react95/core/Tabs';
 import { Tab } from '@react95/core/Tab';
 import { Cursor } from '@react95/core/Cursor';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -48,9 +48,10 @@ const groupsFor = (app: InstalledApp) => app.categories ?? ({
   'store:doom': ['Game'],
 }[app.id] ?? (app.store ? ['Utility'] : []));
 
-export function Applications({ apps, onLaunch, onRefresh, onShortcut, onSudo, chooseLabel, instance }: {
+export function Applications({ apps, onLaunch, onRefresh, onShortcut, onSudo, chooseLabel, onCancel, instance }: {
   apps: InstalledApp[]; onLaunch: (app: InstalledApp) => void; onRefresh: () => void;
-  onShortcut?: (target: ShortcutTarget) => void; onSudo?: (app: InstalledApp) => void; chooseLabel?: string; instance?: string;
+  onShortcut?: (target: ShortcutTarget) => void; onSudo?: (app: InstalledApp) => void; chooseLabel?: string;
+  onCancel?: () => void; instance?: string;
 }) {
   const { t } = useUi();
   const [search, setSearch] = useWindowState(instance, 'search', '');
@@ -96,9 +97,38 @@ export function Applications({ apps, onLaunch, onRefresh, onShortcut, onSudo, ch
     </Tabs>}
     <div className="status">{t(`Программ: ${filtered.length}`)}</div>
     {chooseLabel && <Frame className="dialog-actions"><Button disabled={!chosen} onClick={() => { if (chosen) onLaunch(chosen); }}>
-      {t(chooseLabel)}</Button></Frame>}
+      {t(chooseLabel)}</Button>{onCancel && <Button onClick={onCancel}>{t('Отмена')}</Button>}</Frame>}
     <ContextMenu menu={menu} close={close}/>
   </section>;
+}
+
+export function OpenWithDialog({ path, close, choose }: {
+  path: string; close: () => void; choose: (app: InstalledApp) => void;
+}) {
+  const { t } = useUi();
+  const [result, setResult] = useState<InstalledApp[]>();
+  const [notice, setNotice] = useState('');
+  const [revision, reload] = useState(0);
+  useEffect(() => {
+    let current = true;
+    setNotice('');
+    void rpc<InstalledApp[]>('open-with', { path }).then(apps => {
+      if (current) setResult(apps);
+    }, error => {
+      if (current) setNotice(errorText(error));
+    });
+    return () => { current = false; };
+  }, [path, revision]);
+  return <DesktopDialog request={{ title: 'Открыть с помощью…', hideActions: true, children:
+    <Frame className="program-shortcut-picker open-with-picker">
+      <div className="open-with-path" title={path}>{t('Открыть файл')} <strong>{path.split('/').at(-1) || path}</strong></div>
+      {notice && <div role="status" className="status">{t(notice)}</div>}
+      {result ? <Applications apps={result} onRefresh={() => reload(value => value + 1)}
+        chooseLabel="Открыть" onLaunch={choose} onCancel={close}/>
+        : <div className="status" role="status">{!notice && t('Загрузка списка программ…')}
+          {notice && <Button onClick={() => reload(value => value + 1)}>{t('Обновить')}</Button>}</div>}
+    </Frame>,
+  }} close={close}/>;
 }
 
 export function TerminalPane({ id, account }: { id: string; account: string }) {
@@ -261,14 +291,18 @@ export function TerminalPane({ id, account }: { id: string; account: string }) {
   </section>;
 }
 
-export function NativePane({ window, active, visible, onGeometry, onFocusWindow, onReleaseFocus }: {
+export function NativePane({ window, active, visible, trackDesktopPointer, onGeometry, onFocusWindow, onReleaseFocus }: {
   window: NativeWindow; active: boolean; visible: boolean; onGeometry: (size: NativeSize) => void;
+  trackDesktopPointer: boolean;
   onFocusWindow: () => void; onReleaseFocus: () => void;
 }) {
   const { t, preferences } = useUi();
   const canvas = useRef<HTMLCanvasElement>(null);
   const wire = useRef<WebSocket>();
   const foreground = useRef(active);
+  const trackPointer = useRef(trackDesktopPointer);
+  trackPointer.current = trackDesktopPointer;
+  const lastPlacement = useRef('');
   const geometry = useRef(onGeometry);
   geometry.current = onGeometry;
   const pointer = useRef<{ x: number; y: number; viewWidth: number; viewHeight: number }>();
@@ -305,6 +339,20 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
     },
     onMove: (dx, dy) => send({ action: 'relative-pointer', dx, dy }),
   });
+
+  function syncPlacement(force = false) {
+    const target = canvas.current;
+    if (!visible || !target || wire.current?.readyState !== WebSocket.OPEN) return;
+    const view = surfaceView(target);
+    if (!view.scale) return;
+    const bounds = { left: Math.round(view.left), top: Math.round(view.top), viewportWidth: innerWidth, viewportHeight: innerHeight };
+    const key = JSON.stringify(bounds);
+    if (force || lastPlacement.current !== key) {
+      lastPlacement.current = key;
+      send({ action: 'place', ...bounds });
+    }
+  }
+  useLayoutEffect(() => { syncPlacement(); });
 
   useEffect(() => {
     if (!visible) return;
@@ -371,6 +419,7 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
       stopConnection = () => { document.removeEventListener('visibilitychange', resume); stop(); };
       connection.onopen = () => {
         lastMessage = performance.now();
+        syncPlacement(true);
         send({ action: 'priority', active: foreground.current });
         send({ action: 'quality', ...quality.current });
         if (debug.current) send({ action: 'debug', enabled: true });
@@ -474,18 +523,39 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
     connect();
     const release = () => { clearPointer(); queued.current = []; send({ action: 'blur' }); };
     const hidden = () => { if (document.hidden) { release(); lock.release(); } };
+    const movePointer = (event: globalThis.PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : undefined;
+      const element = canvas.current;
+      const hovered = target?.closest('.native-surface canvas');
+      if (!element || event.pointerType === 'touch' || document.pointerLockElement || lock.paused() ||
+          target?.closest('.native-popup,.tray-icon') || (hovered ? hovered !== element : !trackPointer.current)) {
+        clearPointer();
+        return;
+      }
+      pointer.current = position(event.clientX, event.clientY);
+      const emit = () => {
+        if (pointer.current) send({ action: 'desktop-pointer', ...pointer.current });
+        pointerSent.current = performance.now();
+        clearPointer();
+      };
+      const delay = 16 - (performance.now() - pointerSent.current);
+      if (delay <= 0) emit();
+      else pointerTick.current ??= globalThis.setTimeout(emit, delay);
+    };
     const releasePointer = (event: globalThis.PointerEvent) => {
       const element = canvas.current;
       if (!foreground.current || !element || element.contains(event.target as Node)) return;
       if (document.activeElement === element || document.pointerLockElement === element) release();
     };
     addEventListener('blur', release);
+    addEventListener('pointermove', movePointer, true);
     addEventListener('pointerup', releasePointer, true);
     document.addEventListener('visibilitychange', hidden);
     return () => {
       disposed = true; clearTimeout(retry); stopConnection?.();
       clearPointer(); queued.current = []; setPopups([]);
       removeEventListener('blur', release);
+      removeEventListener('pointermove', movePointer, true);
       removeEventListener('pointerup', releasePointer, true);
       document.removeEventListener('visibilitychange', hidden);
     };
@@ -563,17 +633,6 @@ export function NativePane({ window, active, visible, onGeometry, onFocusWindow,
         if (document.pointerLockElement !== canvas.current) event.currentTarget.setPointerCapture(event.pointerId);
         send({ ...clickPosition(event.clientX, event.clientY), button: event.button + 1, down: true });
         if (event.button === 0) lock.gesture();
-      }} onPointerMove={event => {
-        if (!foreground.current || document.pointerLockElement === canvas.current || lock.paused()) return;
-        pointer.current = position(event.clientX, event.clientY);
-        const emit = () => {
-          if (pointer.current) send({ action: 'pointer', ...pointer.current });
-          pointerSent.current = performance.now();
-          clearPointer();
-        };
-        const delay = 16 - (performance.now() - pointerSent.current);
-        if (delay <= 0) emit();
-        else pointerTick.current ??= globalThis.setTimeout(emit, delay);
       }} onPointerUp={event => {
         clearPointer();
         send({ ...clickPosition(event.clientX, event.clientY), button: event.button + 1, down: false });
