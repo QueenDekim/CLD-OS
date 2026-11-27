@@ -23,6 +23,7 @@ import { useUi } from './preferences';
 import { beginShortcutDrag } from './desktop-shortcuts';
 import type { ShortcutTarget } from './desktop-shortcuts';
 import { useNativePointerLock } from './pointer-lock';
+import { useTouchPointer } from './touch-pointer';
 import { isVideoPacket, StreamVideo } from './stream-video';
 import { loadWorkspaceState, saveWorkspaceState, useWindowState } from './workspace-state';
 
@@ -310,6 +311,7 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
   const pointerSent = useRef(0);
   const queued = useRef<{ at: number; data: { action: string; button?: number } }[]>([]);
   const [status, setStatus] = useState('Подключение к окну…');
+  const [touchMode, setTouchMode] = useState(() => matchMedia('(pointer: coarse)').matches);
   const [popups, setPopups] = useState<PopupSurface[]>([]);
   const debug = useRef(false);
   const quality = useRef(preferences.streamQuality);
@@ -327,8 +329,18 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
     }
   }
 
+  const touch = useTouchPointer<HTMLCanvasElement>(input => {
+    if (!canvas.current) return;
+    const cursor = position(input.x, input.y);
+    if (input.button === undefined) queuePointer(cursor);
+    else {
+      clearPointer();
+      send({ action: 'pointer', ...cursor, button: input.button, down: input.down, tap: input.down === undefined });
+    }
+  });
+
   const lock = useNativePointerLock(canvas, {
-    active: active && visible, requested: !!window.pointerGrab,
+    active: active && visible && !touchMode, requested: !!window.pointerGrab,
     onAcquire: () => { clearPointer(); send({ action: 'focus' }); },
     onRelease: () => { clearPointer(); send({ action: 'capture-end' }); },
     onShortcutExit: () => {
@@ -459,6 +471,8 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
       };
       connection.onclose = () => {
         if (disposed || wire.current !== connection) return;
+        touch.cancel();
+        clearPointer();
         stopConnection?.();
         queued.current = [];
         lock.release();
@@ -521,30 +535,24 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
       }
     }
     connect();
-    const release = () => { clearPointer(); queued.current = []; send({ action: 'blur' }); };
+    const release = () => { touch.cancel(); clearPointer(); queued.current = []; send({ action: 'blur' }); };
     const hidden = () => { if (document.hidden) { release(); lock.release(); } };
     const movePointer = (event: globalThis.PointerEvent) => {
+      if (event.pointerType === 'touch' || touch.inProgress()) return;
       const target = event.target instanceof Element ? event.target : undefined;
       const element = canvas.current;
       const hovered = target?.closest('.native-surface canvas');
-      if (!element || event.pointerType === 'touch' || document.pointerLockElement || lock.paused() ||
+      if (!element || document.pointerLockElement || lock.paused() ||
           target?.closest('.native-popup,.tray-icon') || (hovered ? hovered !== element : !trackPointer.current)) {
         clearPointer();
         return;
       }
-      pointer.current = position(event.clientX, event.clientY);
-      const emit = () => {
-        if (pointer.current) send({ action: 'desktop-pointer', ...pointer.current });
-        pointerSent.current = performance.now();
-        clearPointer();
-      };
-      const delay = 16 - (performance.now() - pointerSent.current);
-      if (delay <= 0) emit();
-      else pointerTick.current ??= globalThis.setTimeout(emit, delay);
+      queuePointer(position(event.clientX, event.clientY));
     };
     const releasePointer = (event: globalThis.PointerEvent) => {
       const element = canvas.current;
-      if (!foreground.current || !element || element.contains(event.target as Node)) return;
+      if (!foreground.current || !element || element.contains(event.target as Node) ||
+          (event.target instanceof Element && event.target.closest('.native-popup,.tray-icon'))) return;
       if (document.activeElement === element || document.pointerLockElement === element) release();
     };
     addEventListener('blur', release);
@@ -552,6 +560,7 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
     addEventListener('pointerup', releasePointer, true);
     document.addEventListener('visibilitychange', hidden);
     return () => {
+      touch.cancel();
       disposed = true; clearTimeout(retry); stopConnection?.();
       clearPointer(); queued.current = []; setPopups([]);
       removeEventListener('blur', release);
@@ -592,8 +601,19 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
   useEffect(() => {
     foreground.current = active;
     send({ action: 'priority', active });
-    if (!active) { send({ action: 'dismiss' }); send({ action: 'blur' }); }
+    if (!active) { touch.cancel(); send({ action: 'dismiss' }); send({ action: 'blur' }); }
   }, [active]);
+  function queuePointer(cursor: NonNullable<typeof pointer.current>) {
+    pointer.current = cursor;
+    const emit = () => {
+      if (pointer.current) send({ action: 'desktop-pointer', ...pointer.current });
+      pointerSent.current = performance.now();
+      clearPointer();
+    };
+    const delay = 16 - (performance.now() - pointerSent.current);
+    if (delay <= 0) emit();
+    else pointerTick.current ??= globalThis.setTimeout(emit, delay);
+  }
   function clearPointer() {
     if (pointerTick.current !== undefined) clearTimeout(pointerTick.current);
     pointerTick.current = undefined;
@@ -624,21 +644,44 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
   return <div className="native-surface fill">
     <canvas ref={canvas} className={Cursor.Auto} aria-label={window.title} tabIndex={0} onContextMenu={event => event.preventDefault()}
       onFocus={() => { onFocusWindow(); send({ action: 'focus' }); }} onBlur={() => {
+        touch.cancel();
         if (document.pointerLockElement === canvas.current) lock.release();
         else send({ action: 'blur' });
       }}
       onPointerDown={event => {
         clearPointer();
+        if (event.pointerType === 'touch') {
+          event.preventDefault();
+          setTouchMode(true);
+          if (status) return;
+          const { x, y, viewWidth, viewHeight } = position(event.clientX, event.clientY);
+          if (x < 0 || y < 0 || x >= viewWidth || y >= viewHeight) return;
+          event.currentTarget.focus({ preventScroll: true });
+          touch.start(event);
+          return;
+        }
+        if (touch.inProgress()) return;
+        setTouchMode(false);
         event.currentTarget.focus();
         if (document.pointerLockElement !== canvas.current) event.currentTarget.setPointerCapture(event.pointerId);
         send({ ...clickPosition(event.clientX, event.clientY), button: event.button + 1, down: true });
         if (event.button === 0) lock.gesture();
+      }} onPointerMove={event => {
+        if (event.pointerType === 'touch') touch.move(event);
       }} onPointerUp={event => {
+        if (event.pointerType === 'touch') { touch.end(event); return; }
+        if (touch.inProgress()) return;
         clearPointer();
         send({ ...clickPosition(event.clientX, event.clientY), button: event.button + 1, down: false });
       }}
-      onPointerCancel={() => { if (document.pointerLockElement !== canvas.current) send({ action: 'blur' }); }}
-      onLostPointerCapture={event => { if (event.buttons && document.pointerLockElement !== canvas.current) send({ action: 'blur' }); }}
+      onPointerCancel={event => {
+        if (event.pointerType === 'touch') touch.cancel(event.pointerId);
+        else if (document.pointerLockElement !== canvas.current) send({ action: 'blur' });
+      }}
+      onLostPointerCapture={event => {
+        if (event.pointerType === 'touch') touch.cancel(event.pointerId);
+        else if (event.buttons && document.pointerLockElement !== canvas.current) send({ action: 'blur' });
+      }}
       onWheel={event => {
         if (!foreground.current) return;
         const point = clickPosition(event.clientX, event.clientY); const button = event.deltaY < 0 ? 4 : 5;
@@ -662,7 +705,7 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
       {debugBitrate !== undefined && ` · ${debugBitrate} ${t('кбит/с')}`}
       {idle && ` · ${t('Простой')}`}
     </Frame>}
-    {active && !status && (lock.locked || window.pointerGrab) && <Frame className="native-pointer-lock">
+    {active && !status && !touchMode && (lock.locked || window.pointerGrab) && <Frame className="native-pointer-lock">
       {lock.locked ? <span role="status">{t('Освободить мышь: Ctrl+Alt+M')}</span> :
         <Button onClick={lock.request} title={lock.denied ? t('Браузер не разрешил захват мыши') : undefined}>{t('Захватить мышь')}</Button>}
     </Frame>}

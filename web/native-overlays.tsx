@@ -8,10 +8,47 @@ import { Icon } from './icons';
 import { ContextMenu } from './context-menu';
 import type { MenuState } from './context-menu';
 import { useUi } from './preferences';
+import { useTouchPointer } from './touch-pointer';
+import type { TouchPointer } from './touch-pointer';
 
 type Point = { x: number; y: number };
-export type PopupInput = Point & { popup: number; button?: number; down?: boolean };
+export type PopupInput = Point & { popup: number; button?: number; down?: boolean; tap?: true };
 const limit = (value: number, max: number) => Math.max(0, Math.min(value, max));
+
+function NativePopup({ popup, style, send }: {
+  popup: PopupSurface; style: { left: number; top: number; width: number; height: number };
+  send: (data: PopupInput) => void;
+}) {
+  function pointer({ x, y, button, down }: TouchPointer, target: HTMLImageElement) {
+    const bounds = target.getBoundingClientRect();
+    send({ popup: popup.id, x: Math.floor((x - bounds.left) * popup.width / Math.max(1, bounds.width)),
+      y: Math.floor((y - bounds.top) * popup.height / Math.max(1, bounds.height)), button, down,
+      tap: button !== undefined && down === undefined ? true : undefined });
+  }
+  const touch = useTouchPointer<HTMLImageElement>(pointer);
+  function mouse(event: PointerEvent<HTMLImageElement>, down?: boolean) {
+    pointer({ x: event.clientX, y: event.clientY, ...(down !== undefined && { button: event.button + 1, down }) },
+      event.currentTarget);
+  }
+  return <img className="native-popup" data-xid={popup.id} alt="" draggable={false} src={popup.icon} style={style}
+    onContextMenu={event => event.preventDefault()}
+    onPointerMove={event => {
+      if (event.pointerType === 'touch') touch.move(event);
+      else if (!touch.inProgress()) mouse(event);
+    }}
+    onPointerDown={event => {
+      event.preventDefault();
+      if (event.pointerType === 'touch') touch.start(event);
+      else if (!touch.inProgress()) mouse(event, true);
+    }}
+    onPointerUp={event => {
+      event.preventDefault();
+      if (event.pointerType === 'touch') touch.end(event);
+      else if (!touch.inProgress()) mouse(event, false);
+    }}
+    onPointerCancel={event => touch.cancel(event.pointerId)}
+    onLostPointerCapture={event => touch.cancel(event.pointerId)}/>;
+}
 
 export function NativeOverlay({ popups, origin, scale, send, dismiss, anchor }: {
   popups: PopupSurface[]; origin: Point; scale: number; send: (data: PopupInput) => void; dismiss: () => void;
@@ -31,23 +68,13 @@ export function NativeOverlay({ popups, origin, scale, send, dismiss, anchor }: 
     return () => document.removeEventListener('pointerdown', click, true);
   }, [active, anchor]);
 
-  function pointer(event: PointerEvent<HTMLImageElement>, popup: PopupSurface, down?: boolean) {
-    const bounds = event.currentTarget.getBoundingClientRect();
-    send({ popup: popup.id, x: Math.floor((event.clientX - bounds.left) * popup.width / bounds.width),
-      y: Math.floor((event.clientY - bounds.top) * popup.height / bounds.height),
-      ...(down !== undefined ? { button: event.button + 1, down } : {}) });
-  }
   return active && createPortal(<div className="native-popups" aria-label={t('Меню приложения')}>
     {popups.map(popup => {
       const fitted = Math.min(scale, (innerWidth - 2) / popup.width, (innerHeight - 2) / popup.height);
       const width = Math.round(popup.width * fitted), height = Math.round(popup.height * fitted);
-      return <img key={popup.id} className="native-popup" data-xid={popup.id} alt="" draggable={false} src={popup.icon}
+      return <NativePopup key={popup.id} popup={popup} send={send}
         style={{ left: limit(origin.x + popup.x * scale, innerWidth - width),
-          top: limit(origin.y + popup.y * scale, innerHeight - height), width, height }}
-        onContextMenu={event => event.preventDefault()}
-        onPointerMove={event => pointer(event, popup)}
-        onPointerDown={event => { event.preventDefault(); pointer(event, popup, true); }}
-        onPointerUp={event => { event.preventDefault(); pointer(event, popup, false); }}/>;
+          top: limit(origin.y + popup.y * scale, innerHeight - height), width, height }}/>;
     })}
   </div>, document.body);
 }

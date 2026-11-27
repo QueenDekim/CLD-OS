@@ -32,6 +32,8 @@ Click the account name or avatar in **Start** to open the profile. CLD/OS uses t
 
 Native applications use their existing X11 windows, including compatible Qt, GTK, and Electron applications. CLD/OS streams each window over WebSocket. Windows that start maximised or fullscreen are returned to windowed mode during startup. Maximising a window in WebGUI fills the workspace up to the taskbar.
 
+On a touchscreen, tap to click, drag with one finger, press and hold to open a context menu, or swipe with two fingers to scroll. Streamed windows and their native menus receive these gestures as X11 mouse and wheel events.
+
 HTTPS web apps that allow framing can be shared in `/etc/cld-os/web-apps.json` or added to a personal desktop from **Create shortcut → Web app…**. They render in the browser, as do installed WebGUI store apps.
 
 ```json

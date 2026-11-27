@@ -454,8 +454,11 @@ class Graphics:
                             return
                         raise
                 self.move_pointer(target, data, bounded='popup' in data or data.get('down') is not False)
-            if button in (1, 2, 3, 4, 5):
-                if data.get('down'):
+            if button in (1, 2, 3, 4, 5, 6, 7):
+                if data.get('tap') is True:
+                    xtest.fake_input(self.connection, X.ButtonPress, button)
+                    xtest.fake_input(self.connection, X.ButtonRelease, button)
+                elif data.get('down'):
                     xtest.fake_input(self.connection, X.ButtonPress, button)
                     if 'popup' in data:
                         self.surfaces.popup_buttons[button] = int(data['popup'])

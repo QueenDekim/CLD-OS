@@ -131,7 +131,7 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .context-menu ul { min-width: 145px; width: max-content; max-width: min(245px, calc(100vw - 4px)); }
 .context-menu [aria-disabled='true'] { color: #757575; cursor: default; }
 .resize-outline { position: fixed; z-index: 100001; pointer-events: none; border: 2px dashed #fff; outline: 1px solid #161616; }
-.native-popup { position: fixed; z-index: 100005; pointer-events: auto; box-shadow: 1px 1px 3px #0006; touch-action: none; }
+.native-popup { position: fixed; z-index: 100005; pointer-events: auto; box-shadow: 1px 1px 3px #0006; touch-action: none; -webkit-touch-callout: none; }
 .taskbar-tray .tray-icon { min-width: 23px; min-height: 23px; width: 23px; height: 23px; padding: 0; background: transparent;
   border: 0; box-shadow: none; display: grid; place-items: center; }
 .taskbar-tray .tray-icon:hover { background: #e0e0e0; }
@@ -159,7 +159,7 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .pane .terminal { display: flex; flex-direction: column; background: #13232e; padding: 5px; overflow: hidden; }
 .terminal .xterm { flex: 1; min-height: 0; }
 .native-surface { position: relative; overflow: hidden; background: #182934; text-align: center; }
-.native-surface canvas { width: 100%; height: 100%; object-fit: contain; display: block; touch-action: none; }
+.native-surface canvas { width: 100%; height: 100%; object-fit: contain; display: block; touch-action: none; -webkit-touch-callout: none; }
 .web-app { border: 0; width: 100%; background: #fff; }
 .native-status { position: absolute; bottom: 7px; left: 7px; background: #e4e4db; padding: 5px 8px; }
 .native-pointer-lock { position: absolute; top: 5px; right: 5px; pointer-events: none; }

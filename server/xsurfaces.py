@@ -167,7 +167,7 @@ class AuxiliarySurfaces:
         x = position.x + min(geometry.width - 1, max(0, int(data.get('x', geometry.width // 2))))
         y = position.y + min(geometry.height - 1, max(0, int(data.get('y', geometry.height // 2))))
         xtest.fake_input(self.connection, X.MotionNotify, x=x, y=y)
-        if button in (1, 2, 3):
+        if button in (1, 2, 3, 4, 5, 6, 7):
             if 'down' in data:
                 if data['down']:
                     self.pressed.add(button)
