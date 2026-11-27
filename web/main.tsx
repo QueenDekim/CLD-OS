@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { FormEvent, PointerEvent, ReactNode } from 'react';
+import type { CSSProperties, FormEvent, PointerEvent, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Cursor } from '@react95/core/Cursor';
 import { Tooltip } from '@react95/core/Tooltip';
@@ -14,7 +14,9 @@ import type { IconName } from './icons';
 import { Applications, NativePane, OpenWithDialog, PowerPane, RunPane, SystemPane, TerminalPane } from './panes';
 import { FilePicker, Files } from './explorer';
 import type { Chooser } from './explorer';
-import { DesktopTaskbar, taskbarHeight } from './taskbar';
+import { DesktopTaskbar } from './taskbar';
+import { useDesktopViewport } from './viewport';
+import type { DesktopViewport } from './viewport';
 import { DesktopIcons } from './desktop-icons';
 import { UiProvider, useUi } from './preferences';
 import { SettingsPane } from './settings';
@@ -60,7 +62,6 @@ type WindowSession = Record<string, OpenWindow>;
 type SessionLayout = { updated?: number; windows?: WindowSession };
 
 const chrome = { width: 14, height: 43 };
-const desktopSize = () => ({ width: innerWidth, height: innerHeight - taskbarHeight });
 const positionKey = (group: string, slot: number) => JSON.stringify([group, slot]);
 const canResizeWindow = (item: DesktopWindow) => item.app !== 'starting' && item.app !== 'settings' && item.native?.resizable !== false;
 
@@ -86,6 +87,11 @@ function nativePositionGroup(window: NativeWindow) {
 function constrainSize(window: NativeWindow, width: number, height: number): NativeSize {
   return { width: Math.max(window.minWidth, Math.min(window.maxWidth, Math.round(width))),
     height: Math.max(window.minHeight, Math.min(window.maxHeight, Math.round(height))) };
+}
+
+function nativeFrameScale(geometry: NativeSize, viewport: NativeSize) {
+  return Math.min(1, Math.max(1, viewport.width - chrome.width) / geometry.width,
+    Math.max(1, viewport.height - chrome.height) / geometry.height);
 }
 
 function maximizedSize(window: NativeWindow, viewport: NativeSize): NativeSize {
@@ -131,7 +137,7 @@ function Login({ onLogin }: { onLogin: (user: Identity) => void }) {
 function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onResize, onShellResize, onAction, onWindowMenu, children }: {
   item: DesktopWindow; active: boolean; onFocus: () => void; onMove: (position: WindowPosition) => void;
   onMoved: (position: WindowPosition) => void;
-  viewport: NativeSize; onResize: (size: NativeSize) => void;
+  viewport: DesktopViewport; onResize: (size: NativeSize) => void;
   onShellResize: (id: string, size: NativeSize) => void;
   onAction: (action: 'minimize' | 'maximize' | 'close') => void; children: ReactNode;
   artwork?: string; onWindowMenu: (x: number, y: number) => void;
@@ -143,14 +149,16 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
   const resize = useRef<{ x: number; y: number; size: NativeSize; scale: number }>();
   const [draft, setDraft] = useState<NativeSize>();
   const geometry = item.frameSize ?? item.native;
-  const scale = geometry ? Math.min(1, Math.max(1, viewport.width - chrome.width) / geometry.width,
-    Math.max(1, viewport.height - chrome.height) / geometry.height) : 1;
+  const scale = geometry ? nativeFrameScale(geometry, viewport) : 1;
   const contentWidth = geometry && Math.round(geometry.width * scale);
   const contentHeight = geometry && Math.round(geometry.height * scale);
-  const windowWidth = contentWidth === undefined ? measured?.width ?? 115 : contentWidth + chrome.width;
-  const visibleHeight = contentHeight === undefined ? measured?.height ?? 86 : contentHeight + chrome.height;
-  const fit = ({ x, y }: WindowPosition) => ({ x: Math.max(62 - windowWidth, Math.min(Math.round(x), viewport.width - 62)),
-    y: Math.max(-6, Math.min(Math.round(y), viewport.height - Math.min(26, visibleHeight))) });
+  const windowWidth = contentWidth === undefined ? measured?.width ?? (viewport.compact ? viewport.width : 115) : contentWidth + chrome.width;
+  const visibleHeight = contentHeight === undefined ? measured?.height ?? (viewport.compact ? viewport.height : 86) : contentHeight + chrome.height;
+  const fit = ({ x, y }: WindowPosition) => viewport.compact
+    ? { x: Math.max(0, Math.min(Math.round(x), viewport.width - windowWidth)),
+        y: Math.max(0, Math.min(Math.round(y), viewport.height - visibleHeight)) }
+    : { x: Math.max(62 - windowWidth, Math.min(Math.round(x), viewport.width - 62)),
+        y: Math.max(-6, Math.min(Math.round(y), viewport.height - Math.min(26, visibleHeight))) };
   const shown = item.maximized ? { x: 0, y: 0 } : fit(item);
   const { x: left, y: top } = shown;
   const measure = !item.native && !item.maximized && !item.hidden;
@@ -184,8 +192,9 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
   const Maximize = item.maximized ? TitleBar.Restore : TitleBar.Maximize;
   return <RetroFrame ref={frame} id={`cld-window-${item.id}`} role="dialog" aria-label={title} className={`window-frame desk-window ${item.app} ${item.maximized ? 'maximized' : ''}`} hidden={item.hidden}
     data-store-app={item.store ? item.id.slice('web-store:'.length) : undefined}
-    style={{ left, top, zIndex: item.z, width: contentWidth === undefined ? item.shellSize?.width : contentWidth + chrome.width,
-      height: contentHeight === undefined ? item.shellSize?.height : contentHeight + chrome.height }} onPointerDown={onFocus}
+    style={{ '--window-x': `${left}px`, '--window-y': `${top}px`, '--window-width': `${windowWidth}px`,
+      '--window-height': `${visibleHeight}px`, zIndex: item.z, width: contentWidth === undefined ? item.shellSize?.width : contentWidth + chrome.width,
+      height: contentHeight === undefined ? item.shellSize?.height : contentHeight + chrome.height } as CSSProperties} onPointerDown={onFocus}
     data-native-width={item.native?.width} data-native-height={item.native?.height} data-resizable={item.app === 'settings' ? false : item.native?.resizable}>
     <TitleBar className={`title-bar ${Cursor.Move}`} active={active} title={title} icon={<Icon name={item.icon} source={artwork} size={17}/>}
       onContextMenu={(event: React.MouseEvent) => { event.preventDefault(); onWindowMenu(event.clientX, event.clientY); }}
@@ -242,8 +251,8 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
   </RetroFrame>;
 }
 
-function Desktop({ user, signOut, initialLayout, initialSession }: {
-  user: Identity; signOut: () => void; initialLayout: WindowLayout; initialSession: SessionLayout;
+function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
+  user: Identity; signOut: () => void; initialLayout: WindowLayout; initialSession: SessionLayout; viewport: DesktopViewport;
 }) {
   const { t, update, preferences } = useUi();
   const account = `${user.host}:${user.username}`;
@@ -266,7 +275,6 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
   const [mounts, setMounts] = useState<MountedMedia[]>([]);
   const [notice, notify] = useState('');
   const desktopShortcuts = useDesktopShortcuts(account, notify);
-  const [viewport, setViewport] = useState(desktopSize);
   const monitors = useMonitorWidgets(viewport, notify);
   const [context, setContext] = useState<MenuState>();
   const closeContext = useCallback(() => setContext(undefined), []);
@@ -368,11 +376,6 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
 
   useEffect(() => subscribe<MountedMedia[]>('mounts', setMounts), []);
 
-  useEffect(() => {
-    const resize = () => setViewport(desktopSize());
-    addEventListener('resize', resize);
-    return () => removeEventListener('resize', resize);
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -487,7 +490,8 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
     for (const { native } of windows) {
       if (!native || fitted.current.has(native.id)) continue;
       fitted.current.add(native.id);
-      if (native.modal || !native.resizable || (native.width <= viewport.width - chrome.width && native.height <= viewport.height - chrome.height)) continue;
+      if (viewport.compact || native.modal || !native.resizable ||
+          (native.width <= viewport.width - chrome.width && native.height <= viewport.height - chrome.height)) continue;
       const size = constrainSize(native, Math.min(native.width, viewport.width - chrome.width),
         Math.min(native.height, viewport.height - chrome.height));
       void rpc('window', { id: native.id, action: 'resize', ...size }).catch(error => notify(errorText(error)));
@@ -535,13 +539,15 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
   function control(item: DesktopWindow, action: 'minimize' | 'maximize' | 'close') {
     if (action === 'maximize' && !canResizeWindow(item)) return;
     if (action === 'maximize' && item.native) {
-      const size = item.maximized && item.restore ? item.restore
-        : maximizedSize(item.native, viewport);
-      void rpc('window', { id: item.native.id, action: 'resize', ...size }).then(() => {
-        setWindows(current => current.map(window => window.id === item.id ? { ...window, maximized: !item.maximized,
-          restore: item.maximized || !item.native ? undefined : { width: item.native.width, height: item.native.height } } : window));
-      }, error => notify(errorText(error)));
-      return;
+      const native = item.native;
+      const size = item.maximized ? item.restore : viewport.compact ? undefined : maximizedSize(native, viewport);
+      if (size) {
+        void rpc('window', { id: native.id, action: 'resize', ...size }).then(() => {
+          setWindows(current => current.map(window => window.id === item.id ? { ...window, maximized: !item.maximized,
+            restore: item.maximized ? undefined : { width: native.width, height: native.height } } : window));
+        }, error => notify(errorText(error)));
+        return;
+      }
     }
     if (action === 'close') {
       if (item.playback) {
@@ -723,10 +729,12 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
       item.native.resizable ? Math.min(viewport.width - chrome.width, 800, source.width) : source.width,
       item.native.resizable ? Math.min(viewport.height - chrome.height, 560, source.height) : source.height);
     const fixed = !canResizeWindow(item);
-    const width = Math.min(viewport.width, native ? native.width + chrome.width : fixed ? frame?.offsetWidth || 610 : 690);
-    const height = Math.min(viewport.height, native ? native.height + chrome.height : fixed ? frame?.offsetHeight || 500 : 485);
+    const displayed = viewport.compact ? item.frameSize ?? item.native : native;
+    const scale = displayed ? nativeFrameScale(displayed, viewport) : 1;
+    const width = Math.min(viewport.width, displayed ? Math.round(displayed.width * scale) + chrome.width : fixed ? frame?.offsetWidth || 610 : 690);
+    const height = Math.min(viewport.height, displayed ? Math.round(displayed.height * scale) + chrome.height : fixed ? frame?.offsetHeight || 500 : 485);
     const position = { x: Math.round((viewport.width - width) / 2), y: Math.round((viewport.height - height) / 2) };
-    if (native && item.native?.resizable) void rpc('window', { id: item.native.id, action: 'resize', ...native }).catch(error => notify(errorText(error)));
+    if (native && item.native?.resizable && !viewport.compact) void rpc('window', { id: item.native.id, action: 'resize', ...native }).catch(error => notify(errorText(error)));
     if (item.hidden && item.native) void rpc('window', { id: item.native.id, action: 'restore' }).catch(error => notify(errorText(error)));
     setWindows(current => current.map(window => window.id === item.id ? { ...window, ...position, z: ++order.current,
       hidden: false, maximized: false, restore: undefined, shellSize: fixed || native ? undefined : { width, height } } : window));
@@ -826,7 +834,7 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
           onClick={() => forceClose(id, item.title)}><Icon name="remove" size={16}/></Button></Tooltip>
       </RetroFrame>)}
     </RetroFrame>}
-    <DesktopTaskbar user={{ ...user, ...profile }} editProfile={() => setEditingProfile(true)} active={top?.id}
+    <DesktopTaskbar user={{ ...user, ...profile }} compact={viewport.compact} editProfile={() => setEditingProfile(true)} active={top?.id}
       tasks={windows.map(item => ({ id: item.id, title: item.native ? item.title : t(item.title), icon: item.icon,
       source: artwork(item), image: <Icon name={item.icon} source={artwork(item)} size={16}/> }))}
       shortcuts={(['apps', 'store', 'files', 'terminal', 'system', 'settings', 'service', 'run', 'power'] as const)
@@ -875,6 +883,7 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
 }
 
 function App() {
+  const viewport = useDesktopViewport();
   const [user, setUser] = useState<Identity | null>();
   const [layout, setLayout] = useState<{ user: Identity; windows: WindowLayout; session: SessionLayout }>();
   const [notice, setNotice] = useState('');
@@ -901,7 +910,7 @@ function App() {
   }, [user]);
   const account = user ? `${user.host}:${user.username}` : undefined;
   return <UiProvider key={account ?? 'login'} account={account}>
-    {user && layout?.user === user ? <Desktop user={user} initialLayout={layout.windows} initialSession={layout.session} signOut={() => {
+    {user && layout?.user === user ? <Desktop user={user} viewport={viewport} initialLayout={layout.windows} initialSession={layout.session} signOut={() => {
       void request('/api/logout', {}).then(() => setUser(null), error => setNotice(errorText(error)));
     }}/> : user === null ? <Login onLogin={setUser}/> : <main className="desktop login-desktop"><Brand/></main>}
     {notice && <RetroFrame className="toast" role="alert">{notice}<Button square onClick={() => setNotice('')}>×</Button></RetroFrame>}

@@ -1,4 +1,8 @@
 :root { font-family: Tahoma, 'Segoe UI', sans-serif; color: var(--r95-color-materialText); font-size: calc(14px * var(--text-scale, 1)); color-scheme: light;
+  --taskbar-height: 28px;
+  --viewport-height: 100dvh;
+  --viewport-bottom: 0px;
+  --visible-height: min(100dvh, var(--viewport-height));
   --default-wallpaper: linear-gradient(27deg, #172c43 2%, transparent 55%),
     repeating-linear-gradient(0deg, transparent 0 3px, #183b451b 3px 4px), linear-gradient(144deg, #397c78, #255868 55%, #1c384c); }
 * { box-sizing: border-box; }
@@ -7,7 +11,7 @@ input, textarea, [contenteditable]:not([contenteditable='false']), .system-data 
 button, input { font-family: inherit; }
 [hidden] { display: none !important; }
 button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; outline-offset: -4px; }
-.desktop { position: relative; height: 100dvh; min-height: 270px; isolation: isolate; overflow: hidden;
+.desktop { position: relative; height: var(--visible-height); isolation: isolate; overflow: hidden;
   background-color: #275968; background-image: var(--default-wallpaper); }
 .desktop-brand { position: absolute; bottom: 83px; right: 49px; color: #c1ebe0; opacity: .37; pointer-events: none; }
 .brand { display: inline-flex; align-items: center; gap: 10px; font-size: 35px; font-weight: 800; letter-spacing: -2px; }
@@ -22,7 +26,7 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .cld-button.square { min-width: 25px; padding-inline: 3px; }
 .cld-input { min-width: 0; }
 .cld-input.full-width { flex: 1; width: 100%; }
-.desktop-icons { position: absolute; inset: 0 0 28px; }
+.desktop-icons { position: absolute; inset: 0 0 var(--taskbar-height); }
 .selection-box { position: fixed; pointer-events: none; z-index: 2; border: 1px dotted #fff;
   outline: 1px dotted #000; background: transparent; box-shadow: none; }
 .desktop-icon { border: 1px solid transparent; background: transparent; color: #f4faf4; width: 94px; height: 80px;
@@ -39,15 +43,16 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
   line-height: normal; font-size: 14px; padding: 3px 5px; }
 .title-bar > :nth-child(2) { flex: 1; overflow: hidden; text-overflow: ellipsis; }
 .desk-window { position: absolute !important; display: flex !important; flex-direction: column; width: min(690px, calc(100vw - 20px));
-  height: min(485px, calc(100dvh - 120px)); min-width: 260px; min-height: 155px; max-width: 100vw; max-height: calc(100dvh - 28px);
+  left: var(--window-x); top: var(--window-y); height: min(485px, calc(var(--visible-height) - 120px)); min-width: 260px; min-height: 155px;
+  max-width: 100vw; max-height: calc(var(--visible-height) - var(--taskbar-height));
   overflow: hidden; resize: both; box-shadow: 5px 6px 0 #10243355; }
 .desk-window[hidden] { display: none !important; }
 .desk-window.terminal { width: min(745px, calc(100vw - 20px)); }
 .desk-window.native { min-width: 0; min-height: 0; resize: none; }
 .desk-window.power, .desk-window.run { width: min(375px, calc(100vw - 20px)); height: 260px; }
 .desk-window.run { height: 169px; }
-.desk-window.settings { width: min(480px, calc(100vw - 8px)); height: min(340px, calc(100dvh - 36px)); min-width: 0; min-height: 0; resize: none; }
-.desk-window.maximized { inset: 0 0 28px !important; width: 100% !important; height: auto !important; resize: none; }
+.desk-window.settings { width: min(480px, calc(100vw - 8px)); height: 340px; min-width: 0; min-height: 0; resize: none; }
+.desk-window.maximized { inset: 0 0 var(--taskbar-height) !important; width: 100% !important; height: auto !important; resize: none; }
 .desk-window[data-store-app="calculator"] { width: min(300px, calc(100vw - 12px)); height: min(331px, calc(100dvh - 36px)); min-width: 0; min-height: 0; }
 .desk-window[data-store-app="minesweeper"] { width: min(332px, calc(100vw - 12px)); height: min(382px, calc(100dvh - 36px)); min-width: 0; min-height: 0; }
 .desk-window[data-store-app="clock"] { width: min(365px, calc(100vw - 12px)); height: min(249px, calc(100dvh - 36px)); min-width: 0; min-height: 0; }
@@ -55,21 +60,22 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .caption-controls { display: flex; align-items: center; gap: 3px; }
 .caption-controls button { min-width: 21px; width: 21px; height: 21px; }
 .caption-controls button:disabled { opacity: .48; }
-.window-content { display: flex; flex: 1; min-height: 0; padding: 5px; }
+.window-content { display: flex; flex: 1; min-height: 0; min-width: 0; padding: 5px; container-type: inline-size; }
 .native-resize { position: absolute; right: 0; bottom: 0; width: 13px; height: 13px; padding: 0; border: 0;
   min-height: 0; min-width: 0; background: repeating-linear-gradient(135deg, transparent 0 2px, #757575 2px 3px, #eaeaea 3px 4px);
   touch-action: none; }
-.dialog-backdrop { position: fixed; inset: 0; z-index: 100020; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+.dialog-backdrop { position: fixed; inset: 0 0 auto; height: var(--viewport-height); z-index: 100020; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center; padding: 10px; background: #122b4159; }
+.error-backdrop { padding-bottom: calc(10px + var(--taskbar-height)); }
 .dialog-backdrop .desktop-dialog { position: relative; top: auto; left: auto; width: min(390px, 100%); min-width: 0; max-height: 100%; }
 .desktop-dialog > .draggable { flex-shrink: 0; min-width: 0; }
-.desktop-dialog-content { flex: 1; min-height: 0; min-width: 0; overflow: auto; }
+.desktop-dialog-content { flex: 1; min-height: 0; min-width: 0; overflow: auto; container-type: inline-size; }
 .desktop-error > :nth-child(2) { min-height: 0; min-width: 0; overflow: auto; justify-content: flex-start;
   align-items: flex-start; overflow-wrap: anywhere; white-space: pre-wrap; }
 .desktop-error > :nth-child(2) > :first-child, .desktop-error > :last-child { flex-shrink: 0; }
 .dialog-backdrop .desktop-dialog:has(.picker-explorer) { width: min(760px, 100%); height: min(548px, 100%); }
 .dialog-backdrop .desktop-dialog:has(.program-shortcut-picker) { width: min(665px, calc(100vw - 24px)); }
-.program-shortcut-picker { display: flex; height: min(430px, calc(100dvh - 90px)); }
+.program-shortcut-picker { display: flex; height: min(430px, calc(var(--viewport-height) - 90px)); }
 .open-with-picker { flex-direction: column; gap: 6px; min-width: 0; }
 .open-with-path { flex: 0 0 auto; overflow: hidden; padding: 4px; text-overflow: ellipsis; white-space: nowrap; }
 .picker-explorer { flex: 1; min-height: 0; }
@@ -78,18 +84,13 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .picker-actions label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .picker-actions input, .picker-actions label button { flex: 1; min-width: 0; }
 .picker-actions label button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-@media (max-width: 460px) {
-  .picker-explorer .explorer-address { flex-wrap: wrap; }
-  .picker-explorer .explorer-address input { flex: 1 1 100%; }
-  .picker-explorer .explorer-tree { display: none; }
-}
 .store-catalog { padding: 5px; }
-.store-release { display: grid; grid-template-columns: auto 1fr; gap: 5px 10px; padding: 9px; border-bottom: 1px solid #999; }
+.store-release { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 10px; padding: 9px; border-bottom: 1px solid #999; }
 .store-release small { display: block; margin-top: 4px; }
 .store-actions { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .dialog-form { display: grid; gap: 12px; }
 .dialog-form label { display: grid; gap: 5px; }
-.dialog-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .upload-drop { padding: 28px 12px; text-align: center; border: 1px dashed currentColor; }
 .pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
 .fill { flex: 1; min-height: 0; min-width: 0; }
@@ -127,7 +128,7 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .explorer-details .explorer-name { display: flex; gap: 5px; align-items: center; min-width: 0; }
 .explorer-details .explorer-name > span { text-overflow: ellipsis; white-space: nowrap; }
 .explorer-status { display: flex; justify-content: space-between; gap: 6px; }
-.context-menu { position: fixed; z-index: 100040; max-width: min(260px, 100vw); min-width: 145px; margin: 0; }
+.context-menu { position: fixed; z-index: 100040; max-width: min(260px, calc(100vw - 4px)); min-width: min(145px, calc(100vw - 4px)); margin: 0; }
 .context-menu ul { min-width: 145px; width: max-content; max-width: min(245px, calc(100vw - 4px)); }
 .context-menu [aria-disabled='true'] { color: #757575; cursor: default; }
 .resize-outline { position: fixed; z-index: 100001; pointer-events: none; border: 2px dashed #fff; outline: 1px solid #161616; }
@@ -138,7 +139,7 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .keyboard-layout { min-width: 23px; text-align: center; font-size: 11px; }
 .tray-volume { width: 58px; margin-inline: 3px; }
 .app-list svg, .caption-controls svg { flex-shrink: 0; }
-.app-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); align-content: start; padding: 5px; }
+.app-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); align-content: start; padding: 5px; }
 .app-list button { border: 1px solid transparent; background: transparent; color: inherit;
   display: flex; gap: 10px; align-items: center; text-align: left;
   padding: 7px; min-width: 0; min-height: 48px; height: 48px; max-height: 48px; box-shadow: none; }
@@ -168,7 +169,8 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .native-debug { position: absolute; right: 5px; bottom: 5px; padding: 3px 7px; pointer-events: none;
   background: var(--r95-color-material); color: var(--r95-color-materialText); box-shadow: var(--r95-shadow-out);
   font-variant-numeric: tabular-nums; }
-.toast.network-notice { bottom: 76px; display: flex; align-items: center; gap: 8px; pointer-events: none; }
+.toast.network-notice { bottom: calc(var(--viewport-bottom) + var(--taskbar-height) + 48px);
+  display: flex; align-items: center; gap: 8px; pointer-events: none; }
 .monitor-widgets { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
 .monitor-widget { position: absolute; display: flex; flex-direction: column; min-width: 0; padding: 3px; pointer-events: auto; }
 .monitor-heading { display: flex; flex-shrink: 0; min-height: 19px; justify-content: space-between; touch-action: none; }
@@ -222,13 +224,15 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .cpu-core i { width: 7px; height: 7px; outline: 1px solid #302348; }
 .power p { margin: 7px 0; }
 .power button { align-self: flex-end; }
-.desktop .shell-taskbar { z-index: 100000; }
+.desktop .shell-taskbar { z-index: 100000; height: var(--taskbar-height); bottom: var(--viewport-bottom); }
+.shell-taskbar > :has(> .desktop-start-menu) { bottom: var(--taskbar-height); }
 .shell-taskbar > :nth-last-child(2) { flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none;
   margin-right: var(--tray-space, 0px); }
 .shell-taskbar > :nth-last-child(2) > button { min-width: 105px; flex: 0 1 auto; }
 .shell-taskbar > :last-child { flex-shrink: 0; }
 .shell-taskbar > button:first-child { flex-shrink: 0; font-weight: bold; }
-.desktop-start-menu { display: flex; min-width: 235px; padding: 3px; max-height: calc(100dvh - 38px); }
+.desktop-start-menu { display: flex; min-width: min(235px, calc(100vw - 6px)); max-width: calc(100vw - 6px);
+  padding: 3px; max-height: calc(var(--viewport-height) - var(--taskbar-height) - 5px); }
 .start-os { writing-mode: vertical-rl; transform: rotate(180deg); font-weight: bold; letter-spacing: .06em;
   text-align: start; padding: 7px 5px; min-width: 26px; overflow: hidden; white-space: nowrap; }
 .start-menu-content { min-width: 0; overflow: auto; flex: 1; }
@@ -237,12 +241,13 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
   color: var(--r95-color-materialText); text-align: left; }
 .start-profile-name { min-width: 0; max-width: min(215px, calc(100vw - 120px)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .desktop-start-list { box-shadow: none; }
-.taskbar-tray { position: fixed; bottom: 2px; z-index: 100001; display: flex; gap: 2px; min-width: 0; align-items: center;
+.taskbar-tray { position: fixed; bottom: calc(var(--viewport-bottom) + 2px); z-index: 100001; display: flex; gap: 2px; min-width: 0; align-items: center;
   background-color: var(--r95-color-material); }
-.toast { position: fixed; z-index: 100010; bottom: 52px; right: 9px; display: flex; gap: 10px; align-items: center;
+.tray-controls { display: flex; align-items: center; gap: 2px; }
+.toast { position: fixed; z-index: 100010; bottom: calc(var(--viewport-bottom) + var(--taskbar-height) + 24px); right: 9px; display: flex; gap: 10px; align-items: center;
   background: var(--r95-color-material); color: var(--r95-color-materialText);
   border: 2px outset #f4eddb; padding: 6px 9px; max-width: min(420px, 90vw); overflow-wrap: anywhere; }
-.login-desktop { display: grid; place-items: center; }
+.login-desktop { display: grid; place-items: safe center; overflow: auto; padding: 6px; }
 .login-window { width: min(405px, calc(100vw - 28px)); box-shadow: 7px 8px 0 #112d4a65; }
 .login-content { padding: 20px 23px !important; }
 .login-content .brand { margin-bottom: 17px; }
@@ -251,9 +256,44 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .login-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
 .login-actions button { min-width: 95px; }
 .login-notice { background: #ead8ca; }
-@media (max-width: 620px) {
-  .desk-window.maximized { left: 0 !important; width: 100% !important; }
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  :root { --taskbar-height: 36px; }
+  .desk-window { min-width: 0; min-height: 0; height: min(485px, calc(var(--visible-height) - var(--taskbar-height) - 6px)); resize: none;
+    left: clamp(0px, var(--window-x), max(0px, calc(100vw - var(--window-width))));
+    top: clamp(0px, var(--window-y), max(0px, calc(var(--visible-height) - var(--taskbar-height) - var(--window-height)))); }
   .desktop-brand { right: 16px; bottom: 60px; }
+  .desktop-brand .brand { font-size: 43px; }
+  .desktop-brand svg { width: 40px; height: 40px; }
+  .desktop-icons { overflow-y: auto; overflow-x: hidden; touch-action: pan-y; }
+  .desktop-icon { width: 78px; height: 72px; grid-template-rows: 36px minmax(0, 1fr); }
+  .desktop-icon .desktop-icon-label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+    white-space: normal; overflow-wrap: anywhere; line-height: 1.05; }
+  .caption-controls button { min-width: 24px; width: 24px; height: 24px; }
+  .shell-taskbar > :nth-last-child(2) { touch-action: pan-x; }
+  .shell-taskbar > :nth-last-child(2) > button { min-width: 64px; width: 96px; flex: 0 0 auto; }
+  .taskbar-tray { height: calc(var(--taskbar-height) - 4px); }
+  .tray-toggle { height: 100%; }
+  .tray-controls { position: fixed; right: 4px; bottom: calc(var(--viewport-bottom) + var(--taskbar-height));
+    flex-wrap: wrap; max-width: calc(100vw - 8px); max-height: calc(var(--viewport-height) - var(--taskbar-height) - 4px);
+    overflow: auto; padding: 5px; background: var(--r95-color-material); box-shadow: var(--r95-shadow-out); }
+  .context-menu { max-height: calc(var(--viewport-height) - 4px); overflow: auto; overscroll-behavior: contain; }
+  .shell-tabs { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-inline: contain; }
+  .shell-tabs > [role='tab'] { flex: 0 0 auto; white-space: nowrap; }
+  .login-content { padding: 11px 14px !important; }
+  .login-content .brand { margin-bottom: 8px; }
+  .desktop .cld-input, .desktop-dialog .cld-input { font-size: max(16px, calc(13px * var(--text-scale, 1))); }
+  .control-strip > :first-child:not(button) { min-width: 0; }
+  .monitor-widget { max-height: calc(var(--viewport-height) - var(--taskbar-height)); }
+  .monitor-body { overflow: auto; }
+  .explorer-item, .app-list button, .desktop-start-list { touch-action: manipulation; }
+}
+@container (max-width: 420px) {
+  .explorer-tree { display: none; }
+  .explorer-details .explorer-item, .explorer-columns { grid-template-columns: minmax(0, 1fr) minmax(66px, .45fr); gap: 6px; }
+  .explorer-details .explorer-item > :last-child, .explorer-columns > :last-child { display: none; }
+  .explorer-details .explorer-item > :nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .store-release > * { min-width: 0; overflow-wrap: anywhere; }
+  .system-data dd { min-width: 0; overflow-wrap: anywhere; }
 }
 .transfer-name { overflow-wrap: anywhere; }
 .sound-icon[aria-pressed='false'] svg { opacity: .55; }
@@ -298,7 +338,7 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .wallpaper-default { background: var(--default-wallpaper); }
 .wallpaper-teal { background: #008080; }
 .wallpaper-navy { background: #172f58; }
-.closing-notices { position: absolute; bottom: 34px; right: 8px; z-index: 99998; display: grid; gap: 4px; max-width: min(365px, 95vw); }
+.closing-notices { position: absolute; bottom: calc(var(--taskbar-height) + 6px); right: 8px; z-index: 99998; display: grid; gap: 4px; max-width: min(365px, 95vw); }
 .closing-notice { display: flex; align-items: center; gap: 8px; justify-content: space-between;
   padding: 5px; background: var(--r95-color-material); box-shadow: var(--r95-shadow-out); }
 .desk-window.starting { width: min(345px, calc(100vw - 8px)); height: 132px; min-width: 0; min-height: 0; resize: none; }

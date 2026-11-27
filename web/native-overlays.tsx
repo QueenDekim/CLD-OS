@@ -10,6 +10,7 @@ import type { MenuState } from './context-menu';
 import { useUi } from './preferences';
 import { useTouchContacts } from './touch-pointer';
 import type { TouchContact } from './touch-pointer';
+import { visibleHeight } from './viewport';
 
 type Point = { x: number; y: number };
 type PopupInput = { popup: number } & ((Point & { button?: number; down?: boolean }) | { contacts: TouchContact[] });
@@ -69,13 +70,14 @@ export function NativeOverlay({ popups, origin, scale, send, dismiss, anchor }: 
     return () => document.removeEventListener('pointerdown', click, true);
   }, [active, anchor]);
 
+  const viewportHeight = visibleHeight();
   return active && createPortal(<div className="native-popups" aria-label={t('Меню приложения')}>
     {popups.map(popup => {
-      const fitted = Math.min(scale, (innerWidth - 2) / popup.width, (innerHeight - 2) / popup.height);
+      const fitted = Math.min(scale, Math.max(1, innerWidth - 2) / popup.width, Math.max(1, viewportHeight - 2) / popup.height);
       const width = Math.round(popup.width * fitted), height = Math.round(popup.height * fitted);
       return <NativePopup key={popup.id} popup={popup} send={send}
         style={{ left: limit(origin.x + popup.x * scale, innerWidth - width),
-          top: limit(origin.y + popup.y * scale, innerHeight - height), width, height }}/>;
+          top: limit(origin.y + popup.y * scale, viewportHeight - height), width, height }}/>;
     })}
   </div>, document.body);
 }

@@ -5,7 +5,6 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { Button, Frame, TextInput, TitleBar } from './design';
 import { useUi } from './preferences';
-import { taskbarHeight } from './taskbar';
 
 export type DialogRequest = {
   title: string;
@@ -26,7 +25,7 @@ export function DesktopDialog({ request, close }: { request?: DialogRequest; clo
 
 export function ErrorAlert({ message, close }: { message: string; close: () => void }) {
   const { t } = useUi();
-  return createPortal(<Frame className="dialog-backdrop" style={{ paddingBottom: 10 + taskbarHeight }}>
+  return createPortal(<Frame className="dialog-backdrop error-backdrop">
     <Alert aria-modal="true" title={t('Ошибка')} className="desktop-dialog desktop-error" type="error" height="auto"
       message={t(message)} hasWindowButton={false} dragOptions={{ disabled: true, defaultPosition: { x: 0, y: 0 } }}
       titleBarOptions={<TitleBar.Close aria-label={t('Закрыть')} onClick={close}/>}

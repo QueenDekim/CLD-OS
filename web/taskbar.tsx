@@ -14,15 +14,13 @@ import { watchKeyboardLayout } from './keyboard-layout';
 import type { KeyboardLayout } from './keyboard-layout';
 import type { Identity } from './api';
 
-export const taskbarHeight = 28;
-
 type Task = { id: string; title: string; icon: string; source?: string; image: ReactElement };
 type Start = { label: string; image: ReactElement; action: () => void };
 
-export function DesktopTaskbar({ user, tasks, active, shortcuts, restore, minimize, context, editProfile, onError }: {
+export function DesktopTaskbar({ user, tasks, active, shortcuts, restore, minimize, context, editProfile, onError, compact }: {
   user: Identity; tasks: Task[]; active?: string; shortcuts: Start[]; restore: (id: string) => void; minimize: (id: string) => void;
     context: (id: string, x: number, y: number) => void; editProfile: () => void;
-  onError: (message: string) => void;
+  onError: (message: string) => void; compact: boolean;
 }) {
   const { t } = useUi();
   const bar = useRef<HTMLDivElement>(null);
@@ -33,7 +31,24 @@ export function DesktopTaskbar({ user, tasks, active, shortcuts, restore, minimi
   const current = useRef({ tasks, active });
   current.current = { tasks, active };
   const [layout, setLayout] = useState<KeyboardLayout | null>(null);
+  const [trayOpen, setTrayOpen] = useState(false);
   const { add, remove, focus, subscribe } = useModal();
+
+  useEffect(() => {
+    if (!compact || !trayOpen) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!(event.target instanceof Element) || tray.current?.contains(event.target) ||
+          event.target.closest('.native-popup,.context-menu')) return;
+      setTrayOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setTrayOpen(false); };
+    document.addEventListener('pointerdown', dismiss, true);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss, true);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [compact, trayOpen]);
 
   useEffect(() => {
     const stop = watchKeyboardLayout(setLayout);
@@ -166,7 +181,12 @@ export function DesktopTaskbar({ user, tasks, active, shortcuts, restore, minimi
       </Frame>
     </Frame>}/>
     <Frame ref={tray} className="taskbar-tray" aria-label={t('Область уведомлений')}>
-      <NativeTray/><SessionSound onError={onError}/><span className="keyboard-layout"
+      {compact && <Button square className="tray-toggle" aria-expanded={trayOpen} aria-controls="cld-tray-controls"
+        aria-label={t('Область уведомлений')} active={trayOpen} onClick={() => setTrayOpen(open => !open)}>▴</Button>}
+      <Frame id="cld-tray-controls" className="tray-controls" hidden={compact && !trayOpen}>
+        <NativeTray/><SessionSound onError={onError}/>
+      </Frame>
+      <span className="keyboard-layout"
         title={t(layout ? 'Раскладка клавиатуры' : 'Раскладка появится после нажатия буквы')}>{layout ?? '—'}</span>
     </Frame>
   </Frame>;

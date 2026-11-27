@@ -3,7 +3,7 @@ import { Cursor } from '@react95/core/Cursor';
 import { Button } from './design';
 import { Icon } from './icons';
 import type { IconName } from './icons';
-import type { NativeSize } from './api';
+import type { DesktopViewport } from './viewport';
 import { useUi } from './preferences';
 import { selectionModifier, useSelection } from './selection';
 import { draggedShortcuts, shortcutMime } from './desktop-shortcuts';
@@ -12,13 +12,10 @@ import type { ShortcutTarget } from './desktop-shortcuts';
 type Cell = { column: number; row: number };
 type Position = { x: number; y: number };
 type Shortcut = { id: string; label: string; icon: IconName; artwork?: string; open: () => void; context: (x: number, y: number) => void };
-const stride = { x: 100, y: 84 };
-const margin = { x: 12, y: 14 };
 const occupied = (a: Cell, b: Cell) => a.column === b.column && a.row === b.row;
-const point = (cell: Cell): Position => ({ x: margin.x + cell.column * stride.x, y: margin.y + cell.row * stride.y });
 
 export function DesktopIcons({ items, viewport, account, onDropShortcuts, onDelete }: {
-  items: Shortcut[]; viewport: NativeSize; account: string; onDropShortcuts: (targets: ShortcutTarget[]) => Promise<string[]>;
+  items: Shortcut[]; viewport: DesktopViewport; account: string; onDropShortcuts: (targets: ShortcutTarget[]) => Promise<string[]>;
   onDelete: (ids: string[]) => void;
 }) {
   const { t } = useUi();
@@ -32,11 +29,17 @@ export function DesktopIcons({ items, viewport, account, onDropShortcuts, onDele
   const motion = useRef<{ id: string; ids: string[]; start: Position; moved: boolean }>();
   const suppressClick = useRef<string>();
   const lastDrag = useRef(-Infinity);
+  const stride = viewport.compact ? { x: 83, y: 76 } : { x: 100, y: 84 };
+  const margin = viewport.compact ? { x: 7, y: 8 } : { x: 12, y: 14 };
+  const point = (cell: Cell): Position => ({ x: margin.x + cell.column * stride.x, y: margin.y + cell.row * stride.y });
   const columns = Math.max(1, Math.floor((viewport.width - margin.x) / stride.x));
-  const rows = Math.max(1, Math.floor((viewport.height - margin.y) / stride.y));
+  const visibleRows = Math.max(1, Math.floor((viewport.height - margin.y) / stride.y));
+  const rows = viewport.compact ? Math.max(visibleRows, Math.ceil(items.length / columns)) : visibleRows;
   const clampCell = (cell: Cell): Cell => ({ column: Math.max(0, Math.min(Math.round(cell.column), columns - 1)),
     row: Math.max(0, Math.min(Math.round(cell.row), rows - 1)) });
-  const available = Array.from({ length: columns * rows }, (_, index) => ({ column: Math.floor(index / rows), row: index % rows }));
+  const available = Array.from({ length: columns * rows }, (_, index) => viewport.compact
+    ? { column: index % columns, row: Math.floor(index / columns) }
+    : { column: Math.floor(index / rows), row: index % rows });
   const layout: Record<string, Cell> = {};
   for (const [index, item] of items.entries()) {
     const desired = saved[item.id];
@@ -97,7 +100,9 @@ export function DesktopIcons({ items, viewport, account, onDropShortcuts, onDele
       if (event.key === 'Delete' && !event.repeat && selected.size) {
         event.preventDefault(); onDelete([...selected]);
       }
-    }} onPointerDown={event => { if (event.target === event.currentTarget) selection.start(event); }}
+    }} onPointerDown={event => {
+      if (event.target === event.currentTarget && !(viewport.compact && event.pointerType === 'touch')) selection.start(event);
+    }}
     onPointerMove={selection.move} onPointerUp={selection.finish} onLostPointerCapture={selection.finish}
     onDragOver={event => {
       if (!event.dataTransfer.types.includes(shortcutMime)) return;
@@ -106,7 +111,7 @@ export function DesktopIcons({ items, viewport, account, onDropShortcuts, onDele
       if (!event.dataTransfer.types.includes(shortcutMime)) return;
       event.preventDefault();
       const rect = event.currentTarget.getBoundingClientRect();
-      const x = event.clientX - rect.left, y = event.clientY - rect.top;
+      const x = event.clientX - rect.left, y = event.clientY - rect.top + event.currentTarget.scrollTop;
       void onDropShortcuts(draggedShortcuts(event.dataTransfer)).then(ids => placeAfterDrop.current(ids, x, y));
     }}>
     {items.map(item => {
