@@ -22,7 +22,7 @@ type Metrics = { cpu: CpuTicks & { cores?: CoreTicks[] }; memory: MemoryUsage };
 type CoreUsage = { threads: number[]; load: Sample };
 type PiePart = { label: string; amount: number; color: string; description?: string };
 type DiskIo = { device: string; read: number; written: number; time: number };
-type DiskMetrics = { volumes: { path: string; source: string; filesystem: string }[]; usage: Record<string, Usage | null>;
+type DiskMetrics = { disks: { path: string; size: number; mounts: string[] }[]; usage: Record<string, Usage | null>;
   io: Record<string, DiskIo> };
 type Probe = { ok: boolean; milliseconds?: number; status?: number; missing?: string };
 type Sample = number | null;
@@ -136,7 +136,7 @@ export function useMonitorWidgets(viewport: NativeSize, notify: (message: string
       void change(() => {
         const existing = (kind === 'cpu' || kind === 'memory') && current.current.find(item => item.kind === kind);
         if (existing) return { action: 'remove', id: existing.id };
-        const item = { id: widgetId(), kind, target: kind === 'disk' ? '/' : undefined };
+        const item = { id: widgetId(), kind };
         const position = placeWidgets([...current.current, item], viewport).get(item.id);
         return { action: 'add', item: { ...item, position } };
       });
@@ -206,7 +206,7 @@ function WidgetFrame({ item, position, viewport, raised, raise, update, remove, 
   update: ChangeMonitor; remove: () => void; children: ReactNode;
 }) {
   const { t } = useUi();
-  const title = [t(widgetTitles[item.kind]), item.target].filter(Boolean).join(' · ');
+  const title = [t(widgetTitles[item.kind]), item.kind === 'disk' ? diskDevice(item.target) : item.target].filter(Boolean).join(' · ');
   const drag = useRef<{ pointer: number; start: Position; origin: Position }>();
   const [draft, setDraft] = useState<Position>();
   function moved(event: PointerEvent<HTMLDivElement>, start: NonNullable<typeof drag.current>) {
@@ -441,26 +441,38 @@ function MemoryWidget({ history, usage }: { history: Sample[]; usage?: MemoryUsa
   </>;
 }
 
-function DiskWidget({ path, metrics, update }: { path: string; metrics?: DiskMetrics; update: ChangeMonitor }) {
+function diskDevice(target?: string) {
+  return target?.startsWith('/dev/') ? target : '';
+}
+
+function DiskWidget({ device, metrics, update }: { device: string; metrics?: DiskMetrics; update: ChangeMonitor }) {
   const { t } = useUi();
   const [rates, setRates] = useState<{ read: Sample[]; written: Sample[] }>({ read: [], written: [] });
   const previous = useRef<DiskIo>();
-  const activity = metrics?.io?.[path];
+  const activity = metrics?.io[device];
   useEffect(() => {
     const old = previous.current;
     previous.current = activity;
-    if (!old || !activity || activity.device !== old.device || activity.time <= old.time) return;
+    if (!old) return;
+    if (!activity || activity.device !== old.device || activity.read < old.read || activity.written < old.written) {
+      setRates({ read: [], written: [] });
+      return;
+    }
+    if (activity.time <= old.time) return;
     const period = activity.time - old.time;
-    setRates(value => ({ read: append(value.read, Math.max(0, activity.read - old.read) / period),
-      written: append(value.written, Math.max(0, activity.written - old.written) / period) }));
+    setRates(value => ({ read: append(value.read, (activity.read - old.read) / period),
+      written: append(value.written, (activity.written - old.written) / period) }));
   }, [activity]);
   const peak = Math.max(1024, ...rates.read.map(value => value ?? 0), ...rates.written.map(value => value ?? 0));
   const speed = (value: Sample | undefined) => value == null ? '—' : value >= 2 ** 20
     ? (value / 2 ** 20).toFixed(1) + ' MiB/s' : Math.round(value / 1024) + ' KiB/s';
-  const mounted = metrics?.volumes.find(volume => volume.path === path);
-  const usage = metrics?.usage[path];
-  const options = metrics?.volumes.map(volume => volume.path) ?? [];
-  if (!mounted) options.unshift(path);
+  const disk = metrics?.disks.find(candidate => candidate.path === device);
+  const usage = metrics?.usage[device];
+  const options = metrics?.disks.map(candidate => candidate.path) ?? [];
+  const value = device || t(options.length ? 'Выберите диск' : 'Нет доступных дисков');
+  const capacityStatus = !metrics ? '—' : device && !disk ? t('Диск недоступен') : disk && !disk.mounts.length
+    ? t('Нет смонтированных файловых систем') : usage === null ? t('Нет данных об использовании диска') : '—';
+  const details = disk && `${disk.path} · ${gib(disk.size)} ${t('ГиБ')}${disk.mounts.length ? ' · ' + disk.mounts.join(', ') : ''}`;
   const parts = usage && [
     { label: t('Занято'), amount: usage.used, color: '#2020bf' },
     { label: t('Свободно'), amount: Math.max(0, usage.total - usage.used), color: '#e567c0' },
@@ -477,11 +489,15 @@ function DiskWidget({ path, metrics, update }: { path: string; metrics?: DiskMet
     {usage && usage.total > 0 && parts ? <Frame className="disk-pie-panel">
       <MonitorPie parts={parts} total={usage.total} label={t('Занято на диске') + ' ' + Math.round(percent(usage)) + '%'}/>
       <CapacityLegend parts={parts} total={usage.total}/>
-    </Frame> : <output className="monitor-pie-empty">{metrics && (!mounted || usage === null) ? t('Диск недоступен') : '—'}</output>}
+    </Frame> : <output className="monitor-pie-empty">{capacityStatus}</output>}
     </Frame>
-    <Frame className="monitor-target disk-target" title={mounted && mounted.source + ' · ' + mounted.filesystem}>
-      <Dropdown options={options} value={path} aria-label={t('Точка монтирования')}
-        onChange={event => void update({ target: event.currentTarget.value })}/>
+    <Frame className="monitor-target disk-target" title={details}>
+      <Dropdown options={options.includes(value) ? options : [value, ...options]} value={value}
+        disabled={!options.length} aria-label={t('Блочное устройство')}
+        onChange={event => {
+          const target = event.currentTarget.value;
+          if (options.includes(target)) void update({ target });
+        }}/>
     </Frame>
   </>;
 }
@@ -490,7 +506,7 @@ export function MonitorWidgets({ layout, viewport }: { layout: ReturnType<typeof
   const { t } = useUi();
   const { items } = layout;
   const enabled = items.some(item => item.kind === 'cpu' || item.kind === 'memory');
-  const diskPaths = JSON.stringify([...new Set(items.filter(item => item.kind === 'disk').map(item => item.target || '/'))].sort());
+  const diskDevices = JSON.stringify([...new Set(items.filter(item => item.kind === 'disk').map(item => diskDevice(item.target)))].sort());
   const [raised, setRaised] = useState('');
   const [disks, setDisks] = useState<DiskMetrics>();
   const [history, setHistory] = useState<{ cpu: Sample[]; memory: Sample[] }>({ cpu: [], memory: [] });
@@ -520,20 +536,20 @@ export function MonitorWidgets({ layout, viewport }: { layout: ReturnType<typeof
     return () => { active = false; window.clearTimeout(timer); };
   }, [enabled]);
   useEffect(() => {
-    const paths: string[] = JSON.parse(diskPaths);
-    if (!paths.length) { setDisks(undefined); return; }
+    const devices: string[] = JSON.parse(diskDevices);
+    if (!devices.length) { setDisks(undefined); return; }
     let active = true;
     let timer: number | undefined;
     async function poll(delay: number) {
       try {
-        const metrics = await rpc<DiskMetrics>('system', { action: 'disk-metrics', paths });
+        const metrics = await rpc<DiskMetrics>('system', { action: 'disk-metrics', devices: devices.filter(Boolean) });
         if (active) setDisks(metrics);
       } catch { if (active) setDisks(undefined); }
       if (active) timer = window.setTimeout(() => void poll(3000), delay);
     }
     void poll(350);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [diskPaths]);
+  }, [diskDevices]);
   const positions = placeWidgets(items, viewport);
   return <aside className="monitor-widgets" aria-label={t('Виджеты рабочего стола')}>
     {items.map(item => {
@@ -542,7 +558,7 @@ export function MonitorWidgets({ layout, viewport }: { layout: ReturnType<typeof
       return <WidgetFrame key={id} item={item} position={positions.get(id)!} viewport={viewport}
         raised={raised === id} raise={() => setRaised(id)} update={update} remove={() => void layout.remove(id)}>
         {kind === 'http' || kind === 'icmp' ? <ProbeWidget kind={kind} endpoint={target ?? ''} update={update}/>
-          : kind === 'disk' ? <DiskWidget key={target} path={target || '/'} metrics={disks} update={update}/>
+          : kind === 'disk' ? <DiskWidget key={target} device={diskDevice(target)} metrics={disks} update={update}/>
           : kind === 'cpu' ? <CpuWidget cores={cores} history={history.cpu}/>
           : <MemoryWidget history={history.memory} usage={memory}/>}
       </WidgetFrame>;

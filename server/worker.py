@@ -546,7 +546,7 @@ class Session:
 
     def system(self, action, data):
         if action == 'disk-metrics':
-            return self.disks.read(data.get('paths'))
+            return self.disks.read(data.get('devices'))
         if action == 'metrics':
             memory = dict((parts[0].rstrip(':'), int(parts[1]))
                           for line in Path('/proc/meminfo').read_text().splitlines()

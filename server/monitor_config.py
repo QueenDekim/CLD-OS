@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 
+from mounts import resolve_disk_targets
 from service_config import atomic
 
 
@@ -60,17 +61,26 @@ def monitor_config(home, action, data):
             raise ValueError(INVALID)
         return {record['id']: record for record in map(widget, records)}
 
-    if action == 'list':
-        records = read()
-        return None if records is None else list(records.values())
-    if action not in ('import', 'add', 'update', 'remove'):
+    def save(result):
+        contents = json.dumps(result, ensure_ascii=True)
+        if len(contents) > FILE_LIMIT:
+            raise ValueError(INVALID)
+        atomic(path, contents, 0o600)
+        return result
+
+    if action == 'list' and not path.exists():
+        return None
+    if action not in ('list', 'import', 'add', 'update', 'remove'):
         raise ValueError(INVALID)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (directory / '.monitor-widgets.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         records = read()
-        if action == 'import' and records is not None:
-            return list(records.values())
+        if action == 'list' or (action == 'import' and records is not None):
+            if records is None:
+                return None
+            result = list(records.values())
+            return save(result) if resolve_disk_targets(result) else result
         records = records or {}
         if action in ('import', 'add'):
             additions = data.get('items') if action == 'import' else [data.get('item')]
@@ -90,8 +100,5 @@ def monitor_config(home, action, data):
         if len(records) > LIMIT:
             raise ValueError('Достигнут предел числа виджетов')
         result = list(records.values())
-        contents = json.dumps(result, ensure_ascii=True)
-        if len(contents) > FILE_LIMIT:
-            raise ValueError(INVALID)
-        atomic(path, contents, 0o600)
-        return result
+        resolve_disk_targets(result)
+        return save(result)
