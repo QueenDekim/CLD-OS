@@ -98,6 +98,7 @@ function maximizedSize(window: NativeWindow, viewport: NativeSize): NativeSize {
 function Brand() { return <span className="brand"><Icon name="start" size={36}/><span>CLD<span className="brand-slash">/</span>OS</span></span>; }
 
 function Login({ onLogin }: { onLogin: (user: Identity) => void }) {
+  useDesktopViewport(null);
   const { t } = useUi();
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState('');
