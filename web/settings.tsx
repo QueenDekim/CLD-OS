@@ -17,6 +17,7 @@ import { Icon } from './icons';
 import { DesktopDialog, ErrorAlert } from './dialog';
 import { FilePicker } from './explorer';
 import { useWindowState } from './workspace-state';
+import { taskbarHeight } from './viewport';
 import { version as sourceVersion } from '../package.json';
 
 const version = import.meta.env.VITE_CLD_VERSION || sourceVersion;
@@ -44,7 +45,7 @@ async function wallpaperPicture(file: File) {
   } finally { image.close(); }
 }
 
-export function SettingsPane({ home, instance }: { home: string; instance?: string }) {
+export function SettingsPane({ home, instance, compact }: { home: string; instance?: string; compact: boolean }) {
   const { preferences, update, t } = useUi();
   const quality = preferences.streamQuality;
   const [bitrate, setBitrate] = useState(String(quality.bitrate));
@@ -112,9 +113,10 @@ export function SettingsPane({ home, instance }: { home: string; instance?: stri
       window.dispatchEvent(new Event('cld-wallpapers'));
     } catch (error) { setProblem(errorText(error)); }
   }
-  const sections = ['Интерфейс', 'Обои', 'Стриминг', 'О программе'];
+  const sections = ['Интерфейс', 'Персонализация', 'Стриминг', 'О программе'];
+  const height = taskbarHeight(preferences.taskbarHeight, compact);
   return <Frame className="pane settings-pane tab-pane">
-    {tabReady && <Tabs className="shell-tabs" key={preferences.language} defaultActiveTab={t(tab)} aria-label={t('Разделы настроек')}
+    {tabReady && <Tabs className="shell-tabs" key={preferences.language} defaultActiveTab={t(tab === 'Обои' ? 'Персонализация' : tab)} aria-label={t('Разделы настроек')}
       onChange={name => setTab(sections.find(section => t(section) === name) ?? sections[0])}>
       <Tab title={t('Интерфейс')}><Frame className="settings-fields">
         <Fieldset legend={t('Язык интерфейса')}>
@@ -134,7 +136,17 @@ export function SettingsPane({ home, instance }: { home: string; instance?: stri
             onChange={event => update({ icons: Number(event.target.value) })}/><span>{preferences.icons}%</span>
         </Fieldset>
       </Frame></Tab>
-      <Tab title={t('Обои')}><Frame className="wallpaper-panel">
+      <Tab title={t('Персонализация')}><Frame className="wallpaper-panel">
+        <Fieldset className="taskbar-settings" legend={t('Панель задач')}>
+          <Checkbox label={t('Только значки')} checked={preferences.taskbarIconsOnly}
+            onChange={event => update({ taskbarIconsOnly: event.currentTarget.checked })}/>
+          <Frame className="taskbar-height-setting">
+            <label htmlFor="taskbar-height">{t('Высота панели задач')}</label>
+            <Range id="taskbar-height" value={height} min={28} max={64}
+              onChange={event => update({ taskbarHeight: Number(event.currentTarget.value) })}/>
+            <span>{height} {t('пикс.')}</span>
+          </Frame>
+        </Fieldset>
         <Frame className="wallpaper-gallery" aria-label={t('Обои рабочего стола')}>
           {wallpapers.map(([id, label]) => <Button key={id} className="wallpaper-choice" aria-pressed={preferences.wallpaper === id}
             active={preferences.wallpaper === id} onClick={() => update({ wallpaper: id })}>

@@ -10,6 +10,8 @@ export type Preferences = {
   wallpaper: 'default' | 'teal' | 'navy' | 'custom'; picture: string; wallpaperId?: string; explorer: 'icons' | 'details';
   streamDebug: boolean;
   streamQuality: StreamQuality;
+  taskbarIconsOnly: boolean;
+  taskbarHeight: number | null;
   widgets: { cpu: boolean; memory: boolean; disk: boolean; http: boolean; icmp: boolean };
   probes: { http: string; icmp: string };
 };
@@ -17,6 +19,7 @@ export type Preferences = {
 export const defaults: Preferences = {
   language: 'ru', theme: 'light', text: 100, icons: 100, wallpaper: 'default', picture: '', explorer: 'icons', streamDebug: false,
   streamQuality: { fps: 30, depth: 24, bitrate: 6000, adaptive: false },
+  taskbarIconsOnly: false, taskbarHeight: null,
   widgets: { cpu: false, memory: false, disk: false, http: false, icmp: false },
   probes: { http: '', icmp: '' },
 };
@@ -31,6 +34,9 @@ function read(key: string): Preferences {
       probes: { ...defaults.probes, ...(typeof saved.probeTarget === 'string'
         ? { [saved.probeType === 'icmp' ? 'icmp' : 'http']: saved.probeTarget } : {}), ...saved.probes },
       streamQuality: { ...defaults.streamQuality, ...saved.streamQuality },
+      taskbarIconsOnly: saved.taskbarIconsOnly === true,
+      taskbarHeight: typeof saved.taskbarHeight === 'number' && Number.isFinite(saved.taskbarHeight)
+        ? Math.max(28, Math.min(64, Math.round(saved.taskbarHeight))) : null,
       text: Math.max(85, Math.min(135, Number(saved.text) || 100)), icons: Math.max(70, Math.min(150, Number(saved.icons) || 100)) };
   } catch { return defaults; }
 }

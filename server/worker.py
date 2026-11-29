@@ -740,8 +740,8 @@ class Session:
             return encode(result) if isinstance(result, bytes) else result
         if operation == 'library':
             return library(self.home, action, data)
-        if operation == 'desktop-shortcuts':
-            return desktop_shortcuts(self.home, action, data)
+        if operation in ('desktop-shortcuts', 'taskbar-pins'):
+            return desktop_shortcuts(self.home, action, data, operation)
         if operation == 'monitor-widgets':
             return monitor_config(self.home, action, data)
         if operation == 'wallpapers':

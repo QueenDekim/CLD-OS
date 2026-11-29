@@ -12,13 +12,16 @@ export function visibleHeight() {
   return Math.max(1, Math.floor(height));
 }
 
-function desktopViewport(height: number, compact: boolean): DesktopViewport {
-  const taskbar = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--taskbar-height'), 10) || 28;
-  return { width: innerWidth, height: Math.max(1, height - taskbar), compact };
+export function taskbarHeight(height: number | null, compact: boolean) {
+  return height ?? (compact ? 36 : 28);
 }
 
-export function useDesktopViewport(): DesktopViewport {
-  const [viewport, setViewport] = useState(() => desktopViewport(visibleHeight(), isCompactViewport()));
+function desktopViewport(height: number, compact: boolean, panelHeight: number | null): DesktopViewport {
+  return { width: innerWidth, height: Math.max(1, height - taskbarHeight(panelHeight, compact)), compact };
+}
+
+export function useDesktopViewport(panelHeight: number | null): DesktopViewport {
+  const [viewport, setViewport] = useState(() => desktopViewport(visibleHeight(), isCompactViewport(), panelHeight));
   useLayoutEffect(() => {
     const media = matchMedia(compactQuery);
     const root = document.documentElement;
@@ -26,7 +29,8 @@ export function useDesktopViewport(): DesktopViewport {
       const height = visibleHeight();
       root.style.setProperty('--viewport-height', `${height}px`);
       root.style.setProperty('--viewport-bottom', `${Math.max(0, innerHeight - height)}px`);
-      const next = desktopViewport(height, media.matches);
+      root.style.setProperty('--taskbar-height', `${taskbarHeight(panelHeight, media.matches)}px`);
+      const next = desktopViewport(height, media.matches, panelHeight);
       setViewport(previous => previous.width === next.width && previous.height === next.height && previous.compact === next.compact
         ? previous : next);
     };
@@ -38,7 +42,8 @@ export function useDesktopViewport(): DesktopViewport {
       removeEventListener('resize', update);
       window.visualViewport?.removeEventListener('resize', update);
       media.removeEventListener('change', update);
+      root.style.removeProperty('--taskbar-height');
     };
-  }, []);
+  }, [panelHeight]);
   return viewport;
 }

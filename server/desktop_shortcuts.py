@@ -8,6 +8,13 @@ import tempfile
 from urllib.parse import urlsplit
 
 
+TASKBAR_DEFAULTS = [
+    {'kind': 'program', 'target': 'shell:files', 'label': 'Проводник'},
+    {'kind': 'program', 'target': 'shell:apps', 'label': 'Программы'},
+    {'kind': 'program', 'target': 'shell:terminal', 'label': 'Терминал'},
+]
+
+
 def shortcut_id(entry):
     return f"shortcut:{entry['kind']}:{entry['target']}"
 
@@ -27,16 +34,17 @@ def validate(entry):
     return {'kind': kind, 'target': target, 'label': label}
 
 
-def desktop_shortcuts(home, action, data):
+def desktop_shortcuts(home, action, data, surface='desktop-shortcuts'):
     directory = Path(home) / '.local/share/cld-os'
-    path = directory / 'desktop-shortcuts.json'
+    path = directory / f'{surface}.json'
+    pinned = surface == 'taskbar-pins'
 
     def read():
         try:
             with path.open(encoding='utf-8') as source:
                 entries = json.load(source)
         except FileNotFoundError:
-            return {}
+            return {shortcut_id(entry): entry for entry in TASKBAR_DEFAULTS} if pinned else {}
         if not isinstance(entries, list):
             raise ValueError('Некорректный файл ярлыков')
         return {shortcut_id(entry): entry for entry in map(validate, entries)}
@@ -45,6 +53,8 @@ def desktop_shortcuts(home, action, data):
         return list(read().values())
     if action == 'add' and isinstance(data.get('entries'), list):
         additions = [validate(entry) for entry in data['entries']]
+        if pinned and any(entry['kind'] != 'program' for entry in additions):
+            raise ValueError('На панели задач можно закреплять программы')
     elif action == 'remove':
         ids = data.get('ids', [data.get('id')])
         if not isinstance(ids, list) or len(ids) > 2048 or any(not isinstance(key, str) for key in ids):
@@ -53,7 +63,7 @@ def desktop_shortcuts(home, action, data):
         raise ValueError('Неизвестное действие с ярлыками')
 
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (directory / '.desktop-shortcuts.lock').open('a') as lock:
+    with (directory / f'.{surface}.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         records = read()
         created = []
@@ -67,7 +77,7 @@ def desktop_shortcuts(home, action, data):
             for key in ids:
                 records.pop(key, None)
         items = list(records.values())
-        descriptor, temporary = tempfile.mkstemp(prefix='.desktop-shortcuts-', dir=directory)
+        descriptor, temporary = tempfile.mkstemp(prefix=f'.{surface}-', dir=directory)
         try:
             with os.fdopen(descriptor, 'w', encoding='utf-8') as destination:
                 json.dump(items, destination, ensure_ascii=True)

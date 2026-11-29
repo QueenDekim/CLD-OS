@@ -11,12 +11,14 @@ import type { ShortcutTarget } from './desktop-shortcuts';
 
 type Cell = { column: number; row: number };
 type Position = { x: number; y: number };
-type Shortcut = { id: string; label: string; icon: IconName; artwork?: string; open: () => void; context: (x: number, y: number) => void };
+type Shortcut = { id: string; label: string; icon: IconName; artwork?: string; pin?: ShortcutTarget;
+  open: () => void; context: (x: number, y: number) => void };
 const occupied = (a: Cell, b: Cell) => a.column === b.column && a.row === b.row;
 
-export function DesktopIcons({ items, viewport, account, onDropShortcuts, onDelete }: {
+export function DesktopIcons({ items, viewport, account, onDropShortcuts, onDelete, onPin }: {
   items: Shortcut[]; viewport: DesktopViewport; account: string; onDropShortcuts: (targets: ShortcutTarget[]) => Promise<string[]>;
   onDelete: (ids: string[]) => void;
+  onPin: (entries: ShortcutTarget[]) => void;
 }) {
   const { t } = useUi();
   const key = `cld-icons:${account}`;
@@ -153,7 +155,10 @@ export function DesktopIcons({ items, viewport, account, onDropShortcuts, onDele
         }} onPointerUp={event => {
           const drag = motion.current;
           if (!drag || drag.id !== item.id || !drag.moved) return;
-          moveGroup(drag.ids, { x: event.clientX - drag.start.x, y: event.clientY - drag.start.y });
+          const pins = items.flatMap(icon => icon.pin && drag.ids.includes(icon.id) ? [icon.pin] : []);
+          const hit = document.elementFromPoint(event.clientX, event.clientY)?.closest('.desktop-taskbar, .shell-taskbar');
+          if (hit && pins.length) onPin(pins);
+          else moveGroup(drag.ids, { x: event.clientX - drag.start.x, y: event.clientY - drag.start.y });
           suppressClick.current = item.id;
           lastDrag.current = performance.now();
         }} onLostPointerCapture={() => { motion.current = undefined; float(undefined); }}>

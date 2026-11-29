@@ -228,11 +228,32 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .power button { align-self: flex-end; }
 .desktop .shell-taskbar { z-index: 100000; height: var(--taskbar-height); bottom: var(--viewport-bottom); }
 .shell-taskbar > :has(> .desktop-start-menu) { bottom: var(--taskbar-height); }
-.shell-taskbar > :nth-last-child(2) { flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none;
-  margin-right: var(--tray-space, 0px); }
-.shell-taskbar > :nth-last-child(2) > button { min-width: 105px; flex: 0 1 auto; }
+.shell-taskbar > :nth-last-child(2) { flex: 1; min-width: 0; overflow: clip; margin-right: var(--tray-space, 0px); }
 .shell-taskbar > :last-child { flex-shrink: 0; }
 .shell-taskbar > button:first-child { flex-shrink: 0; font-weight: bold; }
+.taskbar-buttons { display: flex; align-items: stretch; gap: 2px; width: 100%; min-width: 0; overflow: clip; }
+.taskbar-buttons > button { min-height: 0; max-width: 170px; height: 100%; }
+.taskbar-app { position: relative; flex: 0 1 170px; display: flex; align-items: center; justify-content: flex-start;
+  gap: 4px; padding: 0 6px; text-align: left; overflow: hidden; }
+.taskbar-icon-only { flex: 0 0 auto; justify-content: center; padding: 0; }
+.taskbar-label, .taskbar-preview-title > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.taskbar-count { flex-shrink: 0; margin-left: auto; font-size: 10px; font-weight: bold; }
+.taskbar-icon-only .taskbar-count { position: absolute; top: 1px; right: 2px; padding-inline: 1px;
+  background: var(--r95-color-headerBackground); color: var(--r95-color-headerText); line-height: 1; }
+.taskbar-running { position: absolute; bottom: 2px; left: 50%; transform: translateX(-50%); width: 10px; height: 2px;
+  background: var(--r95-color-headerBackground); pointer-events: none; }
+.taskbar-overflow { flex: 0 0 auto; font-weight: bold; }
+.taskbar-popup { position: fixed; left: 2px; bottom: calc(var(--viewport-bottom) + var(--taskbar-height) + 2px); z-index: 100020;
+  padding: 4px; max-width: calc(100vw - 4px); max-height: calc(var(--viewport-height) - var(--taskbar-height) - 6px);
+  overflow: auto; overscroll-behavior: contain; background: var(--r95-color-material); color: var(--r95-color-materialText); }
+.taskbar-previews { display: flex; flex-wrap: wrap; gap: 4px; width: max-content; max-width: min(860px, calc(100vw - 12px)); }
+.taskbar-previews .taskbar-preview { display: grid; justify-items: stretch; grid-template-rows: auto 98px; width: clamp(116px, 38vw, 202px);
+  padding: 4px; gap: 4px; text-align: left; }
+.taskbar-preview-title { display: flex; gap: 4px; align-items: center; min-width: 0; }
+.taskbar-preview-image { display: grid; place-items: center; overflow: hidden; box-shadow: var(--r95-shadow-in);
+  background: var(--r95-color-material); }
+.taskbar-preview-image img:not(.desktop-artwork) { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.taskbar-preview-image .desktop-artwork { width: 32px; height: 32px; }
 .desktop-start-menu { display: flex; min-width: min(235px, calc(100vw - 6px)); max-width: calc(100vw - 6px);
   padding: 3px; max-height: calc(var(--viewport-height) - var(--taskbar-height) - 5px); }
 .start-os { writing-mode: vertical-rl; transform: rotate(180deg); font-weight: bold; letter-spacing: .06em;
@@ -243,7 +264,8 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
   color: var(--r95-color-materialText); text-align: left; }
 .start-profile-name { min-width: 0; max-width: min(215px, calc(100vw - 120px)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .desktop-start-list { box-shadow: none; }
-.taskbar-tray { position: fixed; bottom: calc(var(--viewport-bottom) + 2px); z-index: 100001; display: flex; gap: 2px; min-width: 0; align-items: center;
+.taskbar-tray { position: fixed; bottom: calc(var(--viewport-bottom) + 2px); height: calc(var(--taskbar-height) - 4px);
+  z-index: 100001; display: flex; gap: 2px; min-width: 0; align-items: center;
   background-color: var(--r95-color-material); }
 .tray-controls { display: flex; align-items: center; gap: 2px; }
 .toast { position: fixed; z-index: 100010; bottom: calc(var(--viewport-bottom) + var(--taskbar-height) + 24px); right: 9px; display: flex; gap: 10px; align-items: center;
@@ -271,9 +293,6 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
   .desktop-icon .desktop-icon-label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
     white-space: normal; overflow-wrap: anywhere; line-height: 1.05; }
   .caption-controls button { min-width: 24px; width: 24px; height: 24px; }
-  .shell-taskbar > :nth-last-child(2) { touch-action: pan-x; }
-  .shell-taskbar > :nth-last-child(2) > button { min-width: 64px; width: 96px; flex: 0 0 auto; }
-  .taskbar-tray { height: calc(var(--taskbar-height) - 4px); }
   .tray-toggle { height: 100%; }
   .tray-controls { position: fixed; right: 4px; bottom: calc(var(--viewport-bottom) + var(--taskbar-height));
     flex-wrap: wrap; max-width: calc(100vw - 8px); max-height: calc(var(--viewport-height) - var(--taskbar-height) - 4px);
@@ -327,6 +346,10 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .settings-scale span { margin-left: .6em; white-space: nowrap; }
 .wallpaper-drop { margin-top: 6px; padding: 14px 8px; }
 .wallpaper-panel { padding: 5px; }
+.settings-pane .taskbar-settings { margin-bottom: 8px; }
+.taskbar-height-setting { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.taskbar-height-setting input { flex: 1 1 90px; min-width: 60px; }
+.taskbar-height-setting > span { min-width: 44px; white-space: nowrap; }
 .settings-about { padding-inline: 5px; line-height: 1.5; }
 .settings-about-logo { display: block; margin-bottom: 4px; }
 .settings-about-version { display: block; margin-bottom: 6px; }

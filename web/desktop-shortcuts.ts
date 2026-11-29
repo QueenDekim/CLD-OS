@@ -22,12 +22,14 @@ export function draggedShortcuts(transfer: DataTransfer) {
   catch { return []; }
 }
 
-export function useDesktopShortcuts(account: string, onError: (message: string) => void) {
+export function useDesktopShortcuts(account: string, onError: (message: string) => void,
+  surface: 'desktop-shortcuts' | 'taskbar-pins' = 'desktop-shortcuts') {
   const key = `cld-shortcuts:${account}`;
   const readLegacy = useCallback(() => {
+    if (surface !== 'desktop-shortcuts') return [];
     try { return targets(JSON.parse(localStorage.getItem(key) || '[]')); }
     catch { return []; }
-  }, [key]);
+  }, [key, surface]);
   const [items, setItems] = useState(readLegacy);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const active = useRef(true);
@@ -46,11 +48,11 @@ export function useDesktopShortcuts(account: string, onError: (message: string) 
     const refresh = () => void enqueue(async () => {
       const legacy = readLegacy();
       if (legacy.length) {
-        const result = await rpc<Result>('desktop-shortcuts', { action: 'add', entries: legacy });
+        const result = await rpc<Result>(surface, { action: 'add', entries: legacy });
         try { localStorage.removeItem(key); } catch { /* The profile already contains the shortcuts. */ }
         if (active.current) setItems(result.items);
       } else {
-        const result = await rpc<ShortcutTarget[]>('desktop-shortcuts', { action: 'list' });
+        const result = await rpc<ShortcutTarget[]>(surface, { action: 'list' });
         if (active.current) setItems(result);
       }
     }).catch(error => { if (active.current) onError(errorText(error)); });
@@ -65,11 +67,11 @@ export function useDesktopShortcuts(account: string, onError: (message: string) 
       document.removeEventListener('visibilitychange', refreshVisible);
       window.removeEventListener('cld-shortcuts-updated', refresh);
     };
-  }, [enqueue, key, onError, readLegacy]);
+  }, [enqueue, key, onError, readLegacy, surface]);
 
   async function update(data: { action: 'add'; entries: ShortcutTarget[] } | { action: 'remove'; ids: string[] }) {
     return enqueue(async () => {
-      const result = await rpc<Result>('desktop-shortcuts', data);
+      const result = await rpc<Result>(surface, data);
       if (active.current) setItems(result.items);
       return result.created;
     });

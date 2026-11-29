@@ -26,7 +26,7 @@ The package version follows `<major>.<minor>.<patch>-<short Git SHA>`. [Building
 
 Each Linux account has a server-side workspace. Reloading or closing a browser tab leaves native applications and terminals running. Signing in as the same account from another device reconnects to the same workspace and restores open windows, their layout, and state reported by integrated WebGUI apps. **Start → Shut Down** ends the workspace. Restarting the CLD/OS broker or the host also ends running workspaces.
 
-Window positions and desktop shortcuts are saved with the Linux account. The shortcut grid, theme, language, scaling, and Explorer view are browser preferences. The broker requests a systemd-logind idle inhibitor while a workspace is active.
+Window positions, desktop shortcuts, and taskbar pins are saved with the Linux account. The shortcut grid, theme, language, scaling, Explorer view, and taskbar appearance are browser preferences. The broker requests a systemd-logind idle inhibitor while a workspace is active.
 
 Click the account name or avatar in **Start** to open the profile. CLD/OS uses the Linux account's name and avatar by default. A custom display name and avatar are saved to the account's WebGUI profile. The **Password** tab changes the Linux password using the host's password policy and requires the current password.
 
@@ -71,6 +71,8 @@ Explorer provides a directory tree and persistent icon or details view. It suppo
 Open Explorer again or choose **Open in a new window** from a folder's context menu. Each Explorer window keeps its own directory and navigation history. Drag files or folders between Explorer windows to move them. Hold **Ctrl** to copy them, or use the shared Cut, Copy, and Paste commands. Web apps also open in separate windows and keep their own state.
 
 Create shortcuts to apps, files, or folders by dragging to the desktop or using the relevant context menu. Shortcuts and entries in **Programs** open with a double-click. Drag selected desktop icons together and drop them onto the grid. **Delete** prompts for confirmation. Accessible mounts under `/media`, `/run/media`, and `/mnt` appear on the desktop.
+
+The taskbar groups windows by application. Hover over a group or click it to choose a window. The **…** button lists groups that do not fit. Drag an application from **Programs** or an application shortcut from the desktop onto the taskbar to pin it. Explorer, Programs, and Terminal are pinned by default. The desktop includes an App Store shortcut. Change the taskbar height and choose icon-only buttons in **WebGUI Settings → Personalization**.
 
 The XDG FileChooser portal opens the WebGUI Explorer for compatible file dialogs. Qt applications can use the corresponding `qt5-xdgdesktopportal-platformtheme` or `qt6-xdgdesktopportal-platformtheme` package. Applications with their own file browsers display those dialogs in their native windows.
 

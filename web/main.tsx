@@ -16,6 +16,7 @@ import { Applications, NativePane, OpenWithDialog, PowerPane, RunPane, SystemPan
 import { FilePicker, Files } from './explorer';
 import type { Chooser, ExplorerClipboard } from './explorer';
 import { DesktopTaskbar } from './taskbar';
+import type { TaskGroup } from './taskbar';
 import { useDesktopViewport } from './viewport';
 import type { DesktopViewport } from './viewport';
 import { DesktopIcons } from './desktop-icons';
@@ -44,6 +45,7 @@ const shortcuts = {
   store: ['Магазин приложений', 'store'],
 } as const;
 type Shortcut = keyof typeof shortcuts;
+const shellPin = (key: Shortcut): ShortcutTarget => ({ kind: 'program', target: `shell:${key}`, label: shortcuts[key][0] });
 type WindowPosition = { x: number; y: number };
 type WindowPositions = Record<string, WindowPosition>;
 type WindowLayout = { saved: WindowPositions; live: Record<string, { key: string; slot: number; position: WindowPosition }> };
@@ -55,7 +57,8 @@ type DesktopWindow = {
   id: string; title: string; icon: IconName; app: Shortcut | 'native' | 'web' | 'starting';
   x: number; y: number; z: number; positionGroup: string; positionSlot: number; hidden?: boolean; maximized?: boolean;
   native?: NativeWindow; terminal?: string; url?: string; restore?: NativeSize;
-  frameSize?: NativeSize; shellSize?: NativeSize; artwork?: string; store?: boolean; playback?: DefaultPlayback; location?: { path: string };
+  frameSize?: NativeSize; shellSize?: NativeSize; artwork?: string; launchApp?: string; store?: boolean; playback?: DefaultPlayback;
+  location?: { path: string };
   runtime?: string;
 };
 type OpenWindow = Pick<DesktopWindow, 'app' | 'x' | 'y' | 'z' | 'hidden' | 'maximized' | 'restore' | 'shellSize' | 'playback' | 'location' | 'runtime'>;
@@ -242,10 +245,11 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
   </RetroFrame>;
 }
 
-function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
-  user: Identity; signOut: () => void; initialLayout: WindowLayout; initialSession: SessionLayout; viewport: DesktopViewport;
+function Desktop({ user, signOut, initialLayout, initialSession }: {
+  user: Identity; signOut: () => void; initialLayout: WindowLayout; initialSession: SessionLayout;
 }) {
   const { t, update, preferences } = useUi();
+  const viewport = useDesktopViewport(preferences.taskbarHeight);
   const account = `${user.host}:${user.username}`;
   const [profile, setProfile] = useState({ displayName: user.displayName || user.username,
     avatar: user.avatar ?? null, customAvatar: !!user.customAvatar });
@@ -267,6 +271,7 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
   const [mounts, setMounts] = useState<MountedMedia[]>([]);
   const [notice, notify] = useState('');
   const desktopShortcuts = useDesktopShortcuts(account, notify);
+  const taskbarPins = useDesktopShortcuts(account, notify, 'taskbar-pins');
   const monitors = useMonitorWidgets(viewport, notify);
   const [context, setContext] = useState<MenuState>();
   const closeContext = useCallback(() => setContext(undefined), []);
@@ -460,8 +465,9 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
           const seen = new Set(retained.map(win => win.native?.id));
           for (const native of nativeWindows) {
             if (seen.has(native.id) || requestedClose.current.has(native.id)) continue;
-            const win: DesktopWindow = { ...makeWindow(retained, `native-${native.id}`, native.title, 'application', 'native', nativePositionGroup(native)), native };
             const start = current.find(item => item.id === `starting-${launchAssignments.get(native.id)}`);
+            const win: DesktopWindow = { ...makeWindow(retained, `native-${native.id}`, native.title, 'application', 'native', nativePositionGroup(native)),
+              native, launchApp: start?.launchApp };
             const saved = positions.current[positionKey(win.positionGroup, win.positionSlot)];
             const open = first ? restoreWindow(win) : start ? { ...win, ...(saved ? {} : { x: start.x, y: start.y }), z: start.z, hidden: start.hidden,
               artwork: start.artwork, icon: start.icon } : win;
@@ -587,7 +593,7 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
     const launchId = crypto.randomUUID().replaceAll('-', '');
     const id = `starting-${launchId}`;
     pendingLaunches.current.add(launchId);
-    setWindows(current => [...current, { ...makeWindow(current, id, title, icon, 'starting'), artwork }]);
+    setWindows(current => [...current, { ...makeWindow(current, id, title, icon, 'starting'), artwork, launchApp: data.id }]);
     try {
       const result = await rpc<{ passwordRequired?: boolean; chooseApplication?: boolean } | null>('launch', { ...data, launchId, password });
       if (result?.chooseApplication && data.path) {
@@ -662,6 +668,14 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
       else notify('Программа ярлыка недоступна');
     } catch (error) { notify(errorText(error)); }
   }
+  async function openPin(shortcut: ShortcutTarget) {
+    const key = shortcut.target.startsWith('shell:') ? shortcut.target.slice(6) : '';
+    if (key && Object.hasOwn(shortcuts, key)) { await open(key as Shortcut); return; }
+    await openShortcut(shortcut);
+  }
+  function pinPrograms(entries: ShortcutTarget[]) {
+    void taskbarPins.add(entries).catch(error => notify(errorText(error)));
+  }
   function createWebShortcut() {
     let name = '';
     setDialog({ title: 'Ярлык веб-приложения', label: 'HTTPS-адрес', initial: 'https://', confirmText: 'Создать',
@@ -693,11 +707,13 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
   }
   const customIcons = desktopShortcuts.items.map(shortcut => {
     const id = shortcutId(shortcut);
-    const app = shortcut.kind === 'program' ? apps.find(app => app.id === shortcut.target) : undefined;
+    const app = shortcut.kind === 'program' ? apps.find(app => app.id === shortcut.target) :
+      shortcut.kind === 'web' ? apps.find(app => app.url === shortcut.target) : undefined;
     const label = app?.name ?? shortcut.label;
     const icon = shortcut.kind === 'web' ? 'network' : shortcut.kind !== 'program'
       ? fileIcon(shortcut.target, shortcut.kind === 'folder') : applicationIcon(app ?? { id: shortcut.target, terminal: false });
     return { id, label, artwork: app?.icon, icon,
+      pin: app ? { kind: 'program' as const, label: app.name, target: app.id } : undefined,
       open: () => void openShortcut(shortcut), context: (x: number, y: number) => setContext({ x, y, title: label, commands: [
         { label: 'Открыть', icon: <Icon name={icon} source={app?.icon} size={16}/>, action: () => void openShortcut(shortcut) },
         ...(shortcut.kind === 'file' ? [{ label: 'Открыть с помощью…', icon: <Icon name="apps" size={16}/>,
@@ -709,20 +725,91 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
       ] }) };
   });
 
-  function artwork(item: DesktopWindow) {
-    if (item.native?.icon || item.artwork) return item.native?.icon || item.artwork;
-    const identities = item.native?.wmClass.map(name => name.toLowerCase());
-    return identities && apps.find(app => identities.includes(app.id.replace(/\.desktop$/, '').toLowerCase()) ||
-      (app.wmClass && identities.includes(app.wmClass.split('/').at(-1)!.toLowerCase())))?.icon;
+  const byAppId = new Map(apps.map(app => [app.id, app]));
+  const byWindowClass = new Map<string, InstalledApp>();
+  for (const app of apps) {
+    for (const identity of [app.id.replace(/\.desktop$/, ''), app.wmClass?.split('/').at(-1)]) {
+      const key = identity?.toLowerCase();
+      if (key && !byWindowClass.has(key)) byWindowClass.set(key, app);
+    }
   }
-  function windowMenu(item: DesktopWindow, x: number, y: number) {
-    setContext({ x, y, title: item.title, commands: [
+  function windowApp(item: DesktopWindow) {
+    const known = item.launchApp ?? (item.app === 'web' ? windowGroup(item.id).slice(4) : undefined);
+    const app = known && byAppId.get(known);
+    if (app) return app;
+    for (const name of [...(item.native?.wmClass ?? [])].reverse()) {
+      const match = byWindowClass.get(name.toLowerCase());
+      if (match) return match;
+    }
+  }
+  function artwork(item: DesktopWindow) {
+    return item.native?.icon || item.artwork || windowApp(item)?.icon;
+  }
+  function windowCommands(item: DesktopWindow): MenuState['commands'] {
+    return [
       { label: 'Восстановить', action: () => item.maximized ? control(item, 'maximize') : focus(item.id), disabled: !item.hidden && !item.maximized },
       { label: 'Свернуть', action: () => control(item, 'minimize'), disabled: item.hidden },
       { label: 'Развернуть', action: () => control(item, 'maximize'), disabled: item.maximized || !canResizeWindow(item) },
       { label: 'Сбросить положение и размер окна', icon: <Icon name="refresh" size={16}/>, action: () => resetWindow(item) },
       'divider', { label: 'Закрыть', action: () => control(item, 'close') },
-    ] });
+    ];
+  }
+  function windowMenu(item: DesktopWindow, x: number, y: number) {
+    setContext({ x, y, title: item.title, commands: windowCommands(item) });
+  }
+  function taskbarMenu(group: TaskGroup, x: number, y: number, windowId?: string) {
+    const shortcut = group.shortcut;
+    const members = group.windows.filter(task => !windowId || task.id === windowId);
+    const commands = members.flatMap(task => {
+      const item = windows.find(win => win.id === task.id);
+      if (!item) return [];
+      return members.length === 1 ? windowCommands(item) : [{ label: task.title, icon: task.image, children: windowCommands(item) }];
+    });
+    if (shortcut) {
+      if (commands.length) commands.push('divider');
+      commands.push({ label: group.windows.length ? 'Открыть новое окно' : 'Открыть', icon: group.image, action: group.launch },
+        { label: group.pinned ? 'Открепить от панели задач' : 'Закрепить на панели задач',
+          icon: <Icon name="shortcut" size={16}/>, action: () => {
+            if (group.pinned) void taskbarPins.remove([shortcutId(shortcut)]).catch(error => notify(errorText(error)));
+            else pinPrograms([shortcut]);
+          } });
+    }
+    if (commands.length) setContext({ x, y, title: group.title, commands });
+  }
+  const taskGroups = new Map<string, TaskGroup>();
+  function launcher(shortcut: ShortcutTarget, pinned = false): TaskGroup {
+    const key = shortcut.target.startsWith('shell:') ? shortcut.target.slice(6) as Shortcut : undefined;
+    const shell = key && Object.hasOwn(shortcuts, key) ? shortcuts[key] : undefined;
+    const app = byAppId.get(shortcut.target);
+    return { id: shortcutId(shortcut), title: shell ? t(shell[0]) : app?.name ?? shortcut.label,
+      image: <Icon name={shell?.[1] ?? (app ? applicationIcon(app) : 'application')} source={app?.icon} size={16}/>,
+      pinned, shortcut, launch: () => void openPin(shortcut), windows: [] };
+  }
+  for (const pin of taskbarPins.items) {
+    const group = launcher(pin, true);
+    taskGroups.set(group.id, group);
+  }
+  const nativeWindows = new Map(windows.flatMap(item => item.native ? [[item.native.id, item] as const] : []));
+  for (const item of windows) {
+    const related = nativeWindows.get(item.native?.transientFor ?? -1);
+    const identity = related ?? item;
+    const app = windowApp(identity);
+    const title = item.native ? item.title : t(item.title);
+    const folder = item.app === 'files' && item.location?.path;
+    const taskTitle = folder ? `${folder.split('/').filter(Boolean).at(-1) ?? '/'} — ${title}` : title;
+    const image = <Icon name={item.icon} source={artwork(item)} size={16}/>;
+    const target = app ? { kind: 'program' as const, target: app.id, label: app.name } :
+      item.app !== 'native' && item.app !== 'starting' && item.app !== 'web' ? shellPin(item.app) : undefined;
+    const wmClass = identity.native?.wmClass.filter(Boolean).at(-1);
+    const id = target ? shortcutId(target) : identity.app === 'web' ? windowGroup(identity.id) :
+      wmClass ? `native:${wmClass.toLowerCase()}` : identity.native?.pid ? `native:pid:${identity.native.pid}` : identity.id;
+    let group = taskGroups.get(id);
+    if (!group) {
+      group = target ? launcher(target) : { id, title: wmClass || title, image, windows: [] };
+      if (group.shortcut && app && !app.icon && artwork(item)) group.image = image;
+      taskGroups.set(id, group);
+    }
+    group.windows.push({ id: item.id, title: taskTitle, image });
   }
   function resetWindow(item: DesktopWindow) {
     const frame = document.getElementById(`cld-window-${item.id}`);
@@ -780,9 +867,9 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
       ] });
     }}>
     <div className="desktop-brand" aria-hidden="true"><Brand/></div>
-    <DesktopIcons account={account} viewport={viewport} onDropShortcuts={addShortcuts} onDelete={removeShortcuts}
-      items={[...(['system', 'files', 'apps', 'terminal'] as const).map(key => ({ id: key, label: t(shortcuts[key][0]),
-        icon: shortcuts[key][1], open: () => void open(key),
+    <DesktopIcons account={account} viewport={viewport} onDropShortcuts={addShortcuts} onDelete={removeShortcuts} onPin={pinPrograms}
+      items={[...(['system', 'files', 'apps', 'terminal', 'store'] as const).map(key => ({ id: key, label: t(shortcuts[key][0]),
+        icon: shortcuts[key][1], pin: shellPin(key), open: () => void open(key),
         context: (x: number, y: number) => setContext({ x, y, title: shortcuts[key][0], commands: [
           { label: 'Открыть', icon: <Icon name={shortcuts[key][1]} size={16}/>, action: () => void open(key) },
         ] }),
@@ -808,7 +895,7 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
         onShortcut={target => addShortcuts([target])}/>}
       {item.app === 'terminal' && item.terminal && <TerminalPane id={item.terminal} account={`${user.host}:${user.username}`}/>}
       {item.app === 'system' && <SystemPane user={user} instance={item.runtime}/>}
-      {item.app === 'settings' && <SettingsPane home={user.home} instance={item.runtime}/>}
+      {item.app === 'settings' && <SettingsPane home={user.home} instance={item.runtime} compact={viewport.compact}/>}
       {item.app === 'starting' && <AppLoading message="Запуск программы…"/>}
       {item.app === 'service' && user.admin && <ServiceSettings/>}
       {item.app === 'store' && <StorePane launch={launch} changed={refreshApps}/>}
@@ -838,17 +925,14 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
       </RetroFrame>)}
     </RetroFrame>}
     <DesktopTaskbar user={{ ...user, ...profile }} compact={viewport.compact} editProfile={() => setEditingProfile(true)} active={top?.id}
-      tasks={windows.map(item => ({ id: item.id, title: item.native ? item.title : t(item.title), icon: item.icon,
-      source: artwork(item), image: <Icon name={item.icon} source={artwork(item)} size={16}/> }))}
+      groups={[...taskGroups.values()]} windowOrder={windows.map(item => item.id)} onPin={pinPrograms}
       shortcuts={(['apps', 'store', 'files', 'terminal', 'system', 'settings', 'service', 'run', 'power'] as const)
         .filter(key => key !== 'service' || user.admin).map(key => ({
         label: t(shortcuts[key][0]), image: <Icon name={shortcuts[key][1]} size={24}/>, action: () => void open(key),
       }))}
       restore={id => focus(id)} minimize={id => {
         const item = windows.find(window => window.id === id); if (item) control(item, 'minimize');
-      }} context={(id, x, y) => {
-        const item = windows.find(window => window.id === id); if (item) windowMenu(item, x, y);
-      }} onError={notify}/>
+      }} context={taskbarMenu} onError={notify}/>
     <ContextMenu menu={context} close={closeContext}/>
     {editingProfile && <AccountProfileDialog username={user.username} home={user.home} profile={profile}
       changed={setProfile} close={() => setEditingProfile(false)}/>}
@@ -886,7 +970,6 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
 }
 
 function App() {
-  const viewport = useDesktopViewport();
   const [user, setUser] = useState<Identity | null>();
   const [layout, setLayout] = useState<{ user: Identity; windows: WindowLayout; session: SessionLayout }>();
   const [notice, setNotice] = useState('');
@@ -913,7 +996,7 @@ function App() {
   }, [user]);
   const account = user ? `${user.host}:${user.username}` : undefined;
   return <UiProvider key={account ?? 'login'} account={account}>
-    {user && layout?.user === user ? <Desktop user={user} viewport={viewport} initialLayout={layout.windows} initialSession={layout.session} signOut={() => {
+    {user && layout?.user === user ? <Desktop user={user} initialLayout={layout.windows} initialSession={layout.session} signOut={() => {
       void request('/api/logout', {}).then(() => setUser(null), error => setNotice(errorText(error)));
     }}/> : user === null ? <Login onLogin={setUser}/> : <main className="desktop login-desktop"><Brand/></main>}
     {notice && <RetroFrame className="toast" role="alert">{notice}<Button square onClick={() => setNotice('')}>×</Button></RetroFrame>}
