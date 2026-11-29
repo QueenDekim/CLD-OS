@@ -6,7 +6,7 @@
 
 CLD/OS provides a browser desktop for Debian-based hosts and allows you to run graphical applications without installing a full graphical environment (using Wayland and XWayland).
 
-It uses the [React95](https://github.com/react95-io/React95) Win95 theme and icons for its Start menu, taskbar, Explorer, terminal, settings, and system tools. Users sign in through Linux PAM, and their applications and file operations run with their Linux UID and groups. The host can run headless using a per-account Xorg display with a virtual framebuffer.
+It uses the [React95](https://github.com/React95/React95) Win95 theme and icons for its Start menu, taskbar, Explorer, terminal, settings, and system tools. Users sign in through Linux PAM, and their applications and file operations run with their Linux UID and groups. The host can run headless using a per-account Xorg display with a virtual framebuffer.
 
 ![web-gui](docs/screenshot.png)
 
