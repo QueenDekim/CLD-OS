@@ -9,7 +9,7 @@ import { useAudioLevel } from './audio-level';
 import { useApplicationState } from './workspace-state';
 
 type Release = { id: string; name: string; description: string; version: string };
-type Catalog = { available: Release[]; installed: InstalledApp[]; origin: string };
+type Catalog = { available: Release[]; installed: InstalledApp[]; unavailable: boolean };
 const adminSections: Record<string, string> = {
   'store:samba-dc': 'samba', 'store:firewall-manager': 'firewall', 'store:mail-server': 'mail',
   'store:disk-monitor': 'disks', 'store:server-services': 'services', 'store:package-manager': 'packages',
@@ -20,6 +20,7 @@ const hiddenCatalogApps = new Set(['server-services', 'samba-dc', 'qemu-manager'
 export type MediaFile = { token: string; name: string; type: string; preparing?: boolean };
 export type DefaultPlayback = MediaFile & { path: string; manual?: boolean };
 const mediaUrl = (token: string) => `${location.origin}/api/media/${token}`;
+const playerMediaUrl = (token: string) => `${location.origin}/api/store/media/${token}`;
 
 export function supportsMedia(file: MediaFile) {
   const probe = document.createElement('video');
@@ -54,7 +55,11 @@ export function StorePane({ launch, changed }: { launch: (app: InstalledApp) => 
 
   async function refresh() {
     setBusy(true); setStatus('');
-    try { setCatalog(await request<Catalog>('/api/store')); }
+    try {
+      const result = await request<Catalog>('/api/store');
+      setCatalog(result);
+      if (result.unavailable) setStatus('Магазин приложений недоступен');
+    }
     catch (error) { setStatus(errorText(error)); }
     finally { setBusy(false); }
   }
@@ -80,7 +85,7 @@ export function StorePane({ launch, changed }: { launch: (app: InstalledApp) => 
         const installed = catalog?.installed.find(app => app.id === `store:${release.id}`);
         const update = installed?.version && newer(release.version, installed.version);
         return <Frame className="store-release" key={release.id}>
-          <Icon name={applicationIcon({ id: `store:${release.id}`, terminal: false, url: catalog?.origin })} size={32}/>
+          <Icon name={applicationIcon({ id: `store:${release.id}`, terminal: false, url: '/' })} size={32}/>
           <div><strong>{t(release.name)}</strong><div>{t(release.description)}</div><small>{t('Версия')} {release.version}
             {installed && ` · ${t('Установлена')} ${installed.version}`}</small></div>
           <Frame className="store-actions">
@@ -92,8 +97,7 @@ export function StorePane({ launch, changed }: { launch: (app: InstalledApp) => 
         </Frame>;
       })}
       {delisted.map(app => <Frame className="store-release" key={app.id}><Icon name={applicationIcon(app)} size={32}/><strong>{t(app.name)}</strong>
-        <Frame className="store-actions">{!['store:host-administration', 'store:web-shortcuts', 'store:card-games'].includes(app.id)
-          && <Button onClick={() => launch(app)}>{t('Открыть')}</Button>}
+        <Frame className="store-actions"><Button onClick={() => launch(app)}>{t('Открыть')}</Button>
           <Button disabled={busy} onClick={() => void modify('remove', app.id.slice(6))}>{t('Удалить')}</Button></Frame></Frame>)}
     </Frame>
     <Frame className="status" role="status">{t(status || (busy ? 'Загрузка…' : 'Готово'))}</Frame>
@@ -113,6 +117,11 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
   const { preferences, t } = useUi();
   const audio = useAudioLevel();
   const iframe = useRef<HTMLIFrameElement>(null);
+  const [instanceKey] = useState(() => crypto.randomUUID());
+  const [channel, setChannel] = useState<MessagePort>();
+  const [source, setSource] = useState<string>();
+  const [failed, setFailed] = useState('');
+  const [retry, setRetry] = useState(0);
   const [picker, setPicker] = useState(false);
   const [documentRequest, setDocumentRequest] = useState<DocumentRequest>();
   const pendingDocument = useRef<string>();
@@ -121,10 +130,7 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
   const [ratingId, setRatingId] = useState<string | null>();
   const current = useRef({ playback, onUnsupported });
   current.current = { playback, onUnsupported };
-  const origin = new URL(url).origin;
-  useApplicationState(iframe, origin, instance);
-  const source = new URL(url);
-  source.searchParams.set('shell', location.origin);
+  useApplicationState(iframe, 'null', instance, channel);
   const { language, theme, text, icons } = preferences;
   const rankedGame = appId === 'store:klondike' || appId === 'store:freecell';
   const editImage = appId === 'store:paint';
@@ -132,6 +138,35 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
   const doom = appId === 'store:doom';
   const usesForm = ['store:samba-dc', 'store:binary-editor', 'store:internet-radio', 'store:irc-client'].includes(appId);
   const editsDocument = editImage || binaryEditor || doom || ['store:notepad', 'store:markdown-editor', 'store:model-viewer'].includes(appId);
+
+  useEffect(() => {
+    let active = true;
+    const slug = appId.slice(6);
+    setFailed('');
+    void request<{ entry: string }>(url).then(({ entry }) => {
+      const entryUrl = new URL(entry, location.origin);
+      const path = entryUrl.pathname.split('/');
+      if (entryUrl.origin !== location.origin || path.length !== 5 || path[1] !== 'store-apps' ||
+          path[2] !== slug || !/^\d{1,6}(\.\d{1,6}){2}$/.test(path[3]) || path[4] !== 'index.html')
+        throw new Error('Не удалось открыть приложение');
+      entryUrl.searchParams.set('shell', location.origin);
+      entryUrl.hash = instanceKey;
+      if (active) setSource(entryUrl.href);
+    }).catch(error => { if (active) setFailed(errorText(error)); });
+    return () => { active = false; };
+  }, [url, appId, instanceKey, retry]);
+
+  useLayoutEffect(() => {
+    let connected: MessagePort | undefined;
+    function connect(event: MessageEvent) {
+      if (event.origin !== 'null' || event.source !== iframe.current?.contentWindow ||
+          event.data?.kind !== 'cld:connect' || event.data.key !== instanceKey || event.ports.length !== 1 || connected) return;
+      connected = event.ports[0];
+      setChannel(connected);
+    }
+    window.addEventListener('message', connect);
+    return () => { window.removeEventListener('message', connect); connected?.close(); };
+  }, [instanceKey]);
 
   useEffect(() => {
     if (!rankedGame) return;
@@ -142,8 +177,9 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
   }, [rankedGame, instance]);
 
   useLayoutEffect(() => {
+    if (!channel) return;
+    const port = channel;
     function receive(event: MessageEvent) {
-      if (event.origin !== origin || event.source !== iframe.current?.contentWindow) return;
       if (event.data?.kind === 'cld:ready') { setReady(true); sendSettings(); }
       if (visible && document.activeElement === iframe.current && event.data?.kind === 'cld:keyboard-layout') {
         const { layout } = event.data;
@@ -160,14 +196,14 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
               : Number.isSafeInteger(offset) && offset >= 0 ? { action: 'page', listing, offset } : undefined
           : typeof path === 'string' && path.length <= 4096 ? { action: 'disassemble', path } : undefined;
         if (!operation) return;
-        const reply = (result: object) => iframe.current?.contentWindow?.postMessage({ kind: 'cld:disassembly', id, ...result }, origin);
+        const reply = (result: object) => port.postMessage({ kind: 'cld:disassembly', id, ...result });
         void rpc('binary-tools', operation).then(value => reply({ value }), error => reply({ error: t(errorText(error)) }));
       }
       if (adminSections[appId] && event.data?.kind === 'cld:host-admin') {
         const { id, payload } = event.data;
         if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id) || !payload || typeof payload !== 'object') return;
         if (!visible && !['status', 'activity', 'job'].includes(payload.action)) return;
-        const reply = (result: object) => iframe.current?.contentWindow?.postMessage({ kind: 'cld:host-admin-result', id, ...result }, origin);
+        const reply = (result: object) => port.postMessage({ kind: 'cld:host-admin-result', id, ...result });
         void rpc('host-admin', { payload: { ...payload, section: adminSections[appId] } }).then(value => reply({ value }),
           error => reply({ error: t(errorText(error)) }));
       }
@@ -175,13 +211,13 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
         const { id, action, query, mime, desktopId } = event.data;
         if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id) || !['search', 'get', 'set'].includes(action)) return;
         const reply = (result: object) =>
-          iframe.current?.contentWindow?.postMessage({ kind: 'cld:associations-result', id, ...result }, origin);
+          port.postMessage({ kind: 'cld:associations-result', id, ...result });
         void rpc('associations', { action, query, mime, desktopId }).then(value => reply({ value }),
           error => reply({ error: t(errorText(error)) }));
       }
       if (appId === 'store:character-map' && event.data?.kind === 'cld:fonts') {
         const reply = (data: object, transfers: Transferable[] = []) =>
-          iframe.current?.contentWindow?.postMessage({ kind: 'cld:fonts-result', ...data }, origin, transfers);
+          port.postMessage({ kind: 'cld:fonts-result', ...data }, transfers);
         const id = event.data.id;
         if (id === undefined) void rpc('fonts', { action: 'list' }).then(fonts => reply({ fonts }), error => reply({ error: errorText(error) }));
         else if (typeof id === 'string' && /^[0-9a-f]{24}$/.test(id)) {
@@ -199,7 +235,7 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
           if (action === 'save') {
             if (typeof name !== 'string' || !name.length || name.length > 255 || /[\/\0]/.test(name) || !(contents instanceof ArrayBuffer)) return;
             if (contents.byteLength > documentLimit) {
-              iframe.current?.contentWindow?.postMessage({ kind: 'cld:document-result', id, error: t('Максимальный размер файла — 4 МиБ') }, origin);
+              port.postMessage({ kind: 'cld:document-result', id, error: t('Максимальный размер файла — 4 МиБ') });
               return;
             }
             pendingDocument.current = id;
@@ -208,39 +244,41 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
         }
       }
       const file = current.current.playback;
-      if (file && !file.manual && event.data?.kind === 'cld:media-unsupported' && event.data.url === mediaUrl(file.token)) {
+      if (file && !file.manual && event.data?.kind === 'cld:media-unsupported' && event.data.url === playerMediaUrl(file.token)) {
         current.current.onUnsupported(file);
       }
     }
     function sendSettings() {
       const player = ratingId ? { id: ratingId, name: displayName } : ratingId;
-      iframe.current?.contentWindow?.postMessage({ kind: 'cld:settings', language, theme, text, icons, audio,
-        ...(rankedGame && { player }) }, origin);
+      port.postMessage({ kind: 'cld:settings', language, theme, text, icons, audio,
+        ...(rankedGame && { player }) });
     }
-    addEventListener('message', receive);
+    port.addEventListener('message', receive);
+    port.start();
     sendSettings();
-    return () => removeEventListener('message', receive);
-  }, [origin, language, theme, text, icons, audio, visible, editsDocument, binaryEditor, appId, rankedGame, ratingId, displayName, t]);
+    return () => port.removeEventListener('message', receive);
+  }, [channel, language, theme, text, icons, audio, visible, editsDocument, binaryEditor, appId, rankedGame, ratingId, displayName, t]);
 
   useEffect(() => {
-    if (ready && playback) {
-      iframe.current?.contentWindow?.postMessage({ kind: 'cld:file',
-        url: mediaUrl(playback.token), name: playback.name, autoplay: true }, origin);
+    if (channel && ready && playback) {
+      channel.postMessage({ kind: 'cld:file', url: playerMediaUrl(playback.token), name: playback.name, autoplay: true });
     }
-  }, [origin, playback, ready]);
+  }, [channel, playback, ready]);
 
   function finishDocument(data: object, transfers: Transferable[] = []) {
     if (!documentRequest || pendingDocument.current !== documentRequest.id) return;
-    iframe.current?.contentWindow?.postMessage({ kind: 'cld:document-result', id: documentRequest.id, ...data }, origin, transfers);
+    channel?.postMessage({ kind: 'cld:document-result', id: documentRequest.id, ...data }, transfers);
     pendingDocument.current = undefined;
     setDocumentRequest(undefined);
   }
 
   return <>
-    <iframe ref={iframe} className="web-app fill" src={source.href} title={title}
-      sandbox={['allow-scripts', 'allow-same-origin', doom && 'allow-pointer-lock', usesForm && 'allow-forms',
+    {source ? <iframe ref={iframe} className="web-app fill" src={source} title={title}
+      sandbox={['allow-scripts', doom && 'allow-pointer-lock', usesForm && 'allow-forms',
         appId === 'store:network-analyzer' && 'allow-downloads'].filter(Boolean).join(' ')}
-      allow={appId === 'store:character-map' ? 'clipboard-write' : 'autoplay'} referrerPolicy="no-referrer"/>
+      allow={appId === 'store:character-map' ? 'clipboard-write *' : 'autoplay *'} referrerPolicy="no-referrer"/>
+      : <Frame className="pane"><span role="status">{t(failed || 'Загрузка…')}</span>
+        {failed && <Button onClick={() => setRetry(value => value + 1)}>{t('Повторить')}</Button>}</Frame>}
     {documentRequest && <FilePicker home={home} picker={{ id: documentRequest.id, folder: lastFolder.current,
       title: documentRequest.action === 'save' ? 'Сохранение файла' : 'Открыть файл', save: documentRequest.action === 'save',
       name: documentRequest.action === 'save' ? documentRequest.name : undefined,

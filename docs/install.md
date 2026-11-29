@@ -79,6 +79,7 @@ chmod 0600 "$password_file"
 docker run -d --name cld-os --restart unless-stopped \
   -p 127.0.0.1:18443:18443 \
   --mount type=volume,source=cld-os-home,target=/home \
+  --mount type=volume,source=cld-os-apps,target=/var/lib/cld-os/apps \
   --mount type=volume,source=cld-os-tls,target=/etc/cld-os/tls \
   --mount "type=bind,source=$password_file,target=/run/secrets/cld-os-password,readonly" \
   "$image"
@@ -100,7 +101,7 @@ To show a host folder as an external drive on the desktop, add a bind mount unde
 --mount 'type=bind,source=/srv/cld-demo,target=/media/Demo Disk'
 ```
 
-To upgrade, pull the new tag, then run `docker stop cld-os` and `docker rm cld-os`. Run the same `docker run` command with the new image, the same username, and the same named volumes. The home volume keeps files and desktop settings. The TLS volume keeps the certificate and its key. The replacement container recreates the Linux account and sets its password from the mounted file. Update that file before replacing the container if you changed the password in WebGUI.
+To upgrade, pull the new tag, then run `docker stop cld-os` and `docker rm cld-os`. Run the same `docker run` command with the new image, the same username, and the same named volumes. The home volume keeps files, desktop settings, and the account's list of installed apps. The apps volume keeps the downloaded app packages across container replacements. The TLS volume keeps the certificate and its key. The replacement container recreates the Linux account and sets its password from the mounted file. Update that file before replacing the container if you changed the password in WebGUI.
 
 ## Upgrade
 

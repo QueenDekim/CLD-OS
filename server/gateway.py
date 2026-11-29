@@ -15,6 +15,7 @@ import time
 from urllib.parse import urlsplit
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSCloseCode, WSMsgType, web
+import store_packages as packages
 from web_library import media_type
 from stream_quality import AdaptiveBitrate, StreamQuality
 from uploads import UPLOAD_CHUNK, UPLOAD_ID
@@ -28,21 +29,10 @@ ORIGINS = frozenset([ORIGIN, *(value.rstrip('/') for value in os.getenv('CLD_ADD
 SOCKET = os.getenv('CLD_SOCKET', '/run/cld-os/broker.sock')
 DIST = Path(os.getenv('CLD_DIST', '/usr/share/cld-os/web')).resolve()
 WEB_APPS = Path(os.getenv('CLD_WEB_APPS', '/etc/cld-os/web-apps.json'))
-STORE = 'https://cld-store.dekimdev.ru'
-if any(urlsplit(STORE).netloc == urlsplit(origin).netloc for origin in ORIGINS):
+if any(urlsplit(packages.STORE).netloc == urlsplit(origin).netloc for origin in ORIGINS):
     raise ValueError('The app store must use a separate HTTPS origin')
 COOKIE_AGE = 400 * 24 * 60 * 60
 SESSION_TOKEN = re.compile(r'[A-Za-z0-9_-]{43}')
-APP_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,62}')
-VERSION = re.compile(r'[0-9]{1,6}(?:\.[0-9]{1,6}){2}')
-STATEFUL_RELEASES = {'calculator': (1, 0, 1), 'character-map': (1, 0, 6), 'clock': (1, 0, 5),
-                     'notepad': (1, 0, 2), 'paint': (1, 0, 2), 'media-player': (1, 2, 4),
-                     'binary-editor': (1, 2, 0), 'doom': (1, 2, 0), 'docker-manager': (1, 2, 2),
-                     'samba-dc': (1, 2, 0), 'internet-radio': (1, 2, 0),
-                     'klondike': (1, 1, 1), 'freecell': (1, 1, 1), 'function-plotter': (1, 0, 2),
-                     'network-analyzer': (1, 2, 0), 'package-manager': (1, 2, 0),
-                     'disk-monitor': (1, 2, 0), 'configuration-editor': (1, 3, 0)}
-RETIRED_APPS = {'store:host-administration', 'store:web-shortcuts', 'store:card-games'}
 
 
 @dataclass
@@ -53,8 +43,7 @@ class Session:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     streams: set = field(default_factory=set)
     subscriptions: int = 0
-    store_retry: float = 0
-    store_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    shared_media: dict = field(default_factory=dict)
     probes: dict = field(default_factory=dict)
     probe_slots: dict = field(default_factory=lambda: {kind: asyncio.Semaphore(4) for kind in ('http', 'icmp')})
 
@@ -104,11 +93,14 @@ async def security(request, handler):
 async def headers(request, response):
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['Referrer-Policy'] = 'no-referrer'
+    if request.path.startswith('/store-apps/'):
+        app_headers(request, response)
+        return
     response.headers['Content-Security-Policy'] = (
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: blob:; connect-src 'self' " + ' '.join(
             origin.replace('https:', 'wss:').replace('http:', 'ws:') for origin in sorted(ORIGINS)) +
-        "; font-src 'self' data:; frame-src https:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        "; font-src 'self' data:; frame-src 'self' https:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     )
     if request.path.startswith('/api/') or request.path == '/':
         response.headers['Cache-Control'] = 'no-store'
@@ -241,6 +233,11 @@ async def rpc(request):
     if data.get('operation') == 'upload' and data.get('action') not in ('start', 'finish', 'cancel'):
         raise web.HTTPBadRequest(text='Недопустимая операция загрузки')
     result = await applications(session) if data.get('operation') == 'apps' else await asyncio.shield(session.call(data))
+    if data.get('operation') == 'media':
+        if data['action'] == 'open':
+            share_media(session, result)
+        elif data['action'] == 'release':
+            session.shared_media.pop(data.get('id'), None)
     return web.json_response(result)
 
 
@@ -317,8 +314,7 @@ async def applications(session):
                 result.append(web_application(shortcut['label'], url, f'web:personal:{identifier}'))
             except ValueError:
                 continue
-    if STORE:
-        result.extend(app for app in await installed_apps(session) if app['id'] not in RETIRED_APPS)
+    result.extend(await installed_apps(session))
     return sorted(result, key=lambda app: app['name'].casefold())
 
 
@@ -338,110 +334,145 @@ async def upload_chunk(request):
     return web.json_response(result)
 
 
-def app_record(raw):
-    if not isinstance(raw, dict):
-        raise ValueError('invalid app')
-    identifier, version, name, description = (raw.get(key) for key in ('id', 'version', 'name', 'description'))
-    if not (all(isinstance(value, str) for value in (identifier, version, name, description)) and
-            APP_ID.fullmatch(identifier) and VERSION.fullmatch(version) and 0 < len(name) <= 100 and len(description) <= 500):
-        raise ValueError('invalid app metadata')
-    return {'id': identifier, 'version': version, 'name': name, 'description': description}
+async def library_records(session):
+    records = await asyncio.shield(session.call({'operation': 'library', 'action': 'list'}))
+    valid = {}
+    for raw in records:
+        with contextlib.suppress(ValueError):
+            app = packages.release(raw) if isinstance(raw, dict) and raw.get('runtime') == 2 else packages.metadata(raw)
+            valid[app['id']] = app
+    return valid
 
 
 async def installed_apps(session):
-    records = await asyncio.shield(session.call({'operation': 'library', 'action': 'list'}))
-    def metadata(rows):
-        apps = []
-        for raw in rows:
-            with contextlib.suppress(ValueError):
-                apps.append(app_record(raw))
-        return apps
-
-    def versions(app):
-        return tuple(map(int, app['version'].split('.')))
-
-    valid = metadata(records)
-    upgrades = {app['id']: app for app in valid if versions(app) < STATEFUL_RELEASES.get(app['id'], (0, 0, 0))}
-    if upgrades and STORE and time.monotonic() >= session.store_retry:
-        async with session.store_lock:
-            if time.monotonic() >= session.store_retry:
-                session.store_retry = time.monotonic() + 30
-                with contextlib.suppress(web.HTTPException):
-                    catalog = await store_catalog()
-                    for app in catalog:
-                        previous = upgrades.get(app['id'])
-                        if previous and versions(app) >= STATEFUL_RELEASES[app['id']]:
-                            records = await asyncio.shield(session.call({'operation': 'library', 'action': 'upgrade',
-                                'from': previous['version'], 'app': app}))
-                            valid = metadata(records)
-    return [{**app, 'id': f"store:{app['id']}", 'terminal': False, 'store': True,
-             'url': f"{STORE}/apps/{app['id']}/{app['version']}/index.html"} for app in valid]
+    return [{**packages.metadata(app), 'id': f"store:{identifier}", 'terminal': False, 'store': True,
+             'url': f'/api/store/run/{identifier}'} for identifier, app in (await library_records(session)).items()
+            if identifier not in packages.RETIRED]
 
 
 async def default_media(session, path):
-    if not STORE or not isinstance(path, str) or not path.startswith('/') or not media_type(path):
+    if not isinstance(path, str) or not path.startswith('/') or not media_type(path):
         return None
     player = next((app for app in await installed_apps(session) if app['id'] == 'store:media-player'), None)
     if player:
         with contextlib.suppress(web.HTTPBadRequest):
             file = await asyncio.shield(session.call({'operation': 'media', 'action': 'open', 'path': path}))
+            share_media(session, file)
             return {'app': player, 'file': file}
     return None
 
 
-async def store_catalog():
-    try:
-        async with ClientSession(timeout=ClientTimeout(total=7)) as client:
-            async with client.get(f'{STORE}/v1/apps', allow_redirects=False) as response:
-                if response.status != 200:
-                    raise ValueError('store request failed')
-                if response.content_length and response.content_length > 524288:
-                    raise ValueError('catalog exceeds limit')
-                chunks = bytearray()
-                async for part in response.content.iter_chunked(32768):
-                    chunks.extend(part)
-                    if len(chunks) > 524288:
-                        raise ValueError('catalog exceeds limit')
-                records = json.loads(chunks)['apps']
-                if not isinstance(records, list) or len(records) > 1000:
-                    raise ValueError('invalid catalog')
-                return [app_record(record) for record in records]
-    except (ClientError, TimeoutError, ValueError, KeyError, TypeError):
-        raise web.HTTPBadGateway(text='Магазин приложений недоступен')
-
-
 async def store(request):
     session = await session_for(request)
-    if not STORE:
-        raise web.HTTPServiceUnavailable(text='Магазин приложений не настроен')
     if request.method == 'POST':
         try:
             data = await request.json()
             identifier = data['id']
-            if not isinstance(identifier, str) or not APP_ID.fullmatch(identifier):
+            if not isinstance(identifier, str) or not packages.APP_ID.fullmatch(identifier):
                 raise ValueError
             if data['action'] == 'remove':
                 await asyncio.shield(session.call({'operation': 'library', 'action': 'remove', 'id': identifier}))
             elif data['action'] == 'install':
-                catalog = await store_catalog()
+                catalog = await packages.catalog()
                 app = next((app for app in catalog if app['id'] == identifier and app['version'] == data.get('version')), None)
                 if app is None:
                     raise web.HTTPConflict(text='Доступна другая версия. Обновите каталог.')
+                await packages.install(app)
                 await asyncio.shield(session.call({'operation': 'library', 'action': 'install', 'app': app}))
             else:
                 raise ValueError
         except (ValueError, TypeError, KeyError):
             raise web.HTTPBadRequest(text='Некорректная операция магазина')
         return web.json_response(await installed_apps(session))
-    installed = await installed_apps(session)
-    return web.json_response({'available': await store_catalog(), 'installed': installed, 'origin': STORE})
+    try:
+        available = [packages.metadata(app) for app in await packages.catalog()]
+        unavailable = False
+    except web.HTTPBadGateway:
+        available = []
+        unavailable = True
+    return web.json_response({'available': available, 'installed': await installed_apps(session), 'unavailable': unavailable})
+
+
+async def run_store_app(request):
+    session = await session_for(request)
+    identifier = request.match_info['id']
+    if not packages.APP_ID.fullmatch(identifier) or identifier in packages.RETIRED:
+        raise web.HTTPNotFound(text='Приложение не установлено')
+    app = (await library_records(session)).get(identifier)
+    if not app:
+        raise web.HTTPNotFound(text='Приложение не установлено')
+    if app.get('runtime') != 2:
+        candidate = await packages.migration(app)
+        if not candidate:
+            raise web.HTTPConflict(text='Для этого приложения пока нет установочного пакета')
+        await packages.install(candidate)
+        await asyncio.shield(session.call({'operation': 'library', 'action': 'upgrade',
+                                           'from': app['version'], 'app': candidate}))
+        app = (await library_records(session)).get(identifier)
+        if not app or app.get('runtime') != 2:
+            raise web.HTTPConflict(text='Список установленных приложений изменился')
+    if not packages.installed(app):
+        await packages.install(app)
+    return web.json_response({'entry': f"/store-apps/{identifier}/{app['version']}/index.html"})
+
+
+def app_headers(request, response):
+    origin = next((value for value in ORIGINS if urlsplit(value).netloc == request.host), ORIGIN)
+    identifier = request.match_info.get('id')
+    version = request.match_info.get('version')
+    scope = f"{origin}/store-apps/{identifier}/{version}/" if (identifier and version and
+            packages.APP_ID.fullmatch(identifier) and packages.VERSION.fullmatch(version)) else "'none'"
+    extra = {
+        'doom': f"; frame-src {scope}; worker-src {scope} blob:",
+        'internet-radio': f"; connect-src {scope} https:; worker-src {scope} blob:",
+        'irc-client': f"; connect-src {scope} wss:",
+        'model-viewer': f"; connect-src {scope} data: blob:",
+        'klondike': f"; connect-src {packages.STORE}/v1/scores/",
+        'freecell': f"; connect-src {packages.STORE}/v1/scores/",
+    }.get(identifier, f"; connect-src {scope}")
+    executable = " 'wasm-unsafe-eval'" if identifier == 'doom' else ''
+    media = 'https: blob:' if identifier == 'internet-radio' else f'{origin}/api/store/media/'
+    # The nested game document has an opaque ancestor, so its URL cannot be listed in frame-ancestors.
+    ancestors = '' if identifier == 'doom' and request.match_info.get('filename') == 'game.html' else f'; frame-ancestors {origin}'
+    response.headers['Access-Control-Allow-Origin'] = '*'
+    response.headers['Content-Security-Policy'] = (
+        "sandbox allow-scripts allow-downloads allow-forms allow-pointer-lock; default-src 'none'; "
+        f"script-src {scope}{executable}; style-src {scope} 'unsafe-inline'; "
+        f"img-src {scope} data: blob:; font-src {scope} data: blob:; media-src {media}{extra}; "
+        f"object-src 'none'; base-uri 'none'; form-action 'none'{ancestors}")
+    response.headers['Cache-Control'] = 'public, max-age=31536000, immutable' if response.status < 400 else 'no-store'
+
+
+async def store_asset(request):
+    identifier, version, filename = (request.match_info[key] for key in ('id', 'version', 'filename'))
+    if (not packages.APP_ID.fullmatch(identifier) or identifier in packages.RETIRED or not packages.VERSION.fullmatch(version)
+            or any(not part or part.startswith('.') or '\\' in part for part in filename.split('/'))):
+        raise web.HTTPNotFound()
+    directory = packages.PACKAGES / identifier / version
+    path = directory / filename
+    if not (directory / '.sha256').is_file() or not path.is_file():
+        raise web.HTTPNotFound()
+    return web.FileResponse(path)
+
+
+def share_media(session, file):
+    session.shared_media[file['token']] = None
+    while len(session.shared_media) > 32:
+        session.shared_media.pop(next(iter(session.shared_media)))
 
 
 async def media(request):
-    session = await session_for(request)
     identifier = request.match_info['identifier']
     if not re.fullmatch(r'[A-Za-z0-9_-]{32}', identifier):
         raise web.HTTPNotFound()
+    shared = request.path.startswith('/api/store/media/')
+    if shared:
+        session = next((current for current in SESSIONS.values() if identifier in current.shared_media
+                        and not current.writer.is_closing()), None)
+        if session is None:
+            raise web.HTTPNotFound()
+    else:
+        session = await session_for(request)
     try:
         async with asyncio.timeout(65):
             while True:
@@ -470,7 +501,7 @@ async def media(request):
             raise web.HTTPRequestRangeNotSatisfiable(headers={'Content-Range': f'bytes */{size}'})
         status = 206
     response = web.StreamResponse(status=status, headers={'Accept-Ranges': 'bytes', 'Content-Type': info['type'],
-        'Content-Length': str(stop - start), 'Cross-Origin-Resource-Policy': 'same-site'})
+        'Content-Length': str(stop - start), 'Cross-Origin-Resource-Policy': 'cross-origin' if shared else 'same-site'})
     if status == 206:
         response.headers['Content-Range'] = f'bytes {start}-{stop - 1}/{size}'
     await response.prepare(request)
@@ -967,5 +998,7 @@ if __name__ == '__main__':
                     web.post('/api/upload/{identifier}', upload_chunk),
                     web.get('/api/font/{identifier}', font), web.get('/api/media/{identifier}', media),
                     web.get('/api/store', store), web.post('/api/store', store),
+                    web.get('/api/store/run/{id}', run_store_app), web.get('/api/store/media/{identifier}', media),
+                    web.get('/store-apps/{id}/{version}/{filename:.+}', store_asset),
                     web.get('/api/stream/{kind}/{identifier}', stream), web.static('/assets', DIST / 'assets')])
     web.run_app(app, host=bind, port=int(os.getenv('CLD_PORT', '8080')), ssl_context=context, access_log=None)

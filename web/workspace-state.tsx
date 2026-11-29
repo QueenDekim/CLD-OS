@@ -69,16 +69,22 @@ export function useWindowState<T>(instance: string | undefined, key: string, ini
   return [value, next => { changed.current = true; update(next); }, ready];
 }
 
-export function useApplicationState(iframe: RefObject<HTMLIFrameElement>, origin: string, instance: string) {
+export function useApplicationState(iframe: RefObject<HTMLIFrameElement>, origin: string, instance: string, channel?: MessagePort) {
   const writes = useRef(new Map<string, { next: unknown; busy: boolean; queued: boolean }>());
   useLayoutEffect(() => {
+    if (origin === 'null' && !channel) return;
     const pending = writes.current;
     let active = true;
+    const target = channel ?? window;
+    const reply = (message: object) => {
+      if (!active) return;
+      if (channel) channel.postMessage(message);
+      else iframe.current?.contentWindow?.postMessage(message, origin);
+    };
     const receive = (event: MessageEvent) => {
-      if (event.origin !== origin || event.source !== iframe.current?.contentWindow) return;
+      if (!channel && (event.origin !== origin || event.source !== iframe.current?.contentWindow)) return;
       const { kind, key, value } = event.data ?? {};
       if (typeof key !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(key)) return;
-      const reply = (message: object) => iframe.current?.contentWindow?.postMessage(message, origin);
       if (kind === 'cld:load-state') {
         reply({ kind: 'cld:state-loading', key });
         void loadWorkspaceState(instance, key).then(value => reply({ kind, key, value }),
@@ -100,12 +106,12 @@ export function useApplicationState(iframe: RefObject<HTMLIFrameElement>, origin
           await saveWorkspaceState(instance, key, write.next);
         }
       } catch (error) {
-        iframe.current?.contentWindow?.postMessage({ kind: 'cld:state-error', key, error: errorText(error) }, origin);
+        reply({ kind: 'cld:state-error', key, error: errorText(error) });
       } finally { write.busy = false; }
     }
-    addEventListener('message', receive);
-    return () => { active = false; pending.clear(); removeEventListener('message', receive); };
-  }, [iframe, origin, instance]);
+    target.addEventListener('message', receive as EventListener);
+    return () => { active = false; pending.clear(); target.removeEventListener('message', receive as EventListener); };
+  }, [iframe, origin, instance, channel]);
 }
 
 export function WebSessionFrame({ url, title, instance }: { url: string; title: string; instance: string }) {
