@@ -1,17 +1,22 @@
 """Manage WebGUI appearance and change the current Linux account's password."""
 
 import base64
+import fcntl
+import hashlib
 from io import BytesIO
 import json
 import os
 from pathlib import Path
 import pwd
+import re
+import secrets
 import select
 import subprocess
 import tempfile
 import time
 
 from PIL import Image, ImageOps
+from service_config import atomic
 
 
 PNG_DATA_URL = 'data:image/png;base64,'
@@ -102,6 +107,22 @@ class AccountProfile:
         return {'displayName': name if isinstance(name, str) and name else default_name,
                 'avatar': avatar if custom else self.host_avatar(), 'customAvatar': custom}
 
+    def rating_id(self):
+        directory = self.path.parent
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path = directory / 'rating-id'
+        with (directory / '.rating-id.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                with path.open(encoding='ascii') as source:
+                    seed = source.read(65).strip()
+            except FileNotFoundError:
+                seed = secrets.token_hex(32)
+                atomic(path, seed, 0o600)
+            if not re.fullmatch(r'[a-f0-9]{64}', seed):
+                raise ValueError('Некорректный идентификатор рейтинга')
+        return hashlib.sha256(f'cld-os:rating:{os.getuid()}:{seed}'.encode('ascii')).hexdigest()
+
     def avatar(self, picture):
         if picture is None:
             return None
@@ -126,6 +147,8 @@ class AccountProfile:
     def perform(self, action, data):
         if action == 'get':
             return self.get()
+        if action == 'rating-id':
+            return self.rating_id()
         if action == 'save':
             name = data.get('displayName')
             if not isinstance(name, str) or len(name) > 80 or (name and not name.isprintable()):

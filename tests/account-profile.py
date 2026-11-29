@@ -40,7 +40,13 @@ async def main():
         async with first.get(BASE + '/api/me', ssl=SSL) as response:
             assert (await response.json())['displayName'] == saved['displayName']
         assert (await profile(second, 'get'))['displayName'] == original_second['displayName']
+        first_rating = await profile(first, 'rating-id')
+        second_rating = await profile(second, 'rating-id')
+        await profile(second, 'save', displayName=saved['displayName'])
+        assert first_rating != second_rating
+        assert await profile(second, 'rating-id') == second_rating
         assert not (await profile(first, 'save', displayName='', picture=None))['customAvatar']
+        assert await profile(first, 'rating-id') == first_rating
 
         new_password = secrets.token_urlsafe(32)
         await profile(first, 'password', 400, currentPassword='invalid password', newPassword=new_password)

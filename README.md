@@ -94,7 +94,7 @@ The administration apps install and open independently. They require membership 
 - **Network Analyzer** captures packet headers from a selected host interface until stopped or for a timed interval and exports a PCAP. Captures require `tcpdump` and have a 70,000-packet limit.
 - **Docker Manager** manages containers. Server Services, Samba Directory, QEMU Manager, Mail Server, and Firewall Manager are temporarily hidden from the catalog.
 
-Klondike uses classic Windows move and time scoring. FreeCell ranks completed deals by moves and time. Start a rated deal from a game's leaderboard and submit the result after completing it. The hosted leaderboard validates moves against the issued deal before publishing a score.
+Klondike uses classic Windows move and time scoring. FreeCell ranks completed deals by moves and time. Both games start an online deal by default and publish a completed result under the CLD/OS profile's display name. The store validates the moves and ranks each Linux account independently, including accounts with identical display names. Games offer offline play when an online deal is unavailable.
 
 The tray volume controls native audio and the store's Media Player and Internet Radio. Internet Radio includes a snapshot of public HTTPS stations from Radio Browser with region, country, and name filters. Binary Editor shows a pageable instruction listing, searchable symbols, and address navigation. Markdown Editor highlights fenced code blocks that specify their language.
 

@@ -827,7 +827,7 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
       {item.app === 'power' && <PowerPane onLogout={signOut}/>}
       {item.app === 'run' && <RunPane instance={item.runtime} onLaunch={() => control(item, 'close')}/>}
       {item.url && item.runtime && item.store && <StoreFrame key={item.url} instance={item.runtime} appId={windowGroup(item.id).slice(4)} url={item.url}
-        title={t(item.title)} home={user.home} visible={!item.hidden} playback={item.playback}
+        title={t(item.title)} home={user.home} visible={!item.hidden} playback={item.playback} displayName={profile.displayName}
         onPlayback={file => useMediaFile(item, file)} onUnsupported={useSystemPlayer}/>}
       {item.url && item.runtime && !item.store && <WebSessionFrame instance={item.runtime} url={item.url} title={item.title}/>}
       {item.native && <NativePane window={item.native} active={item.id === top?.id} visible={!item.hidden} trackDesktopPointer={item.id === pointerWindow?.id}

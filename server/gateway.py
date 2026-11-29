@@ -39,7 +39,7 @@ STATEFUL_RELEASES = {'calculator': (1, 0, 1), 'character-map': (1, 0, 6), 'clock
                      'notepad': (1, 0, 2), 'paint': (1, 0, 2), 'media-player': (1, 2, 4),
                      'binary-editor': (1, 2, 0), 'doom': (1, 2, 0), 'docker-manager': (1, 2, 2),
                      'samba-dc': (1, 2, 0), 'internet-radio': (1, 2, 0),
-                     'klondike': (1, 1, 0), 'freecell': (1, 1, 0), 'function-plotter': (1, 0, 2),
+                     'klondike': (1, 1, 1), 'freecell': (1, 1, 1), 'function-plotter': (1, 0, 2),
                      'network-analyzer': (1, 2, 0), 'package-manager': (1, 2, 0),
                      'disk-monitor': (1, 2, 0), 'configuration-editor': (1, 3, 0)}
 RETIRED_APPS = {'store:host-administration', 'store:web-shortcuts', 'store:card-games'}

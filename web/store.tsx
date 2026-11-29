@@ -103,9 +103,10 @@ export function StorePane({ launch, changed }: { launch: (app: InstalledApp) => 
 type DocumentRequest = { id: string } & ({ action: 'open' } | { action: 'save'; name: string; contents: ArrayBuffer });
 const documentLimit = 4 * 1024 * 1024;
 
-export function StoreFrame({ instance, appId, url, title, home, visible, playback, onPlayback, onUnsupported }: {
+export function StoreFrame({ instance, appId, url, title, home, visible, playback, displayName, onPlayback, onUnsupported }: {
   instance: string;
   appId: string; url: string; title: string; home: string; visible: boolean; playback?: DefaultPlayback;
+  displayName: string;
   onPlayback: (file: DefaultPlayback) => void;
   onUnsupported: (playback: DefaultPlayback) => void;
 }) {
@@ -117,6 +118,7 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
   const pendingDocument = useRef<string>();
   const lastFolder = useRef(home);
   const [ready, setReady] = useState(false);
+  const [ratingId, setRatingId] = useState<string | null>();
   const current = useRef({ playback, onUnsupported });
   current.current = { playback, onUnsupported };
   const origin = new URL(url).origin;
@@ -124,11 +126,20 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
   const source = new URL(url);
   source.searchParams.set('shell', location.origin);
   const { language, theme, text, icons } = preferences;
+  const rankedGame = appId === 'store:klondike' || appId === 'store:freecell';
   const editImage = appId === 'store:paint';
   const binaryEditor = appId === 'store:binary-editor';
   const doom = appId === 'store:doom';
   const usesForm = ['store:samba-dc', 'store:binary-editor', 'store:internet-radio', 'store:irc-client'].includes(appId);
   const editsDocument = editImage || binaryEditor || doom || ['store:notepad', 'store:markdown-editor', 'store:model-viewer'].includes(appId);
+
+  useEffect(() => {
+    if (!rankedGame) return;
+    let active = true;
+    void rpc<string>('profile', { action: 'rating-id' }).then(
+      id => { if (active) setRatingId(id); }, () => { if (active) setRatingId(null); });
+    return () => { active = false; };
+  }, [rankedGame, instance]);
 
   useLayoutEffect(() => {
     function receive(event: MessageEvent) {
@@ -201,11 +212,15 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
         current.current.onUnsupported(file);
       }
     }
-    function sendSettings() { iframe.current?.contentWindow?.postMessage({ kind: 'cld:settings', language, theme, text, icons, audio }, origin); }
+    function sendSettings() {
+      const player = ratingId ? { id: ratingId, name: displayName } : ratingId;
+      iframe.current?.contentWindow?.postMessage({ kind: 'cld:settings', language, theme, text, icons, audio,
+        ...(rankedGame && { player }) }, origin);
+    }
     addEventListener('message', receive);
     sendSettings();
     return () => removeEventListener('message', receive);
-  }, [origin, language, theme, text, icons, audio, visible, editsDocument, binaryEditor, appId, t]);
+  }, [origin, language, theme, text, icons, audio, visible, editsDocument, binaryEditor, appId, rankedGame, ratingId, displayName, t]);
 
   useEffect(() => {
     if (ready && playback) {
