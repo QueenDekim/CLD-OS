@@ -12,7 +12,8 @@ import { AccountProfileDialog } from './account-profile';
 import { AppLoading } from './app-loading';
 import { Icon, applicationIcon, fileIcon } from './icons';
 import type { IconName } from './icons';
-import { Applications, NativePane, OpenWithDialog, PowerPane, RunPane, SystemPane, TerminalPane } from './panes';
+import { Applications, NativePane, OpenWithDialog, PowerPane, RunPane, TerminalPane } from './panes';
+import { SystemPane } from './system-pane';
 import { FilePicker, Files } from './explorer';
 import type { Chooser, ExplorerClipboard } from './explorer';
 import { DesktopTaskbar } from './taskbar';
@@ -59,6 +60,7 @@ type DesktopWindow = {
   native?: NativeWindow; terminal?: string; url?: string; restore?: NativeSize;
   frameSize?: NativeSize; shellSize?: NativeSize; artwork?: string; launchApp?: string; store?: boolean; playback?: DefaultPlayback;
   location?: { path: string };
+  personalizationRequest?: string;
   runtime?: string;
 };
 type OpenWindow = Pick<DesktopWindow, 'app' | 'x' | 'y' | 'z' | 'hidden' | 'maximized' | 'restore' | 'shellSize' | 'playback' | 'location' | 'runtime'>;
@@ -255,7 +257,7 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
   const [profile, setProfile] = useState({ displayName: user.displayName || user.username,
     avatar: user.avatar ?? null, customAvatar: !!user.customAvatar });
   const [editingProfile, setEditingProfile] = useState(false);
-  const [shortcutPicker, setShortcutPicker] = useState<'program' | 'file' | 'folder'>();
+  const [shortcutPicker, setShortcutPicker] = useState<'program' | 'file' | 'folder' | 'pin'>();
   const [dialog, setDialog] = useState<DialogRequest>();
   const [explorerClipboard, setExplorerClipboard] = useState<ExplorerClipboard>();
   const [openWith, setOpenWith] = useState<string>();
@@ -506,7 +508,7 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
     return () => clearTimeout(timer);
   }, [notice]);
 
-  async function open(app: Shortcut, folder?: string) {
+  async function open(app: Shortcut, folder?: string, personalizationRequest?: string) {
     if (app === 'service' && !user.admin) return;
     const [title, icon] = shortcuts[app];
     if (app === 'terminal') {
@@ -522,8 +524,9 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
       return;
     }
     setWindows(current => current.some(item => item.id === app)
-      ? current.map(item => item.id === app ? { ...item, location: location ?? item.location, hidden: false, z: ++order.current } : item)
-      : [...current, { ...makeWindow(current, app, title, icon, app), location }]);
+      ? current.map(item => item.id === app ? { ...item, location: location ?? item.location, hidden: false,
+        personalizationRequest: personalizationRequest ?? item.personalizationRequest, z: ++order.current } : item)
+      : [...current, { ...makeWindow(current, app, title, icon, app), location, personalizationRequest }]);
   }
 
   function focus(id: string) {
@@ -775,7 +778,14 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
             else pinPrograms([shortcut]);
           } });
     }
-    if (commands.length) setContext({ x, y, title: group.title, commands });
+    if (commands.length) setContext({ x, y, title: group.title, commands: [...panelCommands(), 'divider', ...commands] });
+  }
+  function panelCommands(): MenuState['commands'] {
+    return [
+      { label: 'Мой сервер', icon: <Icon name="server" size={16}/>, action: () => void open('system') },
+      { label: 'Настройки панели', icon: <Icon name="settings" size={16}/>, action: () => void open('settings', undefined, crypto.randomUUID()) },
+      { label: 'Добавить ярлык', icon: <Icon name="shortcut" size={16}/>, action: () => setShortcutPicker('pin') },
+    ];
   }
   const taskGroups = new Map<string, TaskGroup>();
   function launcher(shortcut: ShortcutTarget, pinned = false): TaskGroup {
@@ -895,8 +905,9 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
       {item.app === 'apps' && <Applications apps={apps} onLaunch={launch} onRefresh={refreshApps} onSudo={launchSudo} instance={item.runtime}
         onShortcut={target => addShortcuts([target])}/>}
       {item.app === 'terminal' && item.terminal && <TerminalPane id={item.terminal} account={`${user.host}:${user.username}`}/>}
-      {item.app === 'system' && <SystemPane user={user} instance={item.runtime}/>}
-      {item.app === 'settings' && <SettingsPane home={user.home} instance={item.runtime} compact={viewport.compact}/>}
+      {item.app === 'system' && <SystemPane user={{ ...user, ...profile }} instance={item.runtime} onProfile={setProfile}/>}
+      {item.app === 'settings' && <SettingsPane home={user.home} instance={item.runtime} compact={viewport.compact}
+        personalizationRequest={item.personalizationRequest}/>}
       {item.app === 'starting' && <AppLoading message="Запуск программы…"/>}
       {item.app === 'service' && user.admin && <ServiceSettings/>}
       {item.app === 'store' && <StorePane launch={launch} changed={refreshApps}/>}
@@ -933,7 +944,7 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
       }))}
       restore={id => focus(id)} minimize={id => {
         const item = windows.find(window => window.id === id); if (item) control(item, 'minimize');
-      }} context={taskbarMenu} onError={notify}/>
+      }} context={taskbarMenu} panelContext={(x, y) => setContext({ x, y, title: 'Панель задач', commands: panelCommands() })} onError={notify}/>
     <ContextMenu menu={context} close={closeContext}/>
     {editingProfile && <AccountProfileDialog username={user.username} home={user.home} profile={profile}
       changed={setProfile} close={() => setEditingProfile(false)}/>}
@@ -943,10 +954,12 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
       void startNative(app.name, applicationIcon(app), { path: openWith, id: app.id }, app.icon);
     }}/>}
     {problem && <ErrorAlert message={problem} close={() => setProblem('')}/>}
-    {shortcutPicker === 'program' && <DesktopDialog close={() => setShortcutPicker(undefined)} request={{
-      title: 'Ярлык программы', hideActions: true, children: <RetroFrame className="program-shortcut-picker">
-        <Applications apps={apps} onRefresh={refreshApps} chooseLabel="Создать ярлык" onLaunch={app => {
-          addShortcuts([{ kind: 'program', target: app.id, label: app.name }]);
+    {(shortcutPicker === 'program' || shortcutPicker === 'pin') && <DesktopDialog close={() => setShortcutPicker(undefined)} request={{
+      title: shortcutPicker === 'pin' ? 'Добавить ярлык' : 'Ярлык программы', hideActions: true, children: <RetroFrame className="program-shortcut-picker">
+        <Applications apps={apps} onRefresh={refreshApps} chooseLabel={shortcutPicker === 'pin' ? 'Закрепить на панели задач' : 'Создать ярлык'} onLaunch={app => {
+          const entries = [{ kind: 'program' as const, target: app.id, label: app.name }];
+          if (shortcutPicker === 'pin') pinPrograms(entries);
+          else void addShortcuts(entries);
           setShortcutPicker(undefined);
         }}/>
       </RetroFrame>,

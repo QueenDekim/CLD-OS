@@ -9,8 +9,8 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SerializeAddon } from '@xterm/addon-serialize';
 import '@xterm/xterm/css/xterm.css';
-import { errorText, rpc, stream, subscribe, toBase64 } from './api';
-import type { Identity, InstalledApp, NativeSize, NativeWindow, PopupSurface } from './api';
+import { errorText, rpc, stream, toBase64 } from './api';
+import type { InstalledApp, NativeSize, NativeWindow, PopupSurface } from './api';
 import { Icon, applicationIcon } from './icons';
 import { DesktopDialog, ErrorAlert } from './dialog';
 import type { DialogRequest } from './dialog';
@@ -133,6 +133,7 @@ export function OpenWithDialog({ path, close, choose }: {
 }
 
 export function TerminalPane({ id, account }: { id: string; account: string }) {
+  const [following, setFollowing] = useState(true);
   const box = useRef<HTMLDivElement>(null);
   const { t, preferences } = useUi();
   const terminalRef = useRef<Terminal>();
@@ -172,6 +173,7 @@ export function TerminalPane({ id, account }: { id: string; account: string }) {
     terminal.loadAddon(serializer);
     terminal.open(element);
     terminalRef.current = terminal;
+    const position = terminal.onScroll(() => setFollowing(terminal.buffer.active.viewportY >= terminal.buffer.active.baseY));
     let connection: WebSocket | undefined;
     let disposed = false;
     let ended = false;
@@ -257,7 +259,7 @@ export function TerminalPane({ id, account }: { id: string; account: string }) {
       terminal.write(snapshot.contents, () => { if (!disposed) connect(); });
     }, () => { if (!disposed) connect(); });
     addEventListener('pagehide', saveScreen);
-    return () => { disposed = true; clearTimeout(retry); clearTimeout(snapshotTimer); observer.disconnect(); keys.dispose(); connection?.close();
+    return () => { disposed = true; clearTimeout(retry); clearTimeout(snapshotTimer); observer.disconnect(); keys.dispose(); position.dispose(); connection?.close();
       removeEventListener('pagehide', saveScreen);
       element.removeEventListener('paste', clipboard, true); pasteRef.current = undefined; terminal.dispose();
       terminalRef.current = undefined; resizeRef.current = undefined; };
@@ -285,7 +287,8 @@ export function TerminalPane({ id, account }: { id: string; account: string }) {
         resizeRef.current?.(); terminalRef.current?.focus();
       } },
     ] });
-  }}/><div className="status">{t(notice)}{selected && <span className="terminal-active-font">{selected.family}</span>}</div>
+  }}/><div className="status terminal-status">{t(notice)}{selected && <span className="terminal-active-font">{selected.family}</span>}
+    {!following && <Button onClick={() => { terminalRef.current?.scrollToBottom(); terminalRef.current?.focus(); }}>{t('В конец')}</Button>}</div>
     <ContextMenu menu={menu} close={closeMenu}/>
     {picker && <DesktopDialog close={closePicker} request={{ title: 'Шрифт терминала',
       children: <TerminalFontPicker selected={selected?.id} choose={choose}/> }}/>}
@@ -714,87 +717,6 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
       anchor={canvas.current} send={data => send({ action: 'contacts' in data ? 'touch' : 'pointer', ...data })}
       dismiss={() => send({ action: 'dismiss' })}/>}
   </div>;
-}
-
-const systemViews = [
-  ['info', 'Обзор', 'info'], ['processes', 'Процессы', 'processes'], ['services', 'Службы', 'services'], ['packages', 'Пакеты', 'archive'],
-  ['network', 'Сеть', 'network'], ['storage', 'Диски', 'disk'], ['users', 'Пользователи', 'user'], ['groups', 'Группы', 'groups'],
-  ['logs', 'Журнал', 'log'],
-] as const;
-type SystemView = typeof systemViews[number][0];
-type SystemInfo = { host: string; os: string; kernel: string; uptime: number; load: number[]; memory: string };
-
-export function SystemPane({ user, instance }: { user: Identity; instance?: string }) {
-  const { t, preferences } = useUi();
-  const [view, setView, viewReady] = useWindowState<SystemView>(instance, 'view', 'info');
-  const [revision, refresh] = useState(0);
-  const [value, setValue] = useState<string | SystemInfo>('');
-  const [notice, setNotice] = useState('');
-  const [problem, setProblem] = useState('');
-  const [target, setTarget] = useWindowState(instance, 'target', '');
-  const [job, setJob] = useState<string>();
-  const [dialog, setDialog] = useState<DialogRequest>();
-  useEffect(() => {
-    let active = true;
-    setValue('');
-    if (view === 'logs') return subscribe<string>('logs', setValue, setProblem);
-    rpc<string | SystemInfo>('system', { action: view }).then(data => { if (active) setValue(data); }, error => {
-      if (active) setProblem(errorText(error));
-    });
-    return () => { active = false; };
-  }, [view, revision]);
-  useEffect(() => {
-    if (!job) return;
-    let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = () => void rpc<{ status: number | null; output: string }>('system', { action: 'job', id: job }).then(result => {
-      if (!active) return;
-      setNotice(result.output || 'Выполняется…');
-      if (result.status === null) timer = setTimeout(poll, 700);
-      else { setJob(undefined); refresh(number => number + 1); }
-    }, error => { if (active) { setNotice(errorText(error)); setJob(undefined); } });
-    poll();
-    return () => { active = false; clearTimeout(timer); };
-  }, [job]);
-
-  async function mutate(verb: string) {
-    if (!target.trim()) return;
-    setNotice('Выполняется…');
-    try {
-      const id = await rpc<string>('system', { action: { services: 'service', packages: 'package', processes: 'signal' }[view as 'services' | 'packages' | 'processes'],
-        verb, unit: target.trim(), package: target.trim(), pid: target.trim() });
-      if (view === 'packages') setJob(id);
-      else { setNotice('Готово'); refresh(value => value + 1); }
-    } catch (error) { setNotice(errorText(error)); }
-  }
-  const actions = view === 'services' ? [['start', 'Запустить'], ['stop', 'Остановить'], ['restart', 'Перезапустить']]
-    : view === 'packages' ? [['install', 'Установить'], ['remove', 'Удалить']] : view === 'processes' ? [['terminate', 'Завершить']] : [];
-  const currentTab = systemViews.find(([key]) => key === view)!;
-  return <section className="pane tab-pane">
-    {viewReady && <Tabs className="shell-tabs" key={preferences.language} defaultActiveTab={t(currentTab[1])} aria-label={t('Разделы системы')}
-      onChange={name => {
-        setView(systemViews.find(([, label]) => t(label) === name)?.[0] ?? 'info');
-        setTarget(''); setNotice('');
-      }}>
-      {systemViews.map(([key, name]) => <Tab key={key} title={t(name)}>
-        {key === view && <>
-    {actions.length > 0 && <div className="control-strip wrap"><TextInput aria-label={t('Объект операции')} placeholder={view === 'processes' ? 'PID' : view === 'services' ? 'name.service' : t('Имя пакета')} value={target} onChange={event => setTarget(event.target.value)}/>
-      {actions.map(([verb, label]) => <Button key={verb} disabled={!!job || !target.trim()} onClick={() => setDialog({
-        title: label, message: `${label} «${target.trim()}»?`, confirmText: label, confirm: () => void mutate(verb),
-      })}>{t(label)}</Button>)}</div>}
-    <div className="inset fill scroll system-data">
-      {typeof value === 'string' ? <pre>{t(value || 'Загрузка…')}</pre> : <>
-        <div className="system-heading"><Icon name="server" size={56}/><div><h2>{value.host}</h2><p>{value.os}</p></div></div>
-        <dl><dt>{t('Пользователь')}</dt><dd>{user.username}</dd><dt>{t('Ядро')}</dt><dd>{value.kernel}</dd><dt>{t('Время работы')}</dt><dd>{Math.floor(value.uptime / 3600)} {preferences.language === 'en' ? 'h' : 'ч'} {Math.floor(value.uptime / 60) % 60} {preferences.language === 'en' ? 'min' : 'мин'}</dd>
-          <dt>{t('Нагрузка')}</dt><dd>{value.load.map(load => load.toFixed(2)).join(' / ')}</dd></dl><pre>{value.memory}</pre></>}
-    </div>
-    </>}
-      </Tab>)}
-    </Tabs>}
-    <div className="status system-status"><span role="status">{t(notice)}</span><Button onClick={() => refresh(value => value + 1)}>{t('Обновить')}</Button></div>
-    <DesktopDialog request={dialog} close={() => setDialog(undefined)}/>
-    {problem && <ErrorAlert message={problem} close={() => setProblem('')}/>}
-  </section>;
 }
 
 export function PowerPane({ onLogout }: { onLogout: () => void }) {

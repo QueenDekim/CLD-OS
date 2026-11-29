@@ -2,6 +2,8 @@
 
 import json
 import os
+from pathlib import Path
+import pwd
 import socket
 import struct
 import subprocess
@@ -9,6 +11,8 @@ import sys
 
 from service_config import administrator, schedule_apply, snapshot, stage
 from host_admin import run_host_admin
+from account_profile import read_password
+from system_inventory import change_adapter, login_account
 
 SOCKET = '/run/cld-os-admin/config.sock'
 MAX_REQUEST = 128 * 1024
@@ -26,6 +30,31 @@ def exchange(data):
     if 'error' in result:
         raise ValueError(result['error'])
     return result['ok']
+
+
+def edit_account(request):
+    account = pwd.getpwuid(int(request['uid']))
+    if account.pw_name != request.get('username') or not login_account(account) or any(ch in account.pw_name for ch in ':\r\n'):
+        raise ValueError('Этот профиль нельзя редактировать')
+    verb = request.get('verb')
+    if verb == 'password':
+        password = read_password(request, 'newPassword')
+        result = subprocess.run(['/usr/sbin/chpasswd'], input=account.pw_name.encode() + b':' + password + b'\n',
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+        if result.returncode:
+            raise ValueError('Не удалось изменить пароль')
+        return None
+    if verb not in ('get', 'save'):
+        raise ValueError('Неизвестное действие с профилем')
+    script = Path(__file__).with_name('account_profile.py').resolve()
+    process = subprocess.run(['/usr/bin/python3', '-E', '-s', str(script)],
+                             input=json.dumps(request).encode(), capture_output=True, timeout=8, check=True,
+                             user=account.pw_uid, group=account.pw_gid, extra_groups=os.getgrouplist(account.pw_name, account.pw_gid),
+                             cwd='/', env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': account.pw_dir, 'USER': account.pw_name})
+    response = json.loads(process.stdout)
+    if 'error' in response:
+        raise ValueError(response['error'])
+    return response['ok']
 
 
 def handle():
@@ -49,6 +78,10 @@ def handle():
                 result = schedule_apply()
             elif action == 'tool':
                 result = run_host_admin(request.get('payload'), uid)
+            elif action == 'adapter':
+                result = change_adapter(request.get('name'), request.get('state'))
+            elif action == 'account':
+                result = edit_account(request)
             else:
                 raise ValueError('Unknown administrator operation')
         return {'ok': result}

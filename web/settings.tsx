@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { RadioButton } from '@react95/core/RadioButton';
 import { Range } from '@react95/core/Range';
 import { Fieldset } from '@react95/core/Fieldset';
@@ -45,7 +45,9 @@ async function wallpaperPicture(file: File) {
   } finally { image.close(); }
 }
 
-export function SettingsPane({ home, instance, compact }: { home: string; instance?: string; compact: boolean }) {
+export function SettingsPane({ home, instance, compact, personalizationRequest }: {
+  home: string; instance?: string; compact: boolean; personalizationRequest?: string;
+}) {
   const { preferences, update, t } = useUi();
   const quality = preferences.streamQuality;
   const [bitrate, setBitrate] = useState(String(quality.bitrate));
@@ -57,6 +59,14 @@ export function SettingsPane({ home, instance, compact }: { home: string; instan
     if (value !== quality.bitrate) updateQuality({ bitrate: value });
   }
   const [tab, setTab, tabReady] = useWindowState(instance, 'tab', 'Интерфейс');
+  const handledRequest = useRef<string>();
+  const openPersonalization = personalizationRequest && personalizationRequest !== handledRequest.current;
+  useEffect(() => {
+    if (openPersonalization && tabReady) {
+      handledRequest.current = personalizationRequest;
+      setTab('Персонализация');
+    }
+  }, [personalizationRequest, tabReady]);
   const [pictures, setPictures] = useState<{ id: string; name: string }[]>([]);
   const [problem, setProblem] = useState('');
   const [picker, setPicker] = useState(false);
@@ -116,7 +126,8 @@ export function SettingsPane({ home, instance, compact }: { home: string; instan
   const sections = ['Интерфейс', 'Персонализация', 'Стриминг', 'О программе'];
   const height = taskbarHeight(preferences.taskbarHeight, compact);
   return <Frame className="pane settings-pane tab-pane">
-    {tabReady && <Tabs className="shell-tabs" key={preferences.language} defaultActiveTab={t(tab === 'Обои' ? 'Персонализация' : tab)} aria-label={t('Разделы настроек')}
+    {tabReady && <Tabs className="shell-tabs" key={preferences.language + (personalizationRequest ?? '')}
+      defaultActiveTab={t(openPersonalization || tab === 'Обои' ? 'Персонализация' : tab)} aria-label={t('Разделы настроек')}
       onChange={name => setTab(sections.find(section => t(section) === name) ?? sections[0])}>
       <Tab title={t('Интерфейс')}><Frame className="settings-fields">
         <Fieldset legend={t('Язык интерфейса')}>

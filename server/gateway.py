@@ -228,7 +228,7 @@ async def rpc(request):
         raise web.HTTPBadRequest(text='Недопустимая операция со снимком состояния')
     if data.get('operation') == 'media' and data.get('action') == 'default':
         return web.json_response(await default_media(session, data.get('path')))
-    if data.get('operation') in ('audio', 'library', 'exit-session', 'icmp-probe') or (data.get('operation') == 'media' and data.get('action') not in ('open', 'release', 'retain')):
+    if data.get('operation') in ('audio', 'library', 'exit-session', 'icmp-probe', 'journal') or (data.get('operation') == 'media' and data.get('action') not in ('open', 'release', 'retain')):
         raise web.HTTPBadRequest(text='Недопустимая операция')
     if data.get('operation') == 'upload' and data.get('action') not in ('start', 'finish', 'cancel'):
         raise web.HTTPBadRequest(text='Недопустимая операция загрузки')
@@ -843,10 +843,11 @@ async def stream(request):
 async def events(request):
     session = await session_for(request)
     feed = request.match_info['feed']
+    if feed == 'logs':
+        return await journal_events(request, session)
     feeds = {'desktop': ({'operation': 'desktop'}, .35),
              'mounts': ({'operation': 'mounts'}, 4),
-             'apps': ({'operation': 'apps'}, 5),
-             'logs': ({'operation': 'system', 'action': 'logs'}, 2)}
+             'apps': ({'operation': 'apps'}, 5)}
     if feed not in feeds:
         raise web.HTTPNotFound()
     if session.subscriptions >= 12:
@@ -875,6 +876,41 @@ async def events(request):
             await response.write(('event: problem\ndata: ' + json.dumps(exc.text) + '\n\n').encode())
     finally:
         session.subscriptions -= 1
+    return response
+
+
+async def journal_events(request, session):
+    if session.subscriptions >= 12:
+        raise web.HTTPTooManyRequests()
+    session.subscriptions += 1
+    identifier = None
+    response = web.StreamResponse(headers={'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no'})
+    try:
+        identifier = await asyncio.shield(session.call({'operation': 'journal', 'action': 'open',
+                                                        'unit': request.query.get('unit')}))
+        await response.prepare(request)
+        heartbeat = 0
+        while not session.writer.is_closing() and request.transport and not request.transport.is_closing():
+            rows = await asyncio.shield(session.call({'operation': 'journal', 'action': 'read', 'id': identifier}))
+            if rows or not heartbeat:
+                await response.write(('data: ' + json.dumps(rows, ensure_ascii=False) + '\n\n').encode())
+                heartbeat = time.monotonic()
+            elif time.monotonic() - heartbeat > 10:
+                await response.write(b': heartbeat\n\n')
+                heartbeat = time.monotonic()
+            await asyncio.sleep(.35)
+    except ConnectionError:
+        pass
+    except web.HTTPException as exc:
+        if not response.prepared:
+            raise
+        with contextlib.suppress(ConnectionError):
+            await response.write(('event: problem\ndata: ' + json.dumps(exc.text) + '\n\n').encode())
+    finally:
+        session.subscriptions -= 1
+        if identifier and not session.writer.is_closing():
+            with contextlib.suppress(web.HTTPException):
+                await asyncio.shield(session.call({'operation': 'journal', 'action': 'close', 'id': identifier}))
     return response
 
 

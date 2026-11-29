@@ -25,6 +25,9 @@ import time
 
 import gi
 from account_profile import AccountProfile
+from account_profile import account_avatar
+from journal_feed import JournalFeeds
+from system_inventory import INVENTORY, send_signal, service_name
 from graphics import Graphics
 from gpu import StreamSettings
 from app_icons import AppIcons
@@ -139,6 +142,7 @@ class Session:
         self.live_positions = {}
         self.terminals = {}
         self.jobs = {}
+        self.journals = JournalFeeds()
         self.pings = {}
         self.disks = DiskMetrics()
         self.disassemblies = {}
@@ -609,35 +613,33 @@ class Session:
             return {'host': socket.gethostname(), 'os': platform.freedesktop_os_release().get('PRETTY_NAME', 'Linux'),
                     'kernel': os.uname().release, 'uptime': float(Path('/proc/uptime').read_text().split()[0]),
                     'load': list(os.getloadavg()), 'memory': '\n'.join(Path('/proc/meminfo').read_text().splitlines()[:5])}
-        commands = {
-            'processes': ('ps', '-u', str(os.getuid()), '-o', 'pid,stat,%cpu,%mem,comm', '--sort=-%cpu'),
-            'services': ('systemctl', 'list-units', '--type=service', '--all', '--no-pager', '--no-legend'),
-            'logs': ('journalctl', '-n', '100', '--no-pager'),
-            'network': ('ip', '-brief', 'address'),
-            'packages': ('dpkg-query', '-W', '-f=${binary:Package}\t${Version}\n'),
-            'users': ('getent', 'passwd'),
-            'groups': ('getent', 'group'),
-            'storage': ('lsblk', '-o', 'NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS'),
-        }
-        if action in commands:
-            return run(*commands[action])
+        if action in INVENTORY:
+            return INVENTORY[action]()
         if action == 'signal':
-            pid = int(data['pid'])
-            if pid <= 1 or pid == os.getpid() or Path(f'/proc/{pid}').stat().st_uid != os.getuid():
-                raise ValueError('Процесс не принадлежит пользователю')
-            fd = os.pidfd_open(pid)
-            try:
-                if Path(f'/proc/{pid}').stat().st_uid != os.getuid():
-                    raise ValueError('Процесс не принадлежит пользователю')
-                signal.pidfd_send_signal(fd, signal.SIGTERM)
-            finally:
-                os.close(fd)
-            return None
+            return send_signal(data)
         if action == 'service' and data['verb'] in ('start', 'stop', 'restart'):
-            unit = data['unit']
-            if not isinstance(unit, str) or not unit.endswith('.service') or len(unit) > 256 or '/' in unit:
-                raise ValueError('Укажите имя службы .service')
+            unit = service_name(data['unit'])
             return run('systemctl', '--no-ask-password', data['verb'], '--', unit)
+        if action == 'adapter':
+            return service_admin({'action': 'adapter', 'name': data.get('name'), 'state': data.get('state')})
+        if action == 'avatar':
+            uid = int(data['uid'])
+            if uid == os.getuid():
+                return self.account_profile.get()['avatar']
+            return account_avatar(uid)
+        if action == 'account':
+            if not administrator(os.getuid()):
+                raise ValueError('Требуются права администратора CLD/OS')
+            operation = {'action': 'account', 'verb': data.get('verb'), 'uid': data.get('uid'),
+                         'username': data.get('username')}
+            if operation['verb'] == 'save':
+                operation['displayName'] = data.get('displayName')
+                if 'picture' in data:
+                    photo = self.account_profile.avatar(data['picture'])
+                    operation['picture'] = {'image': photo.split(',', 1)[1]} if photo else None
+            if operation['verb'] == 'password':
+                operation['newPassword'] = data.get('newPassword')
+            return service_admin(operation)
         if action == 'power' and data['verb'] in ('reboot', 'poweroff'):
             return run('systemctl', '--no-ask-password', data['verb'])
         if action == 'package' and data['verb'] in ('install', 'remove'):
@@ -842,6 +844,8 @@ class Session:
             return self.terminal(action, data)
         if operation == 'system':
             return self.system(action, data)
+        if operation == 'journal':
+            return self.journals.call(action, data)
         raise ValueError('Неизвестная операция')
 
     def window_instances(self):
@@ -930,6 +934,7 @@ class Session:
         return {'ok': process.returncode == 0, 'milliseconds': float(match[1]) if match else None}
 
     def close(self):
+        self.journals.close_all()
         self.disks.close()
         for listing in self.disassemblies.values():
             listing.close()

@@ -92,10 +92,14 @@ export function stream(kind: string, id: string | number, parameters?: boolean |
   return socket;
 }
 
-export function subscribe<T>(feed: 'desktop' | 'mounts' | 'logs' | 'apps', consume: (data: T) => void, problem?: (message: string) => void) {
-  const events = new EventSource(`/api/events/${feed}`);
+export function subscribe<T>(feed: 'desktop' | 'mounts' | 'logs' | 'apps', consume: (data: T) => void, problem?: (message: string) => void,
+  parameters?: Record<string, string>) {
+  const events = new EventSource(`/api/events/${feed}${parameters ? '?' + new URLSearchParams(parameters) : ''}`);
   events.onmessage = event => consume(JSON.parse(event.data));
-  events.addEventListener('problem', event => problem?.(JSON.parse(event.data)));
+  events.addEventListener('problem', event => {
+    if (feed === 'logs') events.close();
+    problem?.(JSON.parse(event.data));
+  });
   return () => events.close();
 }
 

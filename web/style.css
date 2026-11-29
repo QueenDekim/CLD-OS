@@ -157,6 +157,50 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .system-heading h2, .system-heading p { margin: 0; }
 .system-status { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .system-status span { white-space: pre-wrap; max-height: 75px; overflow: auto; }
+.system-pane > [role='tabpanel'], .journal-pane { display: flex; flex-direction: column; gap: 4px; min-height: 0; }
+.system-items { padding: 4px; }
+.system-items .system-item { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(70px, auto);
+  align-items: center; gap: 7px; width: 100%; padding: 4px 7px; text-align: left; margin-bottom: 3px; }
+.system-item small, .system-user small, .system-interface small { display: block; margin-top: 2px; overflow-wrap: anywhere; }
+.system-item strong { overflow-wrap: anywhere; }
+.system-meta { text-align: right; font-size: .85em; overflow-wrap: anywhere; max-width: 140px; }
+.system-table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: left; }
+.system-table th { position: sticky; top: 0; background: var(--r95-color-material); box-shadow: var(--r95-shadow-out); }
+.system-table th, .system-table td { padding: 4px 6px; overflow-wrap: anywhere; }
+.system-table td { border-bottom: 1px solid var(--r95-color-material); }
+.system-table tr > :not(:last-child) { border-right: 1px solid var(--r95-color-material); }
+.system-table tr[data-selected='true'] > td { background: var(--r95-color-headerBackground); color: var(--r95-color-headerText); }
+.system-table .system-table-button { min-height: 19px; min-width: 0; border: 0; padding: 0; box-shadow: none;
+  background: transparent; color: inherit; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.system-network { padding: 6px; }
+.system-interface-group h3 { margin: 5px 0 6px; font-size: 1em; }
+.system-interface-group + .system-interface-group { margin-top: 10px; }
+.system-interface { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; align-items: center;
+  background: var(--r95-color-material); padding: 5px; margin-bottom: 4px; }
+.system-network-actions { display: flex; flex-wrap: wrap; gap: 3px; }
+.system-users { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr)); gap: 5px; align-content: start; padding: 5px; }
+.system-users .system-user { display: flex; align-items: center; justify-content: flex-start; min-width: 0; gap: 5px;
+  background: var(--r95-color-material); color: var(--r95-color-materialText); padding: 6px; text-align: left; white-space: normal; }
+.system-user > :first-child { flex-shrink: 0; }
+.system-user > span:last-child { min-width: 0; }
+.system-user strong { overflow-wrap: anywhere; }
+.system-journal-window { display: flex; width: min(665px, calc(100vw - 40px)); height: min(430px, calc(var(--viewport-height) - 85px)); }
+.journal-entries { user-select: text; padding: 4px; }
+.journal-entry { display: grid; grid-template-columns: max-content minmax(72px, .4fr) minmax(90px, 1fr); gap: 6px;
+  padding: 3px; border-bottom: 1px solid var(--r95-color-material); overflow-wrap: anywhere; }
+.journal-entry time { font-variant-numeric: tabular-nums; font-size: .85em; }
+.journal-entry > :last-child { white-space: pre-wrap; }
+.journal-entry[data-priority='0'], .journal-entry[data-priority='1'], .journal-entry[data-priority='2'], .journal-entry[data-priority='3'] {
+  border-inline-start: 2px solid #bb3832; }
+.system-job { max-height: min(140px, 36%); display: flex; min-height: 0; gap: 3px; align-items: flex-start; }
+.system-job pre { flex: 1 1 auto; align-self: stretch; min-height: 0; margin: 0; padding: 3px; white-space: pre-wrap; user-select: text; }
+.terminal-status button { margin-inline-start: 6px; min-height: 19px; }
+@media (max-width: 500px) {
+  .journal-entry { grid-template-columns: max-content 1fr; }
+  .journal-entry > :last-child { grid-column: 1 / -1; }
+  .system-items .system-item { grid-template-columns: auto minmax(0, 1fr); }
+  .system-meta { grid-column: 2; text-align: left; max-width: none; }
+}
 .pane .terminal { display: flex; flex-direction: column; background: #13232e; padding: 5px; overflow: hidden; }
 .terminal .xterm { flex: 1; min-height: 0; }
 .native-surface { position: relative; overflow: hidden; background: #182934; text-align: center; }
@@ -235,13 +279,12 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .taskbar-buttons > button { min-height: 0; max-width: 170px; height: 100%; }
 .taskbar-app { position: relative; flex: 0 1 170px; display: flex; align-items: center; justify-content: flex-start;
   gap: 4px; padding: 0 6px; text-align: left; overflow: hidden; }
+.taskbar-app.pressed { border: 0; box-shadow: inset 1px 1px var(--r95-color-borderDark), inset -1px -1px var(--r95-color-borderLightest); }
 .taskbar-icon-only { flex: 0 0 auto; justify-content: center; padding: 0; }
 .taskbar-label, .taskbar-preview-title > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .taskbar-count { flex-shrink: 0; margin-left: auto; font-size: 10px; font-weight: bold; }
 .taskbar-icon-only .taskbar-count { position: absolute; top: 1px; right: 2px; padding-inline: 1px;
   background: var(--r95-color-headerBackground); color: var(--r95-color-headerText); line-height: 1; }
-.taskbar-running { position: absolute; bottom: 2px; left: 50%; transform: translateX(-50%); width: 10px; height: 2px;
-  background: var(--r95-color-headerBackground); pointer-events: none; }
 .taskbar-overflow { flex: 0 0 auto; font-weight: bold; }
 .taskbar-popup { position: fixed; left: 2px; bottom: calc(var(--viewport-bottom) + var(--taskbar-height) + 2px); z-index: 100020;
   padding: 4px; max-width: calc(100vw - 4px); max-height: calc(var(--viewport-height) - var(--taskbar-height) - 6px);

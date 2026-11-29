@@ -24,10 +24,11 @@ export type TaskGroup = { id: string; title: string; image: ReactElement; window
 type Start = { label: string; image: ReactElement; action: () => void };
 type Popup = { id: string; anchor: HTMLElement; hold: boolean };
 
-export function DesktopTaskbar({ user, groups, windowOrder, active, shortcuts, restore, minimize, context, editProfile, onError, compact, onPin }: {
+export function DesktopTaskbar({ user, groups, windowOrder, active, shortcuts, restore, minimize, context, panelContext, editProfile, onError, compact, onPin }: {
   user: Identity; groups: TaskGroup[]; windowOrder: string[]; active?: string; shortcuts: Start[];
   restore: (id: string) => void; minimize: (id: string) => void;
   context: (group: TaskGroup, x: number, y: number, windowId?: string) => void; editProfile: () => void;
+  panelContext: (x: number, y: number) => void;
   onError: (message: string) => void; compact: boolean; onPin: (entries: ShortcutTarget[]) => void;
 }) {
   const { t, preferences } = useUi();
@@ -224,7 +225,13 @@ export function DesktopTaskbar({ user, groups, windowOrder, active, shortcuts, r
     return () => observer.disconnect();
   }, []);
 
-  return <Frame className="desktop-taskbar" onDragOver={(event: DragEvent) => {
+  return <Frame className="desktop-taskbar" onContextMenu={(event: MouseEvent) => {
+    if (event.isPropagationStopped()) return;
+    event.preventDefault();
+    cancelPopupTimer();
+    setPopup(undefined);
+    panelContext(event.clientX, event.clientY);
+  }} onDragOver={(event: DragEvent) => {
     if (!event.dataTransfer.types.includes(shortcutMime)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'link';
@@ -264,7 +271,7 @@ export function DesktopTaskbar({ user, groups, windowOrder, active, shortcuts, r
             cancelPopupTimer();
             setPopup(undefined);
           }} onContextMenu={event => {
-            event.preventDefault(); showContext(group, event.clientX, event.clientY);
+            event.preventDefault(); event.stopPropagation(); showContext(group, event.clientX, event.clientY);
           }} onKeyDown={event => {
             if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
               event.preventDefault();
@@ -274,7 +281,6 @@ export function DesktopTaskbar({ user, groups, windowOrder, active, shortcuts, r
           }}>
           {group.image}
           {!iconsOnly && <span className="taskbar-label">{label}</span>}
-          {!!group.windows.length && <span className="taskbar-running" aria-hidden="true"/>}
           {group.windows.length > 1 && <span className="taskbar-count" aria-hidden="true">{group.windows.length}</span>}
         </Button>;
       })}
@@ -291,14 +297,14 @@ export function DesktopTaskbar({ user, groups, windowOrder, active, shortcuts, r
       {openedGroup ? <Frame className="taskbar-previews">
         {openedGroup.windows.map(task => <Button key={task.id} className="taskbar-preview" aria-label={task.title}
           title={task.title} active={task.id === active} onClick={() => { setPopup(undefined); restore(task.id); }}
-          onContextMenu={event => { event.preventDefault(); showContext(openedGroup, event.clientX, event.clientY, task.id); }}>
+          onContextMenu={event => { event.preventDefault(); event.stopPropagation(); showContext(openedGroup, event.clientX, event.clientY, task.id); }}>
           <span className="taskbar-preview-title">{task.image}<span>{task.title}</span></span>
           <TaskPreview id={task.id} icon={task.image} cache={previewCache}/>
         </Button>)}
       </Frame> : <List aria-label={t('Остальные приложения')}>
         {overflow.map(group => <List.Item key={group.id} icon={group.image} className={Cursor.Pointer}
           onClick={() => activate(group, showPopup.anchor)}
-          onContextMenu={(event: MouseEvent) => { event.preventDefault(); showContext(group, event.clientX, event.clientY); }}>
+          onContextMenu={(event: MouseEvent) => { event.preventDefault(); event.stopPropagation(); showContext(group, event.clientX, event.clientY); }}>
           {group.title}{group.windows.length > 1 && ` (${group.windows.length})`}
         </List.Item>)}
       </List>}

@@ -11,7 +11,9 @@ import pwd
 import re
 import secrets
 import select
+import stat
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -34,6 +36,29 @@ def thumbnail(source):
         output = BytesIO()
         picture.save(output, 'PNG')
         return PNG_DATA_URL + base64.b64encode(output.getvalue()).decode('ascii')
+
+
+def account_avatar(uid):
+    account = pwd.getpwuid(uid)
+    home = Path(account.pw_dir)
+    paths = (home / '.local/share/cld-os/profile.json', Path('/var/lib/AccountsService/icons') / account.pw_name,
+             home / '.face', home / '.face.icon')
+    for path in paths:
+        try:
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as source:
+                info = os.fstat(source.fileno())
+                owner = {0, uid} if path.parent == paths[1].parent else {uid}
+                if not stat.S_ISREG(info.st_mode) or info.st_uid not in owner or info.st_size > AVATAR_LIMIT:
+                    continue
+                if path == paths[0]:
+                    avatar = json.loads(source.read(PROFILE_LIMIT)).get('avatar')
+                    if isinstance(avatar, str) and avatar.startswith(PNG_DATA_URL):
+                        return thumbnail(BytesIO(base64.b64decode(avatar[len(PNG_DATA_URL):], validate=True)))
+                else:
+                    return thumbnail(source)
+        except (OSError, ValueError, AttributeError, Image.DecompressionBombError):
+            continue
+    return None
 
 
 def read_password(data, field):
@@ -178,3 +203,16 @@ class AccountProfile:
             change_password(current, new)
             return None
         raise ValueError('Неизвестное действие с профилем')
+
+
+if __name__ == '__main__':
+    try:
+        request = json.load(sys.stdin)
+        action = request['verb']
+        if action not in ('get', 'save'):
+            raise ValueError('Неизвестное действие с профилем')
+        profile = AccountProfile(pwd.getpwuid(os.getuid()).pw_dir)
+        result = {'ok': profile.perform(action, request)}
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        result = {'error': str(error)}
+    print(json.dumps(result, ensure_ascii=False))

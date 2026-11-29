@@ -12,8 +12,9 @@ import { useUi } from './preferences';
 
 type Photo = { image: string; preview: string } | { path: string } | null;
 
-export function AccountProfileDialog({ username, home, profile, changed, close }: {
+export function AccountProfileDialog({ username, home, profile, changed, close, adminUid }: {
   username: string; home: string; profile: AccountProfile;
+  adminUid?: number;
   changed: (profile: AccountProfile) => void; close: () => void;
 }) {
   const { t } = useUi();
@@ -24,6 +25,9 @@ export function AccountProfileDialog({ username, home, profile, changed, close }
   const [status, setStatus] = useState('');
   const [problem, setProblem] = useState('');
   const preview = photo && 'preview' in photo ? photo.preview : photo === null ? undefined : profile.avatar;
+  const profileAction = <T,>(verb: string, values: object) => adminUid === undefined
+    ? rpc<T>('profile', { action: verb, ...values })
+    : rpc<T>('system', { action: 'account', verb, uid: adminUid, username, ...values });
 
   async function drop(file: File) {
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 4 * 1024 * 1024) {
@@ -43,7 +47,7 @@ export function AccountProfileDialog({ username, home, profile, changed, close }
     setStatus('');
     try {
       const picture = photo && 'image' in photo ? { image: photo.image } : photo;
-      const next = await rpc<AccountProfile>('profile', { action: 'save', displayName, picture });
+      const next = await profileAction<AccountProfile>('save', { displayName, picture });
       changed(next);
       setDisplayName(next.displayName);
       setPhoto(undefined);
@@ -59,11 +63,11 @@ export function AccountProfileDialog({ username, home, profile, changed, close }
     const currentPassword = String(fields.get('currentPassword') ?? '');
     const newPassword = String(fields.get('newPassword') ?? '');
     setStatus('');
-    if (!currentPassword || !newPassword) { setProblem('Заполните поля пароля'); return; }
+    if ((adminUid === undefined && !currentPassword) || !newPassword) { setProblem('Заполните поля пароля'); return; }
     if (newPassword !== fields.get('confirmation')) { setProblem('Новые пароли не совпадают'); return; }
     setBusy(true);
     try {
-      await rpc('profile', { action: 'password', currentPassword, newPassword });
+      await profileAction('password', { currentPassword, newPassword });
       setStatus('Пароль изменён');
     } catch (error) { setProblem(errorText(error)); }
     finally { form.reset(); setBusy(false); }
@@ -99,7 +103,7 @@ export function AccountProfileDialog({ username, home, profile, changed, close }
           </Tab>
           <Tab title={t('Пароль')}>
             <form className="profile-form" noValidate onSubmit={event => void changePassword(event)}>
-              <label>{t('Текущий пароль')}<TextInput fullWidth name="currentPassword" type="password" autoComplete="current-password"/></label>
+              {adminUid === undefined && <label>{t('Текущий пароль')}<TextInput fullWidth name="currentPassword" type="password" autoComplete="current-password"/></label>}
               <label>{t('Новый пароль')}<TextInput fullWidth name="newPassword" type="password" autoComplete="new-password"/></label>
               <label>{t('Повторите новый пароль')}<TextInput fullWidth name="confirmation" type="password" autoComplete="new-password"/></label>
               <Button type="submit" disabled={busy}>{t('Изменить пароль')}</Button>
