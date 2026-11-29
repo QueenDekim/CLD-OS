@@ -41,6 +41,7 @@ const en: Record<string, string> = {
   'Магазин приложений недоступен': 'App Store unavailable', 'Магазин приложений не настроен': 'App Store is not configured',
   'Не удалось установить пакет приложения': 'Could not install the application package',
   'Не удалось открыть приложение': 'Could not open the application', 'Повторить': 'Retry',
+  'Приложение не завершило загрузку': 'The application failed to finish loading',
   'Приложение не установлено': 'Application is not installed',
   'Список установленных приложений изменился': 'The installed application list has changed',
   'Для этого приложения пока нет установочного пакета': 'A package is not yet available for this application',

@@ -9,6 +9,7 @@ import '@react95/core/themes/win95.css';
 import { ApiError, errorText, request, rpc, subscribe } from './api';
 import type { Identity, InstalledApp, NativeSize, NativeWindow } from './api';
 import { AccountProfileDialog } from './account-profile';
+import { AppLoading } from './app-loading';
 import { Icon, applicationIcon, fileIcon } from './icons';
 import type { IconName } from './icons';
 import { Applications, NativePane, OpenWithDialog, PowerPane, RunPane, SystemPane, TerminalPane } from './panes';
@@ -67,19 +68,6 @@ const windowGroup = (id: string) => id.replace(/:instance:[a-f0-9-]{36}$/, '');
 const windowId = (current: DesktopWindow[], group: string) => current.some(item => item.id === group)
   ? `${group}:instance:${crypto.randomUUID()}` : group;
 const canResizeWindow = (item: DesktopWindow) => item.app !== 'starting' && item.app !== 'settings' && item.native?.resizable !== false;
-
-function StartingPane() {
-  const { t } = useUi();
-  const surface = useRef<HTMLDivElement>(null);
-  const [art, setArt] = useState('');
-  useLayoutEffect(() => {
-    if (surface.current) setArt(getComputedStyle(surface.current).cursor.match(/url\([^)]*\)/)?.[0] ?? '');
-  }, []);
-  return <RetroFrame ref={surface} className={`launch-wait ${Cursor.Wait}`} role="status">
-    <span className="launch-hourglass" style={{ backgroundImage: art }} aria-hidden="true"/>
-    {t('Запуск программы…')}
-  </RetroFrame>;
-}
 
 function nativePositionGroup(window: NativeWindow) {
   const names = window.wmClass.filter(Boolean).map(name => name.toLowerCase().slice(0, 96));
@@ -821,7 +809,7 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
       {item.app === 'terminal' && item.terminal && <TerminalPane id={item.terminal} account={`${user.host}:${user.username}`}/>}
       {item.app === 'system' && <SystemPane user={user} instance={item.runtime}/>}
       {item.app === 'settings' && <SettingsPane home={user.home} instance={item.runtime}/>}
-      {item.app === 'starting' && <StartingPane/>}
+      {item.app === 'starting' && <AppLoading message="Запуск программы…"/>}
       {item.app === 'service' && user.admin && <ServiceSettings/>}
       {item.app === 'store' && <StorePane launch={launch} changed={refreshApps}/>}
       {item.app === 'power' && <PowerPane onLogout={signOut}/>}

@@ -45,9 +45,37 @@ try {
   if (phase === 'all' || phase === 'store') {
   await start('Магазин приложений');
   const store = page.getByRole('dialog', { name: 'Магазин приложений', exact: true });
-  await store.getByRole('button', { name: 'Установить', exact: true }).click();
-  await store.getByRole('button', { name: 'Открыть', exact: true }).click();
-  const playerWindow = page.getByRole('dialog', { name: 'Медиаплеер', exact: true });
+  const playerName = /^(Медиаплеер|Media Player)$/;
+  const release = store.locator('.store-release').filter({ has: page.getByText(playerName, { exact: true }) });
+  await release.waitFor();
+  const install = release.getByRole('button', { name: 'Установить', exact: true });
+  if (await install.count()) await install.click();
+  const launch = Promise.withResolvers();
+  const restore = Promise.withResolvers();
+  const restoring = Promise.withResolvers();
+  await page.route('**/api/store/run/media-player', async route => {
+    await launch.promise;
+    await route.continue();
+  }, { times: 1 });
+  await page.route('**/api/app-state/*/playback', async route => {
+    restoring.resolve();
+    await restore.promise;
+    await route.continue();
+  }, { times: 1 });
+  await release.getByRole('button', { name: 'Открыть', exact: true }).click();
+  const playerWindow = page.getByRole('dialog', { name: playerName, exact: true });
+  const loading = playerWindow.getByRole('status').getByText('Загрузка…', { exact: true });
+  await loading.waitFor();
+  assert.equal(await playerWindow.locator('iframe').count(), 0);
+  launch.resolve();
+  await Promise.race([restoring.promise, page.waitForTimeout(15000).then(() => { throw new Error('No playback state request'); })]);
+  assert(await loading.isVisible());
+  assert(!(await playerWindow.locator('iframe').isVisible()));
+  restore.resolve();
+  await loading.waitFor({ state: 'hidden' });
+  const source = new URL(await playerWindow.locator('iframe').getAttribute('src'));
+  assert.equal(source.origin, new URL(process.env.CLD_BROWSER_URL).origin);
+  assert.match(source.pathname, /^\/store-apps\/media-player\//);
   const player = playerWindow.frameLocator('iframe');
   const play = player.getByRole('button', { name: 'Воспроизвести', exact: true });
   await play.waitFor();

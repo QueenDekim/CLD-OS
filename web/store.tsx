@@ -7,6 +7,7 @@ import { Icon, applicationIcon } from './icons';
 import { useUi } from './preferences';
 import { useAudioLevel } from './audio-level';
 import { useApplicationState } from './workspace-state';
+import { AppLoading } from './app-loading';
 
 type Release = { id: string; name: string; description: string; version: string };
 type Catalog = { available: Release[]; installed: InstalledApp[]; unavailable: boolean };
@@ -107,13 +108,21 @@ export function StorePane({ launch, changed }: { launch: (app: InstalledApp) => 
 type DocumentRequest = { id: string } & ({ action: 'open' } | { action: 'save'; name: string; contents: ArrayBuffer });
 const documentLimit = 4 * 1024 * 1024;
 
-export function StoreFrame({ instance, appId, url, title, home, visible, playback, displayName, onPlayback, onUnsupported }: {
+type StoreFrameProps = {
   instance: string;
   appId: string; url: string; title: string; home: string; visible: boolean; playback?: DefaultPlayback;
   displayName: string;
   onPlayback: (file: DefaultPlayback) => void;
   onUnsupported: (playback: DefaultPlayback) => void;
-}) {
+};
+
+export function StoreFrame(props: StoreFrameProps) {
+  const [attempt, setAttempt] = useState(0);
+  return <StoreFrameAttempt key={attempt} {...props} onRetry={() => setAttempt(value => value + 1)}/>;
+}
+
+function StoreFrameAttempt({ instance, appId, url, title, home, visible, playback, displayName,
+  onPlayback, onUnsupported, onRetry }: StoreFrameProps & { onRetry: () => void }) {
   const { preferences, t } = useUi();
   const audio = useAudioLevel();
   const iframe = useRef<HTMLIFrameElement>(null);
@@ -121,16 +130,17 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
   const [channel, setChannel] = useState<MessagePort>();
   const [source, setSource] = useState<string>();
   const [failed, setFailed] = useState('');
-  const [retry, setRetry] = useState(0);
   const [picker, setPicker] = useState(false);
   const [documentRequest, setDocumentRequest] = useState<DocumentRequest>();
   const pendingDocument = useRef<string>();
   const lastFolder = useRef(home);
   const [ready, setReady] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [shown, setShown] = useState(false);
   const [ratingId, setRatingId] = useState<string | null>();
   const current = useRef({ playback, onUnsupported });
   current.current = { playback, onUnsupported };
-  useApplicationState(iframe, 'null', instance, channel);
+  const restoring = useApplicationState(iframe, 'null', instance, channel);
   const { language, theme, text, icons } = preferences;
   const rankedGame = appId === 'store:klondike' || appId === 'store:freecell';
   const editImage = appId === 'store:paint';
@@ -142,7 +152,6 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
   useEffect(() => {
     let active = true;
     const slug = appId.slice(6);
-    setFailed('');
     void request<{ entry: string }>(url).then(({ entry }) => {
       const entryUrl = new URL(entry, location.origin);
       const path = entryUrl.pathname.split('/');
@@ -154,7 +163,19 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
       if (active) setSource(entryUrl.href);
     }).catch(error => { if (active) setFailed(errorText(error)); });
     return () => { active = false; };
-  }, [url, appId, instanceKey, retry]);
+  }, [url, appId, instanceKey]);
+
+  useEffect(() => {
+    if (!source || (loaded && ready)) return;
+    const timeout = window.setTimeout(() => setFailed('Приложение не завершило загрузку'), 45_000);
+    return () => window.clearTimeout(timeout);
+  }, [source, loaded, ready]);
+
+  useEffect(() => {
+    if (shown || !loaded || !ready || restoring) return;
+    const frame = requestAnimationFrame(() => setShown(true));
+    return () => cancelAnimationFrame(frame);
+  }, [loaded, ready, restoring, shown]);
 
   useLayoutEffect(() => {
     let connected: MessagePort | undefined;
@@ -273,12 +294,16 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
   }
 
   return <>
-    {source ? <iframe ref={iframe} className="web-app fill" src={source} title={title}
-      sandbox={['allow-scripts', doom && 'allow-pointer-lock', usesForm && 'allow-forms',
-        appId === 'store:network-analyzer' && 'allow-downloads'].filter(Boolean).join(' ')}
-      allow={appId === 'store:character-map' ? 'clipboard-write *' : 'autoplay *'} referrerPolicy="no-referrer"/>
-      : <Frame className="pane"><span role="status">{t(failed || 'Загрузка…')}</span>
-        {failed && <Button onClick={() => setRetry(value => value + 1)}>{t('Повторить')}</Button>}</Frame>}
+    {failed ? <Frame className="pane"><span role="alert">{t(failed)}</span>
+      <Button onClick={onRetry}>{t('Повторить')}</Button></Frame>
+      : <Frame className="store-app-viewport fill">
+        {source && <iframe ref={iframe} className="web-app fill" src={source} title={title}
+          onLoad={() => setLoaded(true)} style={shown ? undefined : { visibility: 'hidden' }}
+          sandbox={['allow-scripts', doom && 'allow-pointer-lock', usesForm && 'allow-forms',
+            appId === 'store:network-analyzer' && 'allow-downloads'].filter(Boolean).join(' ')}
+          allow={appId === 'store:character-map' ? 'clipboard-write *' : 'autoplay *'} referrerPolicy="no-referrer"/>}
+        {!shown && <Frame className="store-app-loading"><AppLoading message="Загрузка…"/></Frame>}
+      </Frame>}
     {documentRequest && <FilePicker home={home} picker={{ id: documentRequest.id, folder: lastFolder.current,
       title: documentRequest.action === 'save' ? 'Сохранение файла' : 'Открыть файл', save: documentRequest.action === 'save',
       name: documentRequest.action === 'save' ? documentRequest.name : undefined,

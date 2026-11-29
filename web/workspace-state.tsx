@@ -71,6 +71,7 @@ export function useWindowState<T>(instance: string | undefined, key: string, ini
 
 export function useApplicationState(iframe: RefObject<HTMLIFrameElement>, origin: string, instance: string, channel?: MessagePort) {
   const writes = useRef(new Map<string, { next: unknown; busy: boolean; queued: boolean }>());
+  const [restoring, setRestoring] = useState(0);
   useLayoutEffect(() => {
     if (origin === 'null' && !channel) return;
     const pending = writes.current;
@@ -86,9 +87,12 @@ export function useApplicationState(iframe: RefObject<HTMLIFrameElement>, origin
       const { kind, key, value } = event.data ?? {};
       if (typeof key !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(key)) return;
       if (kind === 'cld:load-state') {
+        if (channel) setRestoring(current => current + 1);
         reply({ kind: 'cld:state-loading', key });
         void loadWorkspaceState(instance, key).then(value => reply({ kind, key, value }),
-          error => reply({ kind, key, error: errorText(error) }));
+          error => reply({ kind, key, error: errorText(error) })).finally(() => {
+          if (active && channel) setRestoring(current => current - 1);
+        });
       } else if (kind === 'cld:save-state' && value !== undefined) {
         if (!pending.has(key) && pending.size >= 32) return;
         const write = pending.get(key) ?? { next: undefined, busy: false, queued: false };
@@ -112,6 +116,7 @@ export function useApplicationState(iframe: RefObject<HTMLIFrameElement>, origin
     target.addEventListener('message', receive as EventListener);
     return () => { active = false; pending.clear(); target.removeEventListener('message', receive as EventListener); };
   }, [iframe, origin, instance, channel]);
+  return restoring;
 }
 
 export function WebSessionFrame({ url, title, instance }: { url: string; title: string; instance: string }) {
