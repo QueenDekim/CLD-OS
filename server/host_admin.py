@@ -1,5 +1,6 @@
 """Structured host administration commands executed by the authenticated admin socket."""
 
+import configparser
 import json
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -11,8 +12,13 @@ import stat
 import subprocess
 import sys
 from uuid import uuid4
+from urllib.error import HTTPError
+from urllib.parse import quote
+from urllib.request import urlopen
 import xml.etree.ElementTree as ET
 import configuration_files as configurations
+from host_capture import capture, latest_capture
+from host_storage import disk_action
 from samba_setup import activate as activate_samba, prepare as prepare_samba
 from samba_directory import browse as browse_samba, open_directory, relative_container
 
@@ -114,6 +120,53 @@ def package_rows(source, command, scope, apps_only=False):
         rows = [line.split('\t') for line in execute(*command, 'list', *scope, *selection,
                                                     '--columns=application,version').splitlines()]
     return [row for row in rows if row and re.fullmatch(PACKAGE_NAME, row[0])]
+
+
+def package_search(source, command, scope, query):
+    if not query:
+        return []
+    if source == 'apt':
+        lines = execute('/usr/bin/apt-cache', 'search', '--names-only', '--', re.escape(query)).splitlines()
+        found = ((parts[0], '', parts[1]) for line in lines if len(parts := line.split(' - ', 1)) == 2)
+    elif source == 'snap':
+        lines = execute(*command, 'find', '--', query, allow_failure=True).splitlines()[1:]
+        found = ((parts[0], '', parts[1]) for line in lines if len(parts := line.split(None, 1)) == 2)
+    elif source == 'pipx':
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}', query):
+            return []
+        try:
+            with urlopen(f'https://pypi.org/pypi/{quote(query, safe="")}/json', timeout=5) as response:
+                info = json.loads(response.read(4 * 1024 * 1024))['info']
+        except HTTPError as error:
+            if error.code == 404:
+                return []
+            raise
+        found = [(info['name'], '', f"{info['version']} · {info.get('summary') or ''}")]
+    else:
+        lines = execute(*command, 'search', *scope, '--columns=application:f,remotes:f,description:f', '--', query).splitlines()
+        found = ((parts[0], remote, parts[2] if len(parts) > 2 else '') for line in lines
+                 if len(parts := line.split('\t', 2)) >= 2 for remote in parts[1].split(','))
+    return [{'id': name, 'origin': origin.strip(), 'values': [name, description[:280], origin.strip()]}
+            for name, origin, description in found if re.fullmatch(PACKAGE_NAME, name)][:125]
+
+
+def package_binaries(source, command, scope, name):
+    if source == 'apt':
+        paths = execute('dpkg-query', '-L', name).splitlines()
+        return [path for path in paths if re.match(r'^/(?:usr/(?:local/)?)?s?bin/', path)
+                and Path(path).is_file() and os.access(path, os.X_OK)]
+    if source == 'snap':
+        return [str(path) for path in sorted(Path('/snap/bin').glob('*'))
+                if path.name == name or path.name.startswith(name + '.')]
+    if source == 'pipx':
+        app = json.loads(execute(*command, 'list', '--json')).get('venvs', {}).get(name, {})
+        return [entry['__Path__'] for entry in app.get('metadata', {}).get('main_package', {}).get('app_paths', [])
+                if isinstance(entry, dict) and isinstance(entry.get('__Path__'), str)]
+    location = execute(*command, 'info', *scope, '--show-location', '--', name)
+    metadata = configparser.ConfigParser(interpolation=None, strict=False)
+    metadata.read_string(execute(*command, 'info', *scope, '--show-metadata', '--', name))
+    entry = metadata.get('Application', 'command', fallback='')
+    return [str(Path(location) / 'files/bin' / entry)] if entry and '/' not in entry else []
 
 
 def configuration_admin(payload, uid):
@@ -362,24 +415,7 @@ def run_host_admin(payload, uid=0):
                           '--graphics', 'none', '--network', 'none', '--disk', f'path={disk},format=qcow2', '--print-xml')
             return {'text': execute(*virsh, 'define', '/dev/stdin', content=xml)}
     elif section == 'disks':
-        if action == 'list':
-            devices = json.loads(execute('lsblk', '-e', '7', '-l', '-J', '-p',
-                                         '-o', 'NAME,TYPE,SIZE,FSTYPE,FSUSE%,MOUNTPOINTS,MODEL'))['blockdevices']
-            rows = []
-            for device in devices:
-                name = device['name']
-                values = [name, device['type'], device['size'], device['fstype'], device['fsuse%'],
-                          ', '.join(value for value in device['mountpoints'] or [] if value), device['model']]
-                rows.append({'id': name, 'values': [value or '' for value in values]})
-            return {'rows': rows[:150]}
-        if action == 'smart':
-            if not shutil.which('smartctl'):
-                return {'missing': 'smartmontools'}
-            device = target(payload, r'/dev/[A-Za-z][A-Za-z0-9_-]{0,63}')
-            listed = execute('lsblk', '-dnpo', 'NAME,TYPE')
-            if device not in {row.split()[0] for row in listed.splitlines() if row.endswith(' disk')}:
-                raise ValueError('Select a physical disk shown by lsblk')
-            return {'text': execute('smartctl', '-a', device, allow_failure=True)[-15000:]}
+        return disk_action(payload, execute)
     elif section == 'firewall':
         if action == 'list':
             return {'rows': [{'id': name, 'values': [name, binary, 'Installed' if shutil.which(binary) else 'Missing']}
@@ -503,16 +539,19 @@ exec /usr/bin/apt-get install -y "$@"
     elif section == 'network':
         adapters = sorted(path.name for path in Path('/sys/class/net').iterdir())
         if action == 'list':
-            return {'rows': [{'id': name, 'values': [name]} for name in adapters]}
+            return {'rows': [{'id': name, 'values': [name]} for name in adapters], 'capture': latest_capture(uid)}
         if action == 'capture':
-            if not shutil.which('tcpdump'):
+            tool = shutil.which('tcpdump')
+            if not tool:
                 return {'missing': 'tcpdump'}
             adapter = target(payload, r'[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}')
             if adapter not in adapters:
                 raise ValueError('Select a host network interface')
-            packets = execute('timeout', '--signal=INT', '5', 'tcpdump', '-nn', '-p', '-c', '25', '-s', '96',
+            packets = execute('timeout', '--signal=INT', '5', tool, '-nn', '-p', '-c', '25', '-s', '96',
                               '-i', adapter, accepted=(0, 124))
             return {'text': packets or 'No packet headers captured during the interval.'}
+        if action in ('start', 'stop', 'status', 'export'):
+            return capture(payload, uid, execute)
     elif section == 'config':
         return configuration_admin(payload, uid)
     elif section == 'packages':
@@ -526,14 +565,40 @@ exec /usr/bin/apt-get install -y "$@"
             query = str(payload.get('query', '')).strip().casefold()[:80]
             rows = package_rows(source, command, scope)
             return {'rows': [{'id': row[0], 'values': row} for row in rows if query in row[0].casefold()][:150]}
+        if action == 'search':
+            query = payload.get('query', '')
+            if not isinstance(query, str) or re.search(r'[\x00-\x1f]', query) or len(query) > 80:
+                raise ValueError('Invalid search phrase')
+            return {'rows': package_search(source, command, scope, query.strip())}
         name = target(payload, PACKAGE_NAME)
-        if action == 'remove':
+        if action == 'binaries':
+            return {'paths': package_binaries(source, command, scope, name)[:150]}
+        if action == 'install':
+            if source == 'apt':
+                return package_job('/usr/bin/apt-get', 'install', '-y', '--', name)
+            if source in ('snap', 'pipx'):
+                if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}', name):
+                    raise ValueError('Invalid package name')
+                return package_job(*command, 'install', '--', name)
+            origin = payload.get('origin')
+            remotes = execute(*command, 'remotes', *scope, '--columns=name:f').splitlines()
+            if not isinstance(origin, str) or not re.fullmatch(PACKAGE_NAME, origin) or origin not in remotes:
+                raise ValueError('Choose a package from a configured Flatpak remote')
+            return package_job(*command, 'install', *scope, '-y', '--', origin, name)
+        if action in ('remove', 'purge'):
+            purge = action == 'purge'
             commands = {'apt': ('/usr/bin/apt-get', 'remove', '-y', name), 'snap': ('/usr/bin/snap', 'remove', name),
                         'flatpak': (*command, 'uninstall', *scope, '-y', '--', name),
                         'flatpak-user': (*command, 'uninstall', *scope, '-y', '--', name),
                         'pipx': (*command, 'uninstall', name)}
-            if source == 'apt' and name.split(':')[0] == 'cld-os':
+            if source == 'apt' and name.split(':')[0].rstrip('+-') == 'cld-os':
                 raise ValueError('Remove CLD/OS using APT on the host')
+            if purge and source == 'apt':
+                return package_job('/usr/bin/apt-get', 'purge', '-y', '--', name)
+            if purge and source == 'snap':
+                return package_job(*command, 'remove', '--purge', name)
+            if purge and source in ('flatpak', 'flatpak-user'):
+                return package_job(*command, 'uninstall', *scope, '--delete-data', '-y', '--', name)
             return package_job(*commands[source])
         if action == 'reinstall' and source == 'apt':
             return package_job('/usr/bin/apt-get', 'install', '--reinstall', '-y', name)

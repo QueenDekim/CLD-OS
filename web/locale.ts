@@ -1,4 +1,5 @@
 const en: Record<string, string> = {
+  'Открыть в новом окне': 'Open in a new window', 'Новое окно': 'New window',
   'Мой сервер': 'My Server', 'Проводник': 'Explorer', 'Программы': 'Programs', 'Терминал': 'Terminal',
   'Выполнить': 'Run', 'Завершение работы': 'Shut Down', 'Настройки WebGUI': 'WebGUI Settings', 'Пуск': 'Start',
   'Рабочий стол': 'Desktop', 'Область уведомлений': 'Notification area', 'Меню приложения': 'Application menu',

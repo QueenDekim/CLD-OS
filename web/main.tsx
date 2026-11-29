@@ -13,7 +13,7 @@ import { Icon, applicationIcon, fileIcon } from './icons';
 import type { IconName } from './icons';
 import { Applications, NativePane, OpenWithDialog, PowerPane, RunPane, SystemPane, TerminalPane } from './panes';
 import { FilePicker, Files } from './explorer';
-import type { Chooser } from './explorer';
+import type { Chooser, ExplorerClipboard } from './explorer';
 import { DesktopTaskbar } from './taskbar';
 import { useDesktopViewport } from './viewport';
 import type { DesktopViewport } from './viewport';
@@ -63,6 +63,9 @@ type SessionLayout = { updated?: number; windows?: WindowSession };
 
 const chrome = { width: 14, height: 43 };
 const positionKey = (group: string, slot: number) => JSON.stringify([group, slot]);
+const windowGroup = (id: string) => id.replace(/:instance:[a-f0-9-]{36}$/, '');
+const windowId = (current: DesktopWindow[], group: string) => current.some(item => item.id === group)
+  ? `${group}:instance:${crypto.randomUUID()}` : group;
 const canResizeWindow = (item: DesktopWindow) => item.app !== 'starting' && item.app !== 'settings' && item.native?.resizable !== false;
 
 function StartingPane() {
@@ -191,7 +194,7 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
   const title = item.native ? item.title : t(item.title);
   const Maximize = item.maximized ? TitleBar.Restore : TitleBar.Maximize;
   return <RetroFrame ref={frame} id={`cld-window-${item.id}`} role="dialog" aria-label={title} className={`window-frame desk-window ${item.app} ${item.maximized ? 'maximized' : ''}`} hidden={item.hidden}
-    data-store-app={item.store ? item.id.slice('web-store:'.length) : undefined}
+    data-store-app={item.store ? windowGroup(item.id).slice('web-store:'.length) : undefined}
     style={{ '--window-x': `${left}px`, '--window-y': `${top}px`, '--window-width': `${windowWidth}px`,
       '--window-height': `${visibleHeight}px`, zIndex: item.z, width: contentWidth === undefined ? item.shellSize?.width : contentWidth + chrome.width,
       height: contentHeight === undefined ? item.shellSize?.height : contentHeight + chrome.height } as CSSProperties} onPointerDown={onFocus}
@@ -261,6 +264,7 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
   const [editingProfile, setEditingProfile] = useState(false);
   const [shortcutPicker, setShortcutPicker] = useState<'program' | 'file' | 'folder'>();
   const [dialog, setDialog] = useState<DialogRequest>();
+  const [explorerClipboard, setExplorerClipboard] = useState<ExplorerClipboard>();
   const [openWith, setOpenWith] = useState<string>();
   const [problem, setProblem] = useState('');
   const [savedLayout] = useState(initialSession);
@@ -285,7 +289,7 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
   const dismissedLaunches = useRef(new Set<string>());
   const pendingLaunches = useRef(new Set<string>());
   const mediaAttempt = useRef(0);
-  const playingToken = useRef(Object.values(savedSession).find(item => item.playback)?.playback?.token);
+  const playingToken = useRef(Object.values(savedSession).find(item => item.playback && !item.playback.manual)?.playback?.token);
   const [choosers, setChoosers] = useState<Chooser[]>([]);
   const order = useRef(Math.max(1, ...Object.values(savedSession).map(item => item.z)));
   const refreshApps = useCallback(() => { void rpc<InstalledApp[]>('apps').then(setApps, error => notify(errorText(error))); }, []);
@@ -317,10 +321,11 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
   }, [savedSession]);
   const [windows, setWindows] = useState<DesktopWindow[]>(() => {
     const initial: DesktopWindow[] = [];
-    for (const key of Object.keys(shortcuts) as Shortcut[]) {
-      if (key === 'terminal' || (key === 'service' && !user.admin) || savedSession[key]?.app !== key) continue;
+    for (const [id, saved] of Object.entries(savedSession)) {
+      const key = windowGroup(id) as Shortcut;
+      if (key === 'terminal' || (key === 'service' && !user.admin) || saved.app !== key || !Object.hasOwn(shortcuts, key)) continue;
       const [title, icon] = shortcuts[key];
-      initial.push(restoreWindow(makeWindow(initial, key, title, icon, key)));
+      initial.push(restoreWindow(makeWindow(initial, id, title, icon, key, key)));
     }
     return initial;
   });
@@ -389,10 +394,12 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
         collectedWeb = true;
         setWindows(current => {
           const open = [...current];
-          for (const app of available) {
-            const id = `web-${app.id}`;
-            if (app.url && savedSession[id]?.app === 'web' && !open.some(win => win.id === id)) {
-              open.push(restoreWindow({ ...makeWindow(open, id, app.name, applicationIcon(app), 'web'),
+          const byGroup = new Map(available.map(app => [`web-${app.id}`, app]));
+          for (const [id, saved] of Object.entries(savedSession)) {
+            const group = windowGroup(id);
+            const app = byGroup.get(group);
+            if (saved.app === 'web' && app?.url && !open.some(win => win.id === id)) {
+              open.push(restoreWindow({ ...makeWindow(open, id, app.name, applicationIcon(app), 'web', group),
                 url: app.url, store: app.store, artwork: app.icon }));
             }
           }
@@ -515,6 +522,10 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
       return;
     }
     const location = folder ? { path: folder } : undefined;
+    if (app === 'files') {
+      setWindows(current => [...current, { ...makeWindow(current, windowId(current, app), title, icon, app, app), location }]);
+      return;
+    }
     setWindows(current => current.some(item => item.id === app)
       ? current.map(item => item.id === app ? { ...item, location: location ?? item.location, hidden: false, z: ++order.current } : item)
       : [...current, { ...makeWindow(current, app, title, icon, app), location }]);
@@ -573,10 +584,10 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
         void rpc('launch-status', { id }).catch(() => {});
       }
       if (item.terminal) {
-        delete restoredPositions.current[item.id];
         void rpc('terminal', { id: item.terminal, action: 'close' }).catch(error => notify(errorText(error)));
         void rpc('app-state', { action: 'drop', instance: item.id }).catch(() => {});
       }
+      delete restoredPositions.current[item.id];
       if (item.runtime) void rpc('app-state', { action: 'drop', instance: item.runtime }).catch(() => {});
       setWindows(current => current.filter(window => window.id !== item.id));
       return;
@@ -609,10 +620,13 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
   }
   function launch(app: InstalledApp, playback?: DefaultPlayback) {
     if (!app.url) { void startNative(app.name, applicationIcon(app), { id: app.id }, app.icon); return; }
-    const id = `web-${app.id}`;
-    setWindows(current => current.some(win => win.id === id)
-      ? current.map(win => win.id === id ? { ...win, url: app.url, playback: playback ?? win.playback, hidden: false, z: ++order.current } : win)
-      : [...current, { ...makeWindow(current, id, app.name, applicationIcon(app), 'web'), url: app.url, store: app.store, artwork: app.icon, playback }]);
+    const group = `web-${app.id}`;
+    setWindows(current => {
+      const player = playback && current.find(win => win.positionGroup === group && win.playback && !win.playback.manual);
+      if (player) return current.map(win => win.id === player.id ? { ...win, url: app.url, playback, hidden: false, z: ++order.current } : win);
+      return [...current, { ...makeWindow(current, windowId(current, group), app.name, applicationIcon(app), 'web', group),
+        url: app.url, store: app.store, artwork: app.icon, playback }];
+    });
   }
   async function openFile(path: string) {
     const attempt = ++mediaAttempt.current;
@@ -637,9 +651,9 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
     void startNative(playback.path.split('/').at(-1) || playback.path, fileIcon(playback.path), { path: playback.path });
   }
   function useMediaFile(item: DesktopWindow, playback: DefaultPlayback) {
-    const previous = playingToken.current;
+    const previous = item.playback?.token;
     if (previous && previous !== playback.token) void rpc('media', { action: 'release', id: previous }).catch(() => {});
-    playingToken.current = playback.token;
+    if (previous === playingToken.current) playingToken.current = undefined;
     setWindows(current => current.map(window => window.id === item.id ? { ...window, playback } : window));
   }
   async function addShortcuts(targets: ShortcutTarget[]) {
@@ -798,7 +812,8 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
       onResize={size => void rpc('window', { id: item.native?.id, action: 'resize', ...size }).catch(error => notify(errorText(error)))}
       onAction={action => control(item, action)}>
       {item.app === 'files' && <Files home={user.home} location={item.location} onShortcut={addShortcuts} onOpen={openFile}
-        onOpenWith={setOpenWith} instance={item.runtime}
+        onOpenWith={setOpenWith} instance={item.runtime} onOpenFolder={path => void open('files', path)}
+        clipboard={explorerClipboard} setClipboard={setExplorerClipboard}
         onWallpaper={setWallpaper} onNavigate={path => setWindows(current => current.map(window =>
           window.id === item.id ? { ...window, location: { path } } : window))}/>}
       {item.app === 'apps' && <Applications apps={apps} onLaunch={launch} onRefresh={refreshApps} onSudo={launchSudo} instance={item.runtime}
@@ -811,7 +826,7 @@ function Desktop({ user, signOut, initialLayout, initialSession, viewport }: {
       {item.app === 'store' && <StorePane launch={launch} changed={refreshApps}/>}
       {item.app === 'power' && <PowerPane onLogout={signOut}/>}
       {item.app === 'run' && <RunPane instance={item.runtime} onLaunch={() => control(item, 'close')}/>}
-      {item.url && item.runtime && item.store && <StoreFrame key={item.url} instance={item.runtime} appId={item.id.slice(4)} url={item.url}
+      {item.url && item.runtime && item.store && <StoreFrame key={item.url} instance={item.runtime} appId={windowGroup(item.id).slice(4)} url={item.url}
         title={t(item.title)} home={user.home} visible={!item.hidden} playback={item.playback}
         onPlayback={file => useMediaFile(item, file)} onUnsupported={useSystemPlayer}/>}
       {item.url && item.runtime && !item.store && <WebSessionFrame instance={item.runtime} url={item.url} title={item.title}/>}

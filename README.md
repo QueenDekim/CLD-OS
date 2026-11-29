@@ -64,6 +64,8 @@ The package depends on FFmpeg. For supported streams, H.264 uses NVENC or VA-API
 
 Explorer provides a directory tree and persistent icon or details view. It supports multi-selection, file operations under the Linux account's permissions, and opening files through the account's MIME associations. If the default image handler fails at launch, CLD/OS tries another registered handler. **Upload file** shows a progress dialog and sends the file in 1 MiB chunks. Explorer uploads have no fixed total-size limit. Explorer's download action supports individual files up to 4 MiB.
 
+Open Explorer again or choose **Open in a new window** from a folder's context menu. Each Explorer window keeps its own directory and navigation history. Drag files or folders between Explorer windows to move them. Hold **Ctrl** to copy them, or use the shared Cut, Copy, and Paste commands. Web apps also open in separate windows and keep their own state.
+
 Create shortcuts to apps, files, or folders by dragging to the desktop or using the relevant context menu. Shortcuts and entries in **Programs** open with a double-click. Drag selected desktop icons together and drop them onto the grid. **Delete** prompts for confirmation. Accessible mounts under `/media`, `/run/media`, and `/mnt` appear on the desktop.
 
 The XDG FileChooser portal opens the WebGUI Explorer for compatible file dialogs. Qt applications can use the corresponding `qt5-xdgdesktopportal-platformtheme` or `qt6-xdgdesktopportal-platformtheme` package. Applications with their own file browsers display those dialogs in their native windows.
@@ -86,12 +88,13 @@ The IRC client connects to servers that offer secure IRCv3 WebSocket access. 3D 
 
 The administration apps install and open independently. They require membership in `cld-os-admin`.
 
-- **Samba Directory** prepares primary, writable replica, and read-only replica controllers. A separate activation step applies the prepared configuration. It also displays AD users, groups, organisational units, policy, replication, and FSMO roles.
-- **Mail Server** installs and controls Postfix and Dovecot and can set the outgoing mail domain from the Samba realm.
-- **Firewall Manager** lists rules and manages port rules for UFW, firewalld, nftables and iptables. For nftables, choose an existing family, table, and chain. The changes apply to the running ruleset.
-- **Package Manager** supports APT, Snap, system and per-user Flatpak, and the signed-in user's pipx environment.
-- **Configuration Editor** lists installed software from APT, Snap, system and per-user Flatpak, and pipx. Select an application to see its package-managed configuration files and common per-user configuration locations. The editor opens regular UTF-8 files up to 16 KiB.
-- **Server Services**, **Disk Monitor**, **Network Analyzer**, **Docker Manager**, and **QEMU Manager** cover service installation, storage and SMART, packet headers, containers, and libvirt guests respectively.
+- **Package Manager** searches and installs from APT, Snap, and configured Flatpak remotes, or looks up a Python package by its exact PyPI name for pipx. View installed executable paths and remove packages using the selected manager's purge options.
+- **Configuration Editor** finds package-managed system and common user configuration files. It opens UTF-8 files up to 16 KiB with line numbers and syntax highlighting.
+- **Disk Monitor** shows drive type, available SMART sensors, estimated health, and live read and write charts. SMART details require `smartmontools`.
+- **Network Analyzer** captures packet headers from a selected host interface until stopped or for a timed interval and exports a PCAP. Captures require `tcpdump` and have a 70,000-packet limit.
+- **Docker Manager** manages containers. Server Services, Samba Directory, QEMU Manager, Mail Server, and Firewall Manager are temporarily hidden from the catalog.
+
+Klondike uses classic Windows move and time scoring. FreeCell ranks completed deals by moves and time. Start a rated deal from a game's leaderboard and submit the result after completing it. The hosted leaderboard validates moves against the issued deal before publishing a score.
 
 The tray volume controls native audio and the store's Media Player and Internet Radio. Internet Radio includes a snapshot of public HTTPS stations from Radio Browser with region, country, and name filters. Binary Editor shows a pageable instruction listing, searchable symbols, and address navigation. Markdown Editor highlights fenced code blocks that specify their language.
 

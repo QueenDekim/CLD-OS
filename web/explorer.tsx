@@ -3,7 +3,8 @@ import { ProgressBar } from '@react95/core/ProgressBar';
 import { Tree } from '@react95/core/Tree';
 import type { TreeProps } from '@react95/core/Tree';
 import { Tooltip } from '@react95/core/Tooltip';
-import type { DragEvent, MouseEvent, PointerEvent } from 'react';
+import { useId } from 'react';
+import type { Dispatch, DragEvent, MouseEvent, PointerEvent, SetStateAction } from 'react';
 import { errorText, rpc, uploadFile } from './api';
 import type { FileEntry } from './api';
 import { ContextMenu } from './context-menu';
@@ -14,11 +15,15 @@ import type { DialogRequest } from './dialog';
 import { Icon, fileIcon } from './icons';
 import { useUi } from './preferences';
 import { selectionModifier, useSelection } from './selection';
-import { beginShortcutDrag } from './desktop-shortcuts';
+import { beginShortcutDrag, draggedShortcuts } from './desktop-shortcuts';
 import type { ShortcutTarget } from './desktop-shortcuts';
 import { useWindowState } from './workspace-state';
 
 const parent = (path: string) => path.replace(/\/*$/, '').replace(/\/[^/]+$/, '') || '/';
+const fileDrag = 'application/x-cld-explorer';
+const changed = 'cld-explorer-files-changed';
+type TransferEntry = Pick<FileEntry, 'path' | 'name'>;
+export type ExplorerClipboard = { files: TransferEntry[]; cut: boolean };
 type Transfer = { name: string; total: number; fraction: number; stage: 'sending' | 'writing' | 'done' | 'error'; error?: string };
 export type Chooser = { id: string; title: string; folder?: string; directory?: boolean; multiple?: boolean; save?: boolean;
   name?: string; accept?: string; filters?: [string, [number, string][]][]; filterIndex?: number; media?: boolean };
@@ -35,12 +40,16 @@ function filterPattern(pattern: string) {
   return new RegExp(`^${source}$`, 'i');
 }
 
-export function Files({ home, picker, onShortcut, onOpen, onOpenWith, location, onNavigate, onWallpaper, instance }: {
+export function Files({ home, picker, onShortcut, onOpen, onOpenWith, location, onNavigate, onWallpaper, instance,
+  onOpenFolder, clipboard, setClipboard }: {
   home: string; picker?: Picker; onShortcut?: (targets: ShortcutTarget[]) => void; onOpen?: (path: string) => Promise<void>;
   onOpenWith?: (path: string) => void;
   location?: { path: string }; onNavigate?: (path: string) => void; onWallpaper?: (path: string) => void; instance?: string;
+  onOpenFolder?: (path: string) => void; clipboard?: ExplorerClipboard;
+  setClipboard?: Dispatch<SetStateAction<ExplorerClipboard | undefined>>;
 }) {
   const { t, preferences, update } = useUi();
+  const addressId = useId();
   const formatSize = (size: number) => `${new Intl.NumberFormat(preferences.language).format(size)} ${t('байт')}`;
   const [path, setPath] = useState(location?.path ?? picker?.folder ?? home);
   const [address, setAddress] = useState(path);
@@ -74,10 +83,17 @@ export function Files({ home, picker, onShortcut, onOpen, onOpenWith, location, 
   const [transfer, setTransfer] = useState<Transfer>();
   const transferPercent = Math.round((transfer?.fraction ?? 0) * 100);
   const controller = useRef<AbortController>();
-  const [clipboard, setClipboard] = useState<{ files: FileEntry[]; cut: boolean }>();
   const runningBatch = useRef(false);
   const closeMenu = useCallback(() => setMenu(undefined), []);
   const refresh = () => setRevision(value => value + 1);
+  useEffect(() => {
+    const refreshIfChanged = (event: Event) => {
+      const current = path.replace(/\/+$/, '') || '/';
+      if ((event as CustomEvent<string[]>).detail.includes(current)) refresh();
+    };
+    window.addEventListener(changed, refreshIfChanged);
+    return () => window.removeEventListener(changed, refreshIfChanged);
+  }, [path]);
   useEffect(() => () => controller.current?.abort(), []);
   useEffect(() => { if (location && location.path !== path) navigate(location.path); }, [location]);
 
@@ -208,12 +224,12 @@ export function Files({ home, picker, onShortcut, onOpen, onOpenWith, location, 
     controller.current = undefined;
     setTransfer(undefined);
   }
-  async function applyFiles(files: FileEntry[], operation: (entry: FileEntry) => Promise<unknown>,
-    finished?: (failed: FileEntry[]) => void) {
+  async function applyFiles<T extends TransferEntry>(files: T[], operation: (entry: T) => Promise<unknown>,
+    finished?: (failed: T[]) => void, refreshOnSuccess = true) {
     if (runningBatch.current) return;
     runningBatch.current = true;
     setNotice('');
-    const failures: FileEntry[] = [];
+    const failures: T[] = [];
     let firstError = '';
     try {
       for (const entry of files) {
@@ -224,16 +240,42 @@ export function Files({ home, picker, onShortcut, onOpen, onOpenWith, location, 
         }
       }
       finished?.(failures);
-      if (failures.length < files.length) refresh();
+      if (refreshOnSuccess && failures.length < files.length) refresh();
       if (failures.length) setNotice(files.length === 1 ? firstError : `${t('Не удалось обработать:')} ${failures.length}/${files.length}. ${firstError}`);
     } finally { runningBatch.current = false; }
   }
+  function transferFiles(files: TransferEntry[], directory: string, move: boolean, finished?: (failed: TransferEntry[]) => void) {
+    const directories = new Set<string>();
+    void applyFiles(files, async entry => {
+      const destination = `${directory.replace(/\/+$/, '')}/${entry.path.split('/').at(-1)}`;
+      if (destination === entry.path) return;
+      await rpc('files', { action: move ? 'move' : 'copy', path: entry.path, destination });
+      directories.add(directory.replace(/\/+$/, '') || '/');
+      if (move) directories.add(parent(entry.path));
+    }, failed => {
+      if (directories.size) window.dispatchEvent(new CustomEvent(changed, { detail: [...directories] }));
+      finished?.(failed);
+    }, false);
+  }
   function paste(directory = path) {
     if (!clipboard) return;
-    void applyFiles(clipboard.files, entry => rpc('files', { action: clipboard.cut ? 'rename' : 'copy', path: entry.path,
-      destination: `${directory.replace(/\/$/, '')}/${entry.name}` }), failed => {
-      if (clipboard.cut) setClipboard(current => current === clipboard ? (failed.length ? { ...clipboard, files: failed } : undefined) : current);
+    transferFiles(clipboard.files, directory, clipboard.cut, failed => {
+      if (clipboard.cut) setClipboard?.(current => current === clipboard ? (failed.length ? { ...clipboard, files: failed } : undefined) : current);
     });
+  }
+  function acceptFileDrag(event: DragEvent) {
+    if (picker || !event.dataTransfer.types.includes(fileDrag)) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
+  function dropFiles(event: DragEvent) {
+    if (!acceptFileDrag(event)) return;
+    const target = (event.target as Element).closest<HTMLElement>('.explorer-item')?.dataset.selectionId;
+    const destination = entries.find(entry => entry.directory && entry.path === target)?.path ?? path;
+    const files = draggedShortcuts(event.dataTransfer).filter(entry => entry.kind === 'file' || entry.kind === 'folder')
+      .map(entry => ({ path: entry.target, name: entry.target.split('/').at(-1)! }));
+    transferFiles(files, destination, event.dataTransfer.dropEffect !== 'copy' && !event.ctrlKey && !event.metaKey);
   }
   function rename(entry: FileEntry) {
     requestName('Переименовать', entry.name, name => {
@@ -262,10 +304,10 @@ export function Files({ home, picker, onShortcut, onOpen, onOpenWith, location, 
     { label: 'Таблица', disabled: details, action: () => setDetails(true) },
     { label: 'Обновить', icon: <Icon name="refresh" size={16}/>, action: refresh },
   ];
-  const canCopy = (files: FileEntry[]) => !!files.length && files.every(entry => !entry.directory);
+  const canCopy = (files: FileEntry[]) => !!files.length;
   const clipboardCommands = (files: FileEntry[]): MenuItem[] => [
-    { label: 'Вырезать', icon: <Icon name="cut" size={16}/>, disabled: !files.length, action: () => setClipboard({ files, cut: true }) },
-    { label: 'Копировать', icon: <Icon name="copy" size={16}/>, disabled: !canCopy(files), action: () => setClipboard({ files, cut: false }) },
+    { label: 'Вырезать', icon: <Icon name="cut" size={16}/>, disabled: !files.length, action: () => setClipboard?.({ files, cut: true }) },
+    { label: 'Копировать', icon: <Icon name="copy" size={16}/>, disabled: !canCopy(files), action: () => setClipboard?.({ files, cut: false }) },
   ];
   const selectedTitle = (files: FileEntry[]) => files.length > 1 ? `${t('Выбрано:')} ${files.length}` : files[0]?.name || 'Папка';
   function entryMenu(files: FileEntry[]): MenuState['commands'] {
@@ -278,6 +320,8 @@ export function Files({ home, picker, onShortcut, onOpen, onOpenWith, location, 
     if (files.length > 1) return [...clipboardCommands(files), ...shortcut, 'divider', removeEntry];
     return [
       { label: 'Открыть', action: () => open(entry), icon: <Icon name={entry.directory ? 'folderOpen' : fileIcon(entry.name)} size={16}/> },
+      ...(entry.directory && onOpenFolder ? [{ label: 'Открыть в новом окне', icon: <Icon name="explorer" size={16}/>,
+        action: () => onOpenFolder(entry.path) }] : []),
       ...(!entry.directory && onOpenWith ? [{ label: 'Открыть с помощью…', icon: <Icon name="apps" size={16}/>,
         action: () => onOpenWith(entry.path) }] : []),
       { label: 'Скачать', icon: <Icon name="download" size={16}/>, disabled: entry.directory, action: () => void download(entry) },
@@ -337,7 +381,7 @@ export function Files({ home, picker, onShortcut, onOpen, onOpenWith, location, 
     if (event.ctrlKey || event.metaKey) {
       const key = event.code.startsWith('Key') ? event.code.slice(3).toLowerCase() : event.key.toLowerCase();
       if ((key === 'c' && canCopy(selected)) || (key === 'x' && selected.length)) {
-        event.preventDefault(); setClipboard({ files: selected, cut: key === 'x' });
+        event.preventDefault(); setClipboard?.({ files: selected, cut: key === 'x' });
       } else if (key === 'v' && clipboard) { event.preventDefault(); paste(); }
     }
     if ((event.shiftKey && event.key === 'F10') || event.key === 'ContextMenu') {
@@ -349,7 +393,8 @@ export function Files({ home, picker, onShortcut, onOpen, onOpenWith, location, 
   }}>
     <Frame className="explorer-menubar" aria-label={t('Меню проводника')}>
       {!picker && <>
-      <Button onClick={event => openMenu(event, 'Файл', [create, uploadFileMenu,
+      <Button onClick={event => openMenu(event, 'Файл', [
+        { label: 'Новое окно', icon: <Icon name="explorer" size={16}/>, action: () => onOpenFolder?.(path) }, create, uploadFileMenu,
         ...(selected.length === 1 ? entryMenu(selected).slice(0, 2) : [])])}>{t('Файл')}</Button>
       <Button onClick={event => openMenu(event, 'Правка', [
         ...clipboardCommands(selected), pasteHere, 'divider',
@@ -363,8 +408,8 @@ export function Files({ home, picker, onShortcut, onOpen, onOpenWith, location, 
         <Icon name="back" size={16}/></Button></Tooltip>
       <Tooltip text={t('Вверх')} tabIndex={-1}><Button square aria-label={t('Вверх')} disabled={path === '/'}
         onClick={() => navigate(parent(path), path)}><Icon name="up" size={16}/></Button></Tooltip>
-      <label htmlFor="explorer-path">{t('Адрес')}</label>
-      <TextInput id="explorer-path" value={address} onChange={event => setAddress(event.target.value)} fullWidth />
+      <label htmlFor={addressId}>{t('Адрес')}</label>
+      <TextInput id={addressId} value={address} onChange={event => setAddress(event.target.value)} fullWidth />
     </form>
     <Frame className="explorer-body fill">
       <Frame className="inset explorer-tree" aria-label={t('Папки')}>
@@ -382,12 +427,17 @@ export function Files({ home, picker, onShortcut, onOpen, onOpenWith, location, 
           }
         }}
         onPointerMove={selection.move} onPointerUp={selection.finish} onLostPointerCapture={selection.finish}
+        onDragOver={(event: DragEvent) => { if (acceptFileDrag(event)) event.dataTransfer.dropEffect = event.ctrlKey || event.metaKey ? 'copy' : 'move'; }}
+        onDrop={dropFiles}
         onContextMenu={(event: MouseEvent) => picker ? event.preventDefault() : context(event)}>
         {details && <Frame className="explorer-columns"><span>{t('Имя')}</span><span>{t('Размер')}</span><span>{t('Тип')}</span></Frame>}
         {visible.map(entry => <Button key={entry.path} className="explorer-item" data-selection-id={entry.path}
           draggable={Boolean(onShortcut)} onDragStart={event => {
-            if (onShortcut) beginShortcutDrag(event.dataTransfer,
-              shortcuts(selection.selected.has(entry.path) ? selected : [entry]));
+            if (onShortcut) {
+              beginShortcutDrag(event.dataTransfer, shortcuts(selection.selected.has(entry.path) ? selected : [entry]));
+              event.dataTransfer.setData(fileDrag, '1');
+              event.dataTransfer.effectAllowed = 'all';
+            }
           }}
           aria-pressed={selection.selected.has(entry.path)} onClick={event => {
             if (!picker || picker.multiple) selection.choose(entry.path, event);

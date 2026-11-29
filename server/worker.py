@@ -80,6 +80,51 @@ def file_path(data, key='path'):
     return path
 
 
+def copy_entry(source, destination):
+    if source.is_symlink():
+        destination.symlink_to(os.readlink(source))
+        return
+    directory = source.is_dir()
+    if directory and destination.resolve().is_relative_to(source.resolve()):
+        raise ValueError('Нельзя скопировать папку в саму себя')
+    with tempfile.TemporaryDirectory(prefix='.cld-copy-', dir=destination.parent) as staging:
+        temporary = Path(staging) / 'entry'
+        if directory:
+            shutil.copytree(source, temporary, symlinks=True, copy_function=copy_regular_file)
+        else:
+            copy_regular_file(source, temporary)
+        rename_noreplace(temporary, destination)
+
+
+def copy_regular_file(source, destination):
+    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError('Копирование поддерживается для файлов, папок и символических ссылок')
+        with open(destination, 'xb') as target:
+            shutil.copyfileobj(stream, target)
+            target.flush()
+            os.fchmod(target.fileno(), stat.S_IMODE(info.st_mode) & 0o777)
+            os.utime(target.fileno(), ns=(info.st_atime_ns, info.st_mtime_ns))
+
+
+def move_entry(source, destination):
+    try:
+        rename_noreplace(source, destination)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        copy_entry(source, destination)
+        try:
+            if not source.is_symlink() and source.is_dir():
+                shutil.rmtree(source)
+            else:
+                source.unlink()
+        except OSError as cleanup_error:
+            raise ValueError(f'Копия создана, но не удалось полностью удалить источник: {cleanup_error}') from cleanup_error
+
+
 class Session:
     def __init__(self, directory):
         self.directory = directory
@@ -408,19 +453,14 @@ class Session:
                     raise
         elif action == 'mkdir':
             path.mkdir()
-        elif action == 'copy':
+        elif action in ('copy', 'move'):
             destination = file_path(data, 'destination')
-            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-            with os.fdopen(fd, 'rb') as source:
-                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-                    raise ValueError('Копирование поддерживается для обычных файлов')
-                with destination.open('xb') as target:
-                    try:
-                        shutil.copyfileobj(source, target)
-                        target.flush()
-                    except OSError:
-                        destination.unlink(missing_ok=True)
-                        raise
+            if action == 'move':
+                if path.resolve() in (Path('/'), Path(self.home).resolve()) or path.is_mount():
+                    raise ValueError('Системную точку монтирования или домашнюю папку переместить нельзя')
+                move_entry(path, destination)
+            else:
+                copy_entry(path, destination)
         elif action == 'rename':
             destination = file_path(data, 'destination')
             rename_noreplace(path, destination)

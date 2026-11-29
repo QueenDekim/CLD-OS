@@ -16,6 +16,7 @@ const adminSections: Record<string, string> = {
   'store:network-analyzer': 'network', 'store:configuration-editor': 'config',
   'store:docker-manager': 'docker', 'store:qemu-manager': 'qemu',
 };
+const hiddenCatalogApps = new Set(['server-services', 'samba-dc', 'qemu-manager', 'mail-server', 'firewall-manager']);
 export type MediaFile = { token: string; name: string; type: string; preparing?: boolean };
 export type DefaultPlayback = MediaFile & { path: string; manual?: boolean };
 const mediaUrl = (token: string) => `${location.origin}/api/media/${token}`;
@@ -69,8 +70,9 @@ export function StorePane({ launch, changed }: { launch: (app: InstalledApp) => 
     finally { setBusy(false); }
   }
 
-  const listing = catalog?.available ?? [];
-  const delisted = (catalog?.installed ?? []).filter(app => !listing.some(release => app.id === `store:${release.id}`));
+  const listing = (catalog?.available ?? []).filter(release => !hiddenCatalogApps.has(release.id));
+  const delisted = (catalog?.installed ?? []).filter(app => !hiddenCatalogApps.has(app.id.slice(6)) &&
+    !listing.some(release => app.id === `store:${release.id}`));
   return <Frame className="pane store-pane">
     <Frame className="control-strip"><Button disabled={busy} onClick={() => void refresh()}>{t('Обновить каталог')}</Button></Frame>
     <Frame className="inset scroll fill store-catalog">
@@ -150,9 +152,10 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
         const reply = (result: object) => iframe.current?.contentWindow?.postMessage({ kind: 'cld:disassembly', id, ...result }, origin);
         void rpc('binary-tools', operation).then(value => reply({ value }), error => reply({ error: t(errorText(error)) }));
       }
-      if (visible && adminSections[appId] && event.data?.kind === 'cld:host-admin') {
+      if (adminSections[appId] && event.data?.kind === 'cld:host-admin') {
         const { id, payload } = event.data;
         if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id) || !payload || typeof payload !== 'object') return;
+        if (!visible && !['status', 'activity', 'job'].includes(payload.action)) return;
         const reply = (result: object) => iframe.current?.contentWindow?.postMessage({ kind: 'cld:host-admin-result', id, ...result }, origin);
         void rpc('host-admin', { payload: { ...payload, section: adminSections[appId] } }).then(value => reply({ value }),
           error => reply({ error: t(errorText(error)) }));
@@ -220,7 +223,8 @@ export function StoreFrame({ instance, appId, url, title, home, visible, playbac
 
   return <>
     <iframe ref={iframe} className="web-app fill" src={source.href} title={title}
-      sandbox={['allow-scripts', 'allow-same-origin', doom && 'allow-pointer-lock', usesForm && 'allow-forms'].filter(Boolean).join(' ')}
+      sandbox={['allow-scripts', 'allow-same-origin', doom && 'allow-pointer-lock', usesForm && 'allow-forms',
+        appId === 'store:network-analyzer' && 'allow-downloads'].filter(Boolean).join(' ')}
       allow={appId === 'store:character-map' ? 'clipboard-write' : 'autoplay'} referrerPolicy="no-referrer"/>
     {documentRequest && <FilePicker home={home} picker={{ id: documentRequest.id, folder: lastFolder.current,
       title: documentRequest.action === 'save' ? 'Сохранение файла' : 'Открыть файл', save: documentRequest.action === 'save',
