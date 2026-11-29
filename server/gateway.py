@@ -423,7 +423,7 @@ def app_headers(request, response):
     scope = f"{origin}/store-apps/{identifier}/{version}/" if (identifier and version and
             packages.APP_ID.fullmatch(identifier) and packages.VERSION.fullmatch(version)) else "'none'"
     extra = {
-        'doom': f"; frame-src {scope}; worker-src {scope} blob:",
+        'doom': f"; connect-src {scope}; frame-src {scope}; worker-src {scope} blob:",
         'internet-radio': f"; connect-src {scope} https:; worker-src {scope} blob:",
         'irc-client': f"; connect-src {scope} wss:",
         'model-viewer': f"; connect-src {scope} data: blob:",

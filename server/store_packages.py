@@ -47,6 +47,15 @@ def version_key(app):
     return tuple(map(int, app['version'].split('.')))
 
 
+async def read_json(response, limit):
+    chunks = bytearray()
+    async for part in response.content.iter_chunked(32768):
+        chunks.extend(part)
+        if len(chunks) > limit:
+            raise ValueError('store response exceeds limit')
+    return json.loads(chunks)
+
+
 async def catalog():
     try:
         async with ClientSession(timeout=ClientTimeout(total=7)) as client:
@@ -54,12 +63,7 @@ async def catalog():
                 response.raise_for_status()
                 if response.status != 200:
                     raise ValueError('unexpected catalog response')
-                chunks = bytearray()
-                async for part in response.content.iter_chunked(32768):
-                    chunks.extend(part)
-                    if len(chunks) > 524288:
-                        raise ValueError('catalog exceeds limit')
-        rows = json.loads(chunks)['apps']
+                rows = (await read_json(response, 524288))['apps']
         if not isinstance(rows, list) or len(rows) > 1000:
             raise ValueError('invalid catalog')
         return [release(row) for row in rows if row.get('id') not in RETIRED and row.get('runtime') == 2]
@@ -77,14 +81,13 @@ async def migration(app):
                     return None
                 if response.status != 200:
                     raise ValueError('unexpected update response')
-                raw = json.loads(await response.content.readexactly(response.content_length))['update'] if (
-                    response.content_length and response.content_length <= 16384) else {}
+                raw = (await read_json(response, 16384))['update']
         if raw and raw.get('runtime') == 2:
             update = release(raw)
             if update['id'] == identifier and version_key(update) > version_key(app):
                 return update
         return None
-    except (ClientError, TimeoutError, ValueError, asyncio.IncompleteReadError, KeyError, TypeError, AttributeError) as exc:
+    except (ClientError, TimeoutError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise web.HTTPBadGateway(text='Магазин приложений недоступен') from exc
 
 
