@@ -21,6 +21,7 @@ openssl rand -hex 24 > "$scratch/password"
 
 start() {
     docker run -d --name "$name" \
+        --env "CLD_ALLOW_ROOT_LOGIN=$1" \
         --mount "type=volume,source=$home,target=/home" \
         --mount "type=volume,source=$tls,target=/etc/cld-os/tls" \
         --mount "type=bind,source=$scratch/password,target=/run/secrets/cld-os-password,readonly" \
@@ -34,6 +35,7 @@ start() {
         fi
         sleep 1
     done
+    docker exec "$name" sh -ec 'printf "root:%s\n" "$(cat /run/secrets/cld-os-password)" | chpasswd'
 }
 
 probe() {
@@ -61,13 +63,30 @@ async def probe(persisted):
             return await post('rpc', {'operation': operation, **body})
 
         await post('login', {**identity, 'password': 'incorrect'}, expected=401)
+        await post('login', {'username': 'root', 'password': 'incorrect'}, expected=401)
+        root = await post('login', {**identity, 'username': 'root'}, expected=200 if persisted else 401)
+        if root:
+            assert root['username'] == 'root' and root['home'] == '/root' and root['admin']
+            await post('logout', {})
         user = await post('login', identity)
+        assert not user['admin']
         path = user['home'] + '/container-smoke'
         try:
             if persisted:
                 data = await rpc('files', action='read', path=path)
                 assert data == 'Q0xEL09T'
             else:
+                await rpc('profile', action='save', displayName=user['displayName'])
+                for _ in range(150):
+                    rows = await rpc('system', action='users')
+                    peer = next(row for row in rows if row['username'] == 'profile-peer')
+                    avatar = await rpc('system', action='avatar', uid=peer['uid'], username=peer['username'])
+                    if peer['displayName'] == 'Private profile' and avatar:
+                        assert avatar.startswith('data:image/png;base64,')
+                        break
+                    await asyncio.sleep(0.25)
+                else:
+                    raise AssertionError('Private profile was not visible to a non-administrator')
                 await rpc('files', action='write', path=path, content='Q0xEL09T')
                 apps = await rpc('apps')
                 assert {'cld-xclock.desktop', 'cld-xeyes.desktop', 'cld-xedit.desktop'} <= {app['id'] for app in apps}
@@ -91,14 +110,31 @@ asyncio.run(probe(sys.argv[1] == 'persisted'))
 PY
 }
 
-start
+start 0
+docker exec -i "$name" sh -ec '
+    useradd --create-home --shell /bin/bash profile-peer
+    chmod 0700 /home/profile-peer
+    runuser -u profile-peer -- /usr/bin/python3 -
+' <<'PY'
+from pathlib import Path
+
+from PIL import Image
+
+home = Path('/home/profile-peer')
+profile = home / '.local/share/cld-os/profile.json'
+profile.parent.mkdir(parents=True)
+profile.write_text('{"displayName": "Private profile"}')
+Image.new('RGB', (16, 16), 'navy').save(home / '.face', 'PNG')
+PY
 docker exec "$name" setpriv --reuid=desktop --regid=desktop --init-groups \
     sh -c 'test ! -r /run/secrets/cld-os-password'
+docker exec "$name" setpriv --reuid=desktop --regid=desktop --init-groups \
+    sh -c 'test ! -r /home/profile-peer/.face && test ! -r /var/lib/cld-os-profiles/directory.json'
 probe initial
 certificate=$(docker exec "$name" sha256sum /etc/cld-os/tls/cert.pem)
 docker stop "$name" >/dev/null
 docker rm "$name" >/dev/null
-start
+start 1
 test "$certificate" = "$(docker exec "$name" sha256sum /etc/cld-os/tls/cert.pem)"
 probe persisted
-echo 'CLD/OS container passed HTTPS, PAM, headless X11 streaming, and volume persistence checks.'
+echo 'CLD/OS container passed HTTPS, PAM, root opt-in, private profile visibility, headless X11 streaming, and volume persistence checks.'

@@ -16,12 +16,15 @@ import threading
 
 from gi.repository import Gio, GLib
 
+from profile_directory import ProfileDirectory
+from system_inventory import users
 
 BASE = Path(__file__).resolve().parent
 GATEWAY = pwd.getpwnam(os.getenv('CLD_GATEWAY_USER', 'cld-os'))
 SOCKET = Path(os.getenv('CLD_SOCKET', '/run/cld-os/broker.sock'))
 LIMIT = 8 * 1024 * 1024
 TOKEN = re.compile(r'[A-Za-z0-9_-]{43}')
+ALLOW_ROOT_LOGIN = os.getenv('CLD_ALLOW_ROOT_LOGIN') == '1'
 
 
 def inhibit_idle():
@@ -57,8 +60,10 @@ class Workspace:
                     'XDG_DATA_DIRS': (f'{home}/.local/share/flatpak/exports/share:'
                                       '/var/lib/flatpak/exports/share:/var/lib/snapd/desktop:/usr/local/share:/usr/share'),
                 }
+                if account.pw_uid == 0 and ALLOW_ROOT_LOGIN:
+                    environment['CLD_ALLOW_ROOT_LOGIN'] = '1'
                 self.process = subprocess.Popen(
-                    ['/usr/bin/python3', '-E', str(BASE / 'worker.py')], stdin=peer, stdout=peer, cwd='/',
+                    ['/usr/bin/python3', '-E', '-s', str(BASE / 'worker.py')], stdin=peer, stdout=peer, cwd='/',
                     env=environment, user=account.pw_uid, group=account.pw_gid, extra_groups=groups,
                     umask=0o077, start_new_session=True,
                 )
@@ -102,15 +107,18 @@ class Connection(socketserver.BaseRequestHandler):
             password = password.encode()
             if not 0 < len(name) <= 128 or '\0' in name or not 0 < len(password) <= 1024:
                 raise ValueError
+            account = pwd.getpwnam(name)
+            root = account.pw_uid == 0 and name == account.pw_name == 'root' and ALLOW_ROOT_LOGIN
+            if (not (root or 1000 <= account.pw_uid < 60000)
+                    or account.pw_shell.endswith(('nologin', '/false'))):
+                raise ValueError
+            groups = os.getgrouplist(name, account.pw_gid)
+            allowed_group = os.getenv('CLD_LOGIN_GROUP', '')
+            if not root and allowed_group and grp.getgrnam(allowed_group).gr_gid not in groups:
+                raise ValueError
             auth = subprocess.run([BASE / 'pam-check', name], input=password, timeout=15,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if auth.returncode:
-                raise ValueError
-            account = pwd.getpwnam(name)
-            allowed_group = os.getenv('CLD_LOGIN_GROUP', '')
-            groups = os.getgrouplist(name, account.pw_gid)
-            if (account.pw_uid < 1000 or account.pw_uid >= 60000 or account.pw_shell.endswith(('nologin', '/false'))
-                    or (allowed_group and grp.getgrnam(allowed_group).gr_gid not in groups)):
                 raise ValueError
         except (KeyError, TypeError, ValueError, UnicodeError, OSError, subprocess.TimeoutExpired):
             return None
@@ -159,17 +167,34 @@ class Connection(socketserver.BaseRequestHandler):
                     while raw := stream.readline(LIMIT + 1):
                         if len(raw) > LIMIT or not raw.endswith(b'\n'):
                             break
-                        if json.loads(raw).get('operation') == 'exit-session':
+                        request = json.loads(raw)
+                        operation, action = request.get('operation'), request.get('action')
+                        if operation == 'exit-session':
                             with self.server.lock:
                                 self.server.workspaces.pop(workspace.token, None)
                                 self.server.stopping.append(workspace.process)
                                 workspace.stop()
                             self.reply({'ok': None})
                             break
+                        if operation == 'system' and action in ('users', 'avatar'):
+                            try:
+                                directory = self.server.profiles
+                                if action == 'users':
+                                    result = directory.names(users())
+                                else:
+                                    result = directory.avatar(int(request['uid']), request.get('username'))
+                                self.reply({'ok': result})
+                            except (KeyError, ValueError, TypeError, OverflowError, OSError):
+                                self.reply({'error': 'Не удалось получить сведения о пользователях'})
+                            continue
                         workspace.worker.sendall(raw)
                         response = workspace.responses.readline(LIMIT + 1)
                         if not response or len(response) > LIMIT:
                             break
+                        if ((operation == 'profile' and action == 'save')
+                                or (operation == 'system' and action == 'account' and request.get('verb') == 'save')):
+                            if response.startswith(b'{"ok":'):
+                                self.server.profiles.changed.set()
                         self.request.sendall(response)
                 finally:
                     with self.server.lock:
@@ -185,7 +210,13 @@ class Broker(socketserver.ThreadingUnixStreamServer):
         self.lock = threading.Lock()
         self.workspaces = {}
         self.stopping = []
+        self.profiles = ProfileDirectory()
         super().__init__(*args)
+        threading.Thread(target=self.profiles.run, name='profile-directory', daemon=True).start()
+
+    def server_close(self):
+        self.profiles.close()
+        super().server_close()
 
     def reap(self):
         self.stopping = [process for process in self.stopping if process.poll() is None]

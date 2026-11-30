@@ -38,27 +38,42 @@ def thumbnail(source):
         return PNG_DATA_URL + base64.b64encode(output.getvalue()).decode('ascii')
 
 
-def account_avatar(uid):
-    account = pwd.getpwuid(uid)
+def account_sources(account):
     home = Path(account.pw_dir)
-    paths = (home / '.local/share/cld-os/profile.json', Path('/var/lib/AccountsService/icons') / account.pw_name,
-             home / '.face', home / '.face.icon')
+    return (home / '.local/share/cld-os/profile.json', Path('/var/lib/AccountsService/icons') / account.pw_name,
+            home / '.face', home / '.face.icon')
+
+
+def public_profile(account, system_icon=None):
+    paths = account_sources(account)
+    name = account.pw_gecos.split(',', 1)[0].strip() or account.pw_name
     for path in paths:
         try:
-            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as source:
+            flags = os.O_RDONLY | os.O_NONBLOCK
+            if path in paths[:2]:
+                flags |= os.O_NOFOLLOW
+            elif not path.is_file():
+                continue
+            descriptor = os.dup(system_icon) if path == paths[1] and system_icon is not None else os.open(path, flags)
+            with os.fdopen(descriptor, 'rb') as source:
                 info = os.fstat(source.fileno())
-                owner = {0, uid} if path.parent == paths[1].parent else {uid}
+                owner = {account.pw_uid} if path == paths[0] else {0, account.pw_uid}
                 if not stat.S_ISREG(info.st_mode) or info.st_uid not in owner or info.st_size > AVATAR_LIMIT:
                     continue
                 if path == paths[0]:
-                    avatar = json.loads(source.read(PROFILE_LIMIT)).get('avatar')
+                    record = json.loads(source.read(PROFILE_LIMIT))
+                    display_name = record.get('displayName')
+                    if isinstance(display_name, str) and 0 < len(display_name) <= 80 and display_name.isprintable():
+                        name = display_name.strip() or name
+                    avatar = record.get('avatar')
                     if isinstance(avatar, str) and avatar.startswith(PNG_DATA_URL):
-                        return thumbnail(BytesIO(base64.b64decode(avatar[len(PNG_DATA_URL):], validate=True)))
+                        return {'displayName': name,
+                                'avatar': thumbnail(BytesIO(base64.b64decode(avatar[len(PNG_DATA_URL):], validate=True)))}
                 else:
-                    return thumbnail(source)
+                    return {'displayName': name, 'avatar': thumbnail(source)}
         except (OSError, ValueError, AttributeError, Image.DecompressionBombError):
             continue
-    return None
+    return {'displayName': name, 'avatar': None}
 
 
 def read_password(data, field):
@@ -207,12 +222,18 @@ class AccountProfile:
 
 if __name__ == '__main__':
     try:
-        request = json.load(sys.stdin)
-        action = request['verb']
-        if action not in ('get', 'save'):
-            raise ValueError('Неизвестное действие с профилем')
-        profile = AccountProfile(pwd.getpwuid(os.getuid()).pw_dir)
-        result = {'ok': profile.perform(action, request)}
+        if sys.argv[1:2] == ['public-profile']:
+            account = pwd.getpwnam(sys.argv[2])
+            if account.pw_uid != os.getuid():
+                raise ValueError('Invalid account')
+            result = {'ok': public_profile(account, int(sys.argv[3]) if len(sys.argv) == 4 else None)}
+        else:
+            request = json.load(sys.stdin)
+            action = request['verb']
+            if action not in ('get', 'save'):
+                raise ValueError('Неизвестное действие с профилем')
+            profile = AccountProfile(pwd.getpwuid(os.getuid()).pw_dir)
+            result = {'ok': profile.perform(action, request)}
     except (OSError, ValueError, KeyError, TypeError) as error:
         result = {'error': str(error)}
     print(json.dumps(result, ensure_ascii=False))

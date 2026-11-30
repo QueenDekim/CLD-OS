@@ -80,6 +80,7 @@ docker run -d --name cld-os --restart unless-stopped \
   -p 127.0.0.1:18443:18443 \
   --mount type=volume,source=cld-os-home,target=/home \
   --mount type=volume,source=cld-os-apps,target=/var/lib/cld-os/apps \
+  --mount type=volume,source=cld-os-profiles,target=/var/lib/cld-os-profiles \
   --mount type=volume,source=cld-os-tls,target=/etc/cld-os/tls \
   --mount "type=bind,source=$password_file,target=/run/secrets/cld-os-password,readonly" \
   "$image"
@@ -132,6 +133,8 @@ ssh -N -L 127.0.0.1:18443:127.0.0.1:18443 YOUR_LINUX_USER@YOUR_HOST
 ```
 
 Sign in with a regular Linux account. CLD/OS authenticates through PAM and checks membership in the configured login group, which defaults to `cld-os-login`. Run `sudo cld-os allow-user USERNAME` to allow another account to sign in. Add `--admin` to grant access to the WebGUI service configuration through the `cld-os-admin` group.
+
+Direct `root` sign-in is disabled by default. To enable it temporarily on a host with an active root password, set `CLD_ALLOW_ROOT_LOGIN=1` in `/etc/cld-os/cld-os.env` and restart `cld-os-broker.service` and `cld-os.service`. Root sign-in uses PAM and grants a desktop running as UID 0. Remove the setting and restart both services to revoke access and terminate existing root sessions.
 
 ## Administration and configuration
 

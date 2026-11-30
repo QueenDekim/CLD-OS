@@ -115,15 +115,15 @@ function Journal({ unit }: { unit?: string }) {
 }
 
 function UserCard({ row, user, edit, photo, loadAvatar }: { row: User; user: Identity; edit: () => void; photo?: AccountProfile;
-  loadAvatar: (uid: number) => Promise<string | null> }) {
+  loadAvatar: (uid: number, username: string) => Promise<string | null> }) {
   const own = user.username === row.username;
   const [avatar, setAvatar] = useState<string | null>();
   useEffect(() => {
     if (own || photo) return;
     let active = true;
-    void loadAvatar(row.uid).then(value => { if (active) setAvatar(value); }, () => {});
+    void loadAvatar(row.uid, row.username).then(value => { if (active) setAvatar(value); }, () => {});
     return () => { active = false; };
-  }, [own, photo, row.uid, loadAvatar]);
+  }, [own, photo, row.uid, row.username, loadAvatar]);
   const name = own ? user.displayName : photo?.displayName ?? row.displayName;
   const picture = own ? user.avatar : photo ? photo.avatar : avatar;
   const contents = <>
@@ -157,13 +157,13 @@ export function SystemPane({ user, instance, onProfile }: { user: Identity; inst
   const [profiles, setProfiles] = useState<Record<number, AccountProfile>>({});
   const activeTab = sections.find(([key]) => key === view) ?? sections[0];
   const term = useDeferredValue(search).trim().toLocaleLowerCase();
-  const avatars = useMemo(() => new Map<number, Promise<string | null>>(), [revision]);
-  const loadAvatar = useCallback((uid: number) => {
-    const previous = avatars.get(uid);
+  const avatars = useMemo(() => new Map<string, Promise<string | null>>(), [revision]);
+  const loadAvatar = useCallback((uid: number, username: string) => {
+    const previous = avatars.get(username);
     if (previous) return previous;
-    const pending = rpc<string | null>('system', { action: 'avatar', uid });
-    avatars.set(uid, pending);
-    void pending.catch(() => { avatars.delete(uid); });
+    const pending = rpc<string | null>('system', { action: 'avatar', uid, username });
+    avatars.set(username, pending);
+    void pending.catch(() => { avatars.delete(username); });
     return pending;
   }, [avatars]);
   const match = (...fields: (string | number | undefined | null)[]) =>

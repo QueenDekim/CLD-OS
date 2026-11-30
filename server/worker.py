@@ -26,9 +26,8 @@ import time
 
 import gi
 from account_profile import AccountProfile
-from account_profile import account_avatar
 from journal_feed import JournalFeeds
-from system_inventory import INVENTORY, login_account, send_signal, service_name
+from system_inventory import INVENTORY, send_signal, service_name
 from graphics import Graphics
 from gpu import StreamSettings
 from app_icons import AppIcons
@@ -623,17 +622,6 @@ class Session:
             return run('systemctl', '--no-ask-password', data['verb'], '--', unit)
         if action == 'adapter':
             return service_admin({'action': 'adapter', 'name': data.get('name'), 'state': data.get('state')})
-        if action == 'avatar':
-            uid = int(data['uid'])
-            if uid == os.getuid():
-                return self.account_profile.get()['avatar']
-            avatar = account_avatar(uid)
-            if not avatar and administrator(os.getuid()):
-                account = pwd.getpwuid(uid)
-                if login_account(account):
-                    with contextlib.suppress(OSError, ValueError):
-                        return service_admin({'action': 'account', 'verb': 'get', 'uid': uid, 'username': account.pw_name})['avatar']
-            return avatar
         if action == 'account':
             if not administrator(os.getuid()):
                 raise ValueError('Требуются права администратора CLD/OS')
@@ -984,7 +972,7 @@ class Session:
 
 
 if __name__ == '__main__':
-    if os.getuid() == 0:
+    if os.getuid() == 0 and not (os.environ.get('USER') == 'root' and os.environ.get('CLD_ALLOW_ROOT_LOGIN') == '1'):
         raise SystemExit('Worker must run under the authenticated account')
     with os.fdopen(os.dup(1), 'wb') as output, os.fdopen(os.dup(0), 'rb') as requests:
         with open(os.devnull, 'r+b') as null:

@@ -139,4 +139,4 @@ def groups():
 
 
 INVENTORY = {'processes': processes, 'services': services, 'packages': packages, 'network': adapters,
-             'storage': disks, 'users': users, 'groups': groups}
+             'storage': disks, 'groups': groups}
