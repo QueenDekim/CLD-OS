@@ -4,6 +4,11 @@ import { translate } from './locale';
 import { darkTheme } from './theme';
 
 export type StreamQuality = { fps: number; depth: number; bitrate: number; adaptive: boolean };
+export const minimumStreamBitrate = (adaptive: boolean) => adaptive ? 1000 : 256;
+
+function normalizeStreamQuality(quality: StreamQuality): StreamQuality {
+  return { ...quality, bitrate: Math.max(minimumStreamBitrate(quality.adaptive), quality.bitrate) };
+}
 
 export type Preferences = {
   language: 'ru' | 'en'; theme: 'light' | 'dark'; text: number; icons: number;
@@ -33,7 +38,7 @@ function read(key: string): Preferences {
       widgets: { ...defaults.widgets, ...saved.widgets },
       probes: { ...defaults.probes, ...(typeof saved.probeTarget === 'string'
         ? { [saved.probeType === 'icmp' ? 'icmp' : 'http']: saved.probeTarget } : {}), ...saved.probes },
-      streamQuality: { ...defaults.streamQuality, ...saved.streamQuality },
+      streamQuality: normalizeStreamQuality({ ...defaults.streamQuality, ...saved.streamQuality }),
       taskbarIconsOnly: saved.taskbarIconsOnly === true,
       taskbarHeight: typeof saved.taskbarHeight === 'number' && Number.isFinite(saved.taskbarHeight)
         ? Math.max(28, Math.min(64, Math.round(saved.taskbarHeight))) : null,
@@ -47,6 +52,7 @@ export function UiProvider({ account, children }: { account?: string; children: 
   const current = useRef(preferences);
   const update = useCallback((values: Partial<Preferences>) => {
     const next = { ...current.current, ...values };
+    if (values.streamQuality) next.streamQuality = normalizeStreamQuality(values.streamQuality);
     try {
       localStorage.setItem(key, JSON.stringify(next));
       if (values.language) localStorage.setItem('cld-ui:login', JSON.stringify({ language: values.language }));

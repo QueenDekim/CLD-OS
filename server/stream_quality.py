@@ -6,6 +6,7 @@ from pacing import FPS_LIMIT
 
 
 MIN_BITRATE = 256
+MIN_ADAPTIVE_BITRATE = 1000
 MAX_BITRATE = 24000
 DEFAULT_FPS = 30
 
@@ -41,7 +42,8 @@ class AdaptiveBitrate:
 
     def configure(self, quality, now):
         self.quality = quality
-        self.bitrate = quality.bitrate
+        self.ceiling = max(MIN_ADAPTIVE_BITRATE, quality.bitrate) if quality.adaptive else quality.bitrate
+        self.bitrate = self.ceiling
         self.minimum_delay = None
         self.healthy_intervals = 0
         self.congested_intervals = 0
@@ -69,7 +71,7 @@ class AdaptiveBitrate:
             self.healthy_intervals = 0
             self.congested_intervals += 1
             if self.congested_intervals >= 2 or age >= baseline + .5:
-                self.bitrate = max(MIN_BITRATE, int(self.bitrate * .7) // 64 * 64)
+                self.bitrate = max(MIN_ADAPTIVE_BITRATE, int(self.bitrate * .7) // 64 * 64)
                 self.congested_intervals = 0
         else:
             self.congested_intervals = 0
@@ -77,7 +79,7 @@ class AdaptiveBitrate:
             if pending <= 2 and self.acked and self.painted >= self.acked * .9:
                 self.healthy_intervals += 1
                 if self.healthy_intervals >= 4:
-                    self.bitrate = min(self.quality.bitrate, self.bitrate + max(64, self.bitrate // 5))
+                    self.bitrate = min(self.ceiling, self.bitrate + max(64, self.bitrate // 5))
                     self.healthy_intervals = 0
             else:
                 self.healthy_intervals = 0

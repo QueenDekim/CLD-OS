@@ -10,7 +10,7 @@ import { Tooltip } from '@react95/core/Tooltip';
 import { Dropdown } from '@react95/core/Dropdown';
 import { Winhlp324001 } from '@react95/icons/Winhlp324001';
 import { Button, Frame, TextInput } from './design';
-import { defaults, useUi } from './preferences';
+import { defaults, minimumStreamBitrate, useUi } from './preferences';
 import type { StreamQuality } from './preferences';
 import { errorText, rpc, toBase64 } from './api';
 import { Icon } from './icons';
@@ -50,11 +50,12 @@ export function SettingsPane({ home, instance, compact, personalizationRequest }
 }) {
   const { preferences, update, t } = useUi();
   const quality = preferences.streamQuality;
+  const minimumBitrate = minimumStreamBitrate(quality.adaptive);
   const [bitrate, setBitrate] = useState(String(quality.bitrate));
   useEffect(() => setBitrate(String(quality.bitrate)), [quality.bitrate]);
   function updateQuality(next: Partial<StreamQuality>) { update({ streamQuality: { ...quality, ...next } }); }
   function saveBitrate() {
-    const value = /^\d+$/.test(bitrate) ? Math.max(256, Math.min(24000, Number(bitrate))) : quality.bitrate;
+    const value = /^\d+$/.test(bitrate) ? Math.max(minimumBitrate, Math.min(24000, Number(bitrate))) : quality.bitrate;
     setBitrate(String(value));
     if (value !== quality.bitrate) updateQuality({ bitrate: value });
   }
@@ -194,7 +195,7 @@ export function SettingsPane({ home, instance, compact, personalizationRequest }
           <Dropdown id="stream-fps" options={Array.from({ length: 56 }, (_, index) => String(5 + index))}
             value={String(quality.fps)} onChange={event => updateQuality({ fps: Number(event.currentTarget.value) })}/>
           <label htmlFor="stream-bitrate">{t('Битрейт (кбит/с)')}</label>
-          <TextInput id="stream-bitrate" type="number" min={256} max={24000} value={bitrate}
+          <TextInput id="stream-bitrate" type="number" min={minimumBitrate} max={24000} value={bitrate}
             onChange={event => setBitrate(event.currentTarget.value)} onBlur={saveBitrate}
             onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }}/>
         </Frame>

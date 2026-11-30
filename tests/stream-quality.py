@@ -120,7 +120,7 @@ async def main():
 
             await configure(6000, adaptive=True, fps=30)
             _, pressured, _ = await collect(48, pending_limit=3)
-            assert min(pressured) < 6000, pressured
+            assert 1000 <= min(pressured) < 6000, pressured
             # The last congested sample can arrive while the backlog is draining.
             await rpc('files', action='write', path=path.removesuffix('.py') + '.slow', content='MQ==')
             _, recovered, _ = await collect(72)
