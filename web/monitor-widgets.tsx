@@ -6,6 +6,7 @@ import { Button, Frame, TextInput, TitleBar } from './design';
 import { errorText, rpc } from './api';
 import type { NativeSize } from './api';
 import { useUi } from './preferences';
+import type { DesktopViewport } from './viewport';
 
 export const widgetTitles = { cpu: 'Загрузка процессора', memory: 'Оперативная память', disk: 'Использование диска',
   http: 'Мониторинг HTTP', icmp: 'Мониторинг ICMP' } as const;
@@ -92,7 +93,7 @@ function placeWidgets(items: Monitor[], viewport: NativeSize) {
   return placed;
 }
 
-export function useMonitorWidgets(viewport: NativeSize, notify: (message: string) => void) {
+export function useMonitorWidgets(viewport: DesktopViewport, notify: (message: string) => void) {
   const { preferences } = useUi();
   const [items, setItems] = useState<Monitor[]>([]);
   const current = useRef(items);
@@ -104,9 +105,9 @@ export function useMonitorWidgets(viewport: NativeSize, notify: (message: string
     const previous = (Object.keys(widgetTitles) as Widget[]).filter(kind => oldSettings.widgets[kind]).map(kind => ({
       id: widgetId(), kind, target: kind === 'disk' ? '/' : kind === 'http' || kind === 'icmp' ? oldSettings.probes[kind] : undefined,
     }));
-    const positions = placeWidgets(previous, oldSettings.viewport);
+    const positions = oldSettings.viewport.compact ? undefined : placeWidgets(previous, oldSettings.viewport);
     return previous.length ? rpc<Monitor[]>('monitor-widgets', { action: 'import',
-      items: previous.map(item => ({ ...item, position: positions.get(item.id) })) }) : [];
+      items: previous.map(item => ({ ...item, position: positions?.get(item.id) })) }) : [];
   }, [oldSettings]);
   useEffect(() => {
     let active = true;
@@ -137,7 +138,7 @@ export function useMonitorWidgets(viewport: NativeSize, notify: (message: string
         const existing = (kind === 'cpu' || kind === 'memory') && current.current.find(item => item.kind === kind);
         if (existing) return { action: 'remove', id: existing.id };
         const item = { id: widgetId(), kind };
-        const position = placeWidgets([...current.current, item], viewport).get(item.id);
+        const position = viewport.compact ? undefined : placeWidgets([...current.current, item], viewport).get(item.id);
         return { action: 'add', item: { ...item, position } };
       });
     },
@@ -202,7 +203,7 @@ function Chart({ data, color, limit, label, secondary }: { data: Sample[]; color
 }
 
 function WidgetFrame({ item, position, viewport, raised, raise, update, remove, children }: {
-  item: Monitor; position: Position; viewport: NativeSize; raised: boolean; raise: () => void;
+  item: Monitor; position?: Position; viewport: NativeSize; raised: boolean; raise: () => void;
   update: ChangeMonitor; remove: () => void; children: ReactNode;
 }) {
   const { t } = useUi();
@@ -213,13 +214,16 @@ function WidgetFrame({ item, position, viewport, raised, raise, update, remove, 
     return snap({ x: start.origin.x + event.clientX - start.start.x, y: start.origin.y + event.clientY - start.start.y },
       viewport, item.kind);
   }
-  const shown = draft ?? position;
+  const shown = position && (draft ?? position);
   return <Frame className="monitor-widget" bgColor="$material" boxShadow="$out" role="region" aria-label={title}
-    style={{ left: shown.x, top: shown.y, width: widgetWidth(viewport), height: widgetHeight[item.kind], zIndex: raised ? 1 : 0 }}
-    onPointerDown={raise} onFocus={raise} onContextMenu={(event: MouseEvent) => event.preventDefault()}>
-    <TitleBar className={'monitor-heading ' + Cursor.Move} title={title} tabIndex={0} aria-label={t('Переместить виджет')}
+    style={shown ? { left: shown.x, top: shown.y, width: widgetWidth(viewport), height: widgetHeight[item.kind],
+      zIndex: raised ? 1 : 0 } : { height: widgetHeight[item.kind] + 24 }}
+    onPointerDown={shown ? raise : undefined} onFocus={shown ? raise : undefined}
+    onContextMenu={(event: MouseEvent) => event.preventDefault()}>
+    <TitleBar className={shown ? 'monitor-heading ' + Cursor.Move : 'monitor-heading'} title={title}
+      tabIndex={shown ? 0 : undefined} aria-label={shown ? t('Переместить виджет') : undefined}
       onPointerDown={(event: PointerEvent<HTMLDivElement>) => {
-        if (event.button !== 0 || (event.target as HTMLElement).closest('button')) return;
+        if (!shown || event.button !== 0 || (event.target as HTMLElement).closest('button')) return;
         event.currentTarget.setPointerCapture(event.pointerId);
         drag.current = { pointer: event.pointerId, start: { x: event.clientX, y: event.clientY }, origin: shown };
       }} onPointerMove={(event: PointerEvent<HTMLDivElement>) => {
@@ -238,7 +242,7 @@ function WidgetFrame({ item, position, viewport, raised, raise, update, remove, 
       }} onLostPointerCapture={() => {
         if (drag.current) { drag.current = undefined; setDraft(undefined); }
       }} onKeyDown={event => {
-        if (event.target !== event.currentTarget) return;
+        if (!shown || event.target !== event.currentTarget) return;
         const direction = { ArrowLeft: [-grid, 0], ArrowRight: [grid, 0], ArrowUp: [0, -grid], ArrowDown: [0, grid] }[event.key];
         if (!direction) return;
         event.preventDefault();
@@ -502,7 +506,9 @@ function DiskWidget({ device, metrics, update }: { device: string; metrics?: Dis
   </>;
 }
 
-export function MonitorWidgets({ layout, viewport }: { layout: ReturnType<typeof useMonitorWidgets>; viewport: NativeSize }) {
+export function MonitorWidgets({ layout, viewport, compactOpen, closeCompact }: {
+  layout: ReturnType<typeof useMonitorWidgets>; viewport: DesktopViewport; compactOpen: boolean; closeCompact: () => void;
+}) {
   const { t } = useUi();
   const { items } = layout;
   const enabled = items.some(item => item.kind === 'cpu' || item.kind === 'memory');
@@ -550,18 +556,27 @@ export function MonitorWidgets({ layout, viewport }: { layout: ReturnType<typeof
     void poll(350);
     return () => { active = false; window.clearTimeout(timer); };
   }, [diskDevices]);
-  const positions = placeWidgets(items, viewport);
-  return <aside className="monitor-widgets" aria-label={t('Виджеты рабочего стола')}>
-    {items.map(item => {
-      const { id, kind, target } = item;
-      const update: ChangeMonitor = changes => layout.update(id, changes);
-      return <WidgetFrame key={id} item={item} position={positions.get(id)!} viewport={viewport}
-        raised={raised === id} raise={() => setRaised(id)} update={update} remove={() => void layout.remove(id)}>
-        {kind === 'http' || kind === 'icmp' ? <ProbeWidget kind={kind} endpoint={target ?? ''} update={update}/>
-          : kind === 'disk' ? <DiskWidget key={target} device={diskDevice(target)} metrics={disks} update={update}/>
-          : kind === 'cpu' ? <CpuWidget cores={cores} history={history.cpu}/>
-          : <MemoryWidget history={history.memory} usage={memory}/>}
-      </WidgetFrame>;
-    })}
-  </aside>;
+  if (!items.length) return null;
+  const positions = viewport.compact ? undefined : placeWidgets(items, viewport);
+  const widgets = items.map(item => {
+    const { id, kind, target } = item;
+    const update: ChangeMonitor = changes => layout.update(id, changes);
+    return <WidgetFrame key={id} item={item} position={positions?.get(id)} viewport={viewport}
+      raised={raised === id} raise={() => setRaised(id)} update={update} remove={() => void layout.remove(id)}>
+      {kind === 'http' || kind === 'icmp' ? <ProbeWidget kind={kind} endpoint={target ?? ''} update={update}/>
+        : kind === 'disk' ? <DiskWidget key={target} device={diskDevice(target)} metrics={disks} update={update}/>
+        : kind === 'cpu' ? <CpuWidget cores={cores} history={history.cpu}/>
+        : <MemoryWidget history={history.memory} usage={memory}/>}
+    </WidgetFrame>;
+  });
+  if (viewport.compact) return <Frame id="cld-compact-widgets" className="compact-monitors" role="region" hidden={!compactOpen}
+    bgColor="$material" aria-label={t('Виджеты рабочего стола')}>
+    <TitleBar title={t('Виджеты')}>
+      <TitleBar.OptionsBox><TitleBar.Close aria-label={t('Скрыть виджеты')} onClick={closeCompact}/></TitleBar.OptionsBox>
+    </TitleBar>
+    <div className="compact-monitors-scroll">
+      <div className="compact-monitors-list">{widgets}</div>
+    </div>
+  </Frame>;
+  return <aside className="monitor-widgets" aria-label={t('Виджеты рабочего стола')}>{widgets}</aside>;
 }

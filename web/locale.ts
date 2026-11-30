@@ -139,7 +139,7 @@ const en: Record<string, string> = {
   'Укажите HTTPS-адрес веб-приложения': 'Enter the HTTPS address of the web app',
   'Мониторинг сервера': 'Server monitor', 'Тип проверки': 'Probe type', 'Адрес проверки': 'Probe address', 'Проверить': 'Probe',
   'Скрыть мониторинг': 'Hide monitor',
-  'Виджеты': 'Widgets', 'Виджеты рабочего стола': 'Desktop widgets', 'Загрузка процессора': 'CPU usage',
+  'Виджеты': 'Widgets', 'Виджеты рабочего стола': 'Desktop widgets', 'Скрыть виджеты': 'Hide widgets', 'Загрузка процессора': 'CPU usage',
   'График загрузки процессора': 'CPU usage over time', 'Общая загрузка': 'Total usage', 'Загрузка по ядрам': 'Per-core CPU usage',
   'Ядра процессора': 'CPU cores', 'Ядро №': 'Core #', 'Потоки ЦП': 'CPU threads',
   'Темнее сектор — выше загрузка ядра': 'Darker sectors indicate higher core usage',
