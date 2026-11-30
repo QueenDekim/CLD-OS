@@ -26,6 +26,7 @@ import { useNativePointerLock } from './pointer-lock';
 import { useTouchContacts } from './touch-pointer';
 import { isVideoPacket, StreamVideo } from './stream-video';
 import { loadWorkspaceState, saveWorkspaceState, useWindowState } from './workspace-state';
+import { VirtualSystemList } from './system-virtual';
 
 function surfaceView(canvas: HTMLCanvasElement) {
   const bounds = canvas.getBoundingClientRect();
@@ -68,8 +69,9 @@ export function Applications({ apps, onLaunch, onRefresh, onShortcut, onSudo, ch
     `${app.name} ${app.id}`.toLowerCase().includes(search.trim().toLowerCase()));
   const chosen = chooseLabel && filtered.find(app => app.id === selection);
   function listing() {
-    return <div className="inset fill scroll app-list">
-      {filtered.map(app => {
+    return <VirtualSystemList key={active[0] + '|' + search} className="app-list" label={t('Программы')} rows={filtered}
+      rowKey={app => app.id} rowHeight={52} columnWidth={220} empty={t(search ? 'Ничего не найдено' : 'Установленные приложения появятся здесь')}
+      render={app => {
         const shortcut: ShortcutTarget = { kind: 'program', target: app.id, label: app.name };
         return <Button key={app.id} title={app.description || app.id} aria-pressed={selection === app.id}
         draggable={Boolean(onShortcut)} onDragStart={event => beginShortcutDrag(event.dataTransfer, [shortcut])}
@@ -85,9 +87,7 @@ export function Applications({ apps, onLaunch, onRefresh, onShortcut, onSudo, ch
               action: () => onShortcut(shortcut) }] : []),
           ] });
         }}><Icon name={applicationIcon(app)} source={app.icon} size={30}/><span><strong>{app.name}</strong><small>{app.description || app.id}</small></span></Button>;
-      })}
-      {!filtered.length && <p className="empty">{t(search ? 'Ничего не найдено' : 'Установленные приложения появятся здесь')}</p>}
-    </div>;
+      }}/>;
   }
   return <section className="pane tab-pane">
     <div className="control-strip"><TextInput aria-label={t('Поиск программ')} placeholder={t('Найти программу')} value={search}

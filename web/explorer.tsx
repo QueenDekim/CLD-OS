@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ProgressBar } from '@react95/core/ProgressBar';
 import { Tree } from '@react95/core/Tree';
 import type { TreeProps } from '@react95/core/Tree';
@@ -18,10 +18,13 @@ import { selectionModifier, useSelection } from './selection';
 import { beginShortcutDrag, draggedShortcuts } from './desktop-shortcuts';
 import type { ShortcutTarget } from './desktop-shortcuts';
 import { useWindowState } from './workspace-state';
+import { useVirtualRows, VirtualRows } from './system-virtual';
 
 const parent = (path: string) => path.replace(/\/*$/, '').replace(/\/[^/]+$/, '') || '/';
 const fileDrag = 'application/x-cld-explorer';
 const changed = 'cld-explorer-files-changed';
+const fileKey = (row: FileEntry) => row.path;
+const emptyEntries: FileEntry[] = [];
 type TransferEntry = Pick<FileEntry, 'path' | 'name'>;
 export type ExplorerClipboard = { files: TransferEntry[]; cut: boolean };
 type Transfer = { name: string; total: number; fraction: number; stage: 'sending' | 'writing' | 'done' | 'error'; error?: string };
@@ -50,7 +53,8 @@ export function Files({ home, picker, onShortcut, onOpen, onOpenWith, location, 
 }) {
   const { t, preferences, update } = useUi();
   const addressId = useId();
-  const formatSize = (size: number) => `${new Intl.NumberFormat(preferences.language).format(size)} ${t('байт')}`;
+  const sizeFormat = useMemo(() => new Intl.NumberFormat(preferences.language), [preferences.language]);
+  const formatSize = (size: number) => `${sizeFormat.format(size)} ${t('байт')}`;
   const [path, setPath] = useState(location?.path ?? picker?.folder ?? home);
   const [address, setAddress] = useState(path);
   const [previous, setPrevious] = useWindowState<string[]>(instance, 'history', []);
@@ -58,25 +62,52 @@ export function Files({ home, picker, onShortcut, onOpen, onOpenWith, location, 
   const directoryIds = useRef(new Map<string, number>());
   const rememberedFocus = useRef(new Map<string, string>());
   const restoreFocus = useRef<string>();
+  const [focusAfterLoad, setFocusAfterLoad] = useState<string>();
   const listingBox = useRef<HTMLDivElement>(null);
   const [revision, setRevision] = useState(0);
   const [listing, setListing] = useState<{ path: string; revision: number; entries: FileEntry[] }>();
   const listed = listing?.path === path && listing.revision === revision;
-  const entries = listed ? listing.entries : [];
+  const entries = listed ? listing.entries : emptyEntries;
   const [filterIndex, setFilter] = useState(picker?.filterIndex ?? 0);
   const [fileName, setFileName] = useState(picker?.name ?? '');
   const [choosing, setChoosing] = useState(false);
-  const rules = picker?.filters?.[filterIndex]?.[1].map(([type, pattern]) => [type, filterPattern(pattern)] as const);
-  const visible = picker ? entries.filter(entry => entry.directory || (!picker.directory &&
-    (!picker.media || /^(audio|video)\//.test(entry.mime ?? '')) && (!rules?.length || rules.some(([type, pattern]) =>
-      pattern.test(type === 1 ? entry.mime ?? '' : entry.name))))) : entries;
-  const selection = useSelection(visible.map(entry => entry.path));
+  const filters = picker?.filters;
+  const onlyFolders = picker?.directory === true;
+  const onlyMedia = picker?.media === true;
+  const visible = useMemo(() => {
+    const rules = filters?.[filterIndex]?.[1].map(([type, pattern]) => [type, filterPattern(pattern)] as const);
+    if (!onlyFolders && !onlyMedia && !rules?.length) return entries;
+    return entries.filter(entry => entry.directory || (!onlyFolders &&
+      (!onlyMedia || /^(audio|video)\//.test(entry.mime ?? '')) && (!rules?.length || rules.some(([type, pattern]) =>
+        pattern.test(type === 1 ? entry.mime ?? '' : entry.name)))));
+  }, [entries, filters, filterIndex, onlyFolders, onlyMedia]);
+  const order = useMemo(() => visible.map(fileKey), [visible]);
+  const selection = useSelection(order);
   const { replace } = selection;
-  const selected = visible.filter(entry => selection.selected.has(entry.path));
+  const selected = useMemo(() => visible.filter(entry => selection.selected.has(entry.path)), [visible, selection.selected]);
   const shortcuts = (files: FileEntry[]): ShortcutTarget[] => files
     .map(file => ({ kind: file.directory ? 'folder' : 'file', target: file.path, label: file.name }));
   const [notice, setNotice] = useState('');
   const details = preferences.explorer === 'details';
+  const headerHeight = details ? 25 : 0;
+  const { list: fileRows, columns: fileColumns } = useVirtualRows(listingBox, visible, fileKey,
+    details ? 25 : 74, details ? undefined : 84, headerHeight);
+  const virtualFiles = fileRows.getVirtualItems();
+  useLayoutEffect(() => {
+    if (!focusAfterLoad || !listed) return;
+    const index = order.indexOf(focusAfterLoad);
+    if (index >= 0) fileRows.scrollToIndex(Math.floor(index / fileColumns));
+    else setFocusAfterLoad(undefined);
+  }, [focusAfterLoad, fileColumns, fileRows, listed, order]);
+  useEffect(() => {
+    if (!focusAfterLoad) return;
+    const element = Array.from(listingBox.current?.querySelectorAll<HTMLElement>('[data-selection-id]') ?? [])
+      .find(item => item.dataset.selectionId === focusAfterLoad);
+    if (element) {
+      element.focus({ preventScroll: true });
+      setFocusAfterLoad(undefined);
+    }
+  }, [focusAfterLoad, virtualFiles]);
   const setDetails = (value: boolean) => update({ explorer: value ? 'details' : 'icons' });
   const [menu, setMenu] = useState<MenuState>();
   const [dialog, setDialog] = useState<DialogRequest>();
@@ -108,12 +139,7 @@ export function Files({ home, picker, onShortcut, onOpen, onOpenWith, location, 
       restoreFocus.current = undefined;
       if (select && result.some(entry => entry.path === select)) {
         replace([select]);
-        requestAnimationFrame(() => {
-          if (!active) return;
-          const element = Array.from(listingBox.current?.querySelectorAll<HTMLElement>('[data-selection-id]') ?? [])
-            .find(item => item.dataset.selectionId === select);
-          element?.focus();
-        });
+        setFocusAfterLoad(select);
       }
     }, error => { if (active) setNotice(errorText(error)); });
     return () => { active = false; };
@@ -431,7 +457,8 @@ export function Files({ home, picker, onShortcut, onOpen, onOpenWith, location, 
         onDrop={dropFiles}
         onContextMenu={(event: MouseEvent) => picker ? event.preventDefault() : context(event)}>
         {details && <Frame className="explorer-columns"><span>{t('Имя')}</span><span>{t('Размер')}</span><span>{t('Тип')}</span></Frame>}
-        {visible.map(entry => <Button key={entry.path} className="explorer-item" data-selection-id={entry.path}
+        <VirtualRows rows={visible} rowKey={fileKey} columns={fileColumns} items={virtualFiles}
+          size={fileRows.getTotalSize()} offset={headerHeight} render={entry => <Button className="explorer-item" data-selection-id={entry.path}
           draggable={Boolean(onShortcut)} onDragStart={event => {
             if (onShortcut) {
               beginShortcutDrag(event.dataTransfer, shortcuts(selection.selected.has(entry.path) ? selected : [entry]));
@@ -450,7 +477,7 @@ export function Files({ home, picker, onShortcut, onOpen, onOpenWith, location, 
           }}>
           <span className="explorer-name"><Icon name={fileIcon(entry.name, entry.directory)} size={details ? 17 : 32}/><span>{entry.name}</span></span>
           {details && <><span>{entry.directory ? '' : formatSize(entry.size)}</span><span>{t(entry.directory ? 'Папка' : 'Файл')}</span></>}
-        </Button>)}
+        </Button>}/>
         {selection.marquee}
       </Frame>
     </Frame>

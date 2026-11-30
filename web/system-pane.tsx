@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import type { ReactNode } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { Avatar } from '@react95/core/Avatar';
 import { Dropdown } from '@react95/core/Dropdown';
 import { Tabs } from '@react95/core/Tabs';
@@ -14,6 +14,7 @@ import { Icon } from './icons';
 import { useUi } from './preferences';
 import { useWindowState } from './workspace-state';
 import { useFollowTail } from './follow-tail';
+import { VirtualSystemList, VirtualSystemTable } from './system-virtual';
 
 const sections = [
   ['info', 'Обзор'], ['processes', 'Процессы'], ['services', 'Службы'], ['packages', 'Пакеты'],
@@ -64,11 +65,21 @@ function Journal({ unit }: { unit?: string }) {
   const level = [7, 3, 4, 5, 6][priority];
   const queryTerm = query.trim().toLocaleLowerCase();
   const sourceTerm = source.trim().toLocaleLowerCase();
-  const shown = entries?.filter(row => row.priority <= level && row.message.toLocaleLowerCase().includes(queryTerm)
-    && (row.unit + ' ' + row.source).toLocaleLowerCase().includes(sourceTerm));
-  const tail = useFollowTail<HTMLDivElement>(shown);
-  const stamp = new Intl.DateTimeFormat(preferences.language === 'ru' ? 'ru-RU' : 'en-GB',
-    { dateStyle: 'short', timeStyle: 'medium' });
+  const shown = useMemo(() => entries?.filter(row => row.priority <= level
+    && (!queryTerm || row.message.toLocaleLowerCase().includes(queryTerm))
+    && (!sourceTerm || (row.unit + ' ' + row.source).toLocaleLowerCase().includes(sourceTerm))) ?? [],
+  [entries, level, queryTerm, sourceTerm]);
+  const scroll = useRef<HTMLDivElement>(null);
+  const [following, setFollowing] = useState(true);
+  const followingRef = useRef(true);
+  const getItemKey = useCallback((index: number) => shown[index]?.id ?? index, [shown]);
+  const list = useVirtualizer({ count: shown.length, getScrollElement: () => scroll.current,
+    getItemKey, estimateSize: () => 28, overscan: 6, anchorTo: 'end', followOnAppend: true, scrollEndThreshold: 4 });
+  useEffect(() => {
+    if (followingRef.current && shown.length) list.scrollToEnd();
+  }, [queryTerm, sourceTerm, level, Boolean(entries)]);
+  const stamp = useMemo(() => new Intl.DateTimeFormat(preferences.language === 'ru' ? 'ru-RU' : 'en-GB',
+    { dateStyle: 'short', timeStyle: 'medium' }), [preferences.language]);
   return <Frame className="journal-pane fill">
     <Frame className="control-strip wrap">
       <TextInput aria-label={t('Текст сообщения')} placeholder={t('Текст сообщения')} value={query} onChange={event => setQuery(event.target.value)}/>
@@ -77,47 +88,49 @@ function Journal({ unit }: { unit?: string }) {
       <Dropdown aria-label={t('Важность')} options={levels.map(t)} value={t(levels[priority])}
         onChange={event => setPriority(Math.max(0, levels.map(t).indexOf(event.currentTarget.value)))}/>
       <Button onClick={() => refresh(value => value + 1)}>{t('Обновить')}</Button>
-      {!tail.following && <Button onClick={tail.jump}>{t('В конец')}</Button>}
+      {!following && <Button onClick={() => { followingRef.current = true; setFollowing(true); list.scrollToEnd(); }}>{t('В конец')}</Button>}
     </Frame>
     {problem && <Frame className="status" role="alert">{t(problem)}</Frame>}
-    <div className="inset fill scroll journal-entries" ref={tail.ref} onScroll={tail.scroll} role="log" aria-live="off"
+    <div className="inset fill scroll journal-entries" ref={scroll} onScroll={() => {
+      const node = scroll.current;
+      if (!node?.clientHeight) return;
+      followingRef.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 4;
+      setFollowing(followingRef.current);
+    }} role="log" aria-live="off"
       aria-label={t('Журнал')} tabIndex={0}>
-      {shown?.map(row => <div className="journal-entry" key={row.id} data-priority={row.priority}>
-        <time dateTime={new Date(row.time).toISOString()}>{stamp.format(row.time)}</time>
-        <span className="journal-source" title={row.unit}>{row.source || row.unit || '—'}</span>
-        <span>{row.message}</span>
-      </div>)}
-      {!shown?.length && <p className="empty">{t(entries ? 'Нет записей' : 'Загрузка…')}</p>}
+      {!!shown.length && <div className="virtual-volume" style={{ height: list.getTotalSize() }}>
+        {list.getVirtualItems().map(item => {
+          const row = shown[item.index];
+          return <div className="journal-entry" key={item.key} data-priority={row.priority} data-index={item.index}
+            ref={list.measureElement} style={{ transform: 'translateY(' + item.start + 'px)' }}>
+            <time dateTime={new Date(row.time).toISOString()}>{stamp.format(row.time)}</time>
+            <span className="journal-source" title={row.unit}>{row.source || row.unit || '—'}</span>
+            <span>{row.message}</span>
+          </div>;
+        })}
+      </div>}
+      {!shown.length && <p className="empty">{t(entries ? 'Нет записей' : 'Загрузка…')}</p>}
     </div>
   </Frame>;
 }
 
-function InventoryTable({ headers, children, label }: { headers: string[]; children: ReactNode; label: string }) {
-  const { t } = useUi();
-  return <Frame className="inset scroll fill system-table-wrap">
-    <table className="system-table" aria-label={t(label)}>
-      <thead><tr>{headers.map(title => <th key={title} scope="col">{t(title)}</th>)}</tr></thead>
-      <tbody>{children}</tbody>
-    </table>
-  </Frame>;
-}
-
-function UserCard({ row, user, edit, photo, revision }: { row: User; user: Identity; edit: () => void; photo?: AccountProfile; revision: number }) {
+function UserCard({ row, user, edit, photo, loadAvatar }: { row: User; user: Identity; edit: () => void; photo?: AccountProfile;
+  loadAvatar: (uid: number) => Promise<string | null> }) {
   const own = user.username === row.username;
   const [avatar, setAvatar] = useState<string | null>();
   useEffect(() => {
-    if (own || photo || !row.editable) return;
+    if (own || photo) return;
     let active = true;
-    void rpc<string | null>('system', { action: 'avatar', uid: row.uid }).then(value => { if (active) setAvatar(value); }, () => {});
+    void loadAvatar(row.uid).then(value => { if (active) setAvatar(value); }, () => {});
     return () => { active = false; };
-  }, [own, photo, row.editable, row.uid, revision]);
+  }, [own, photo, row.uid, loadAvatar]);
   const name = own ? user.displayName : photo?.displayName ?? row.displayName;
   const picture = own ? user.avatar : photo ? photo.avatar : avatar;
   const contents = <>
-    <Avatar src={picture ?? undefined} alt="" width="36px" height="36px">
+    <Avatar src={picture ?? undefined} alt="" size="36px" className="system-user-avatar">
       {picture ? undefined : (name || row.username).slice(0, 2).toUpperCase()}
     </Avatar>
-    <span><strong>{name}</strong><small>{row.username} · UID {row.uid} · GID {row.gid}</small>
+    <span className="system-user-copy"><strong title={name}>{name}</strong><small title={row.username}>{row.username} · UID {row.uid} · GID {row.gid}</small>
       <small title={row.home + ' · ' + row.shell}>{row.home} · {row.shell}</small></span>
   </>;
   return own || (user.admin && row.editable) ? <Button className="system-user" onClick={edit}>{contents}</Button>
@@ -143,7 +156,16 @@ export function SystemPane({ user, instance, onProfile }: { user: Identity; inst
   const [editing, setEditing] = useState<{ row: User; profile: AccountProfile }>();
   const [profiles, setProfiles] = useState<Record<number, AccountProfile>>({});
   const activeTab = sections.find(([key]) => key === view) ?? sections[0];
-  const term = search.trim().toLocaleLowerCase();
+  const term = useDeferredValue(search).trim().toLocaleLowerCase();
+  const avatars = useMemo(() => new Map<number, Promise<string | null>>(), [revision]);
+  const loadAvatar = useCallback((uid: number) => {
+    const previous = avatars.get(uid);
+    if (previous) return previous;
+    const pending = rpc<string | null>('system', { action: 'avatar', uid });
+    avatars.set(uid, pending);
+    void pending.catch(() => { avatars.delete(uid); });
+    return pending;
+  }, [avatars]);
   const match = (...fields: (string | number | undefined | null)[]) =>
     !term || fields.some(field => String(field ?? '').toLocaleLowerCase().includes(term));
 
@@ -224,14 +246,13 @@ export function SystemPane({ user, instance, onProfile }: { user: Identity; inst
             { action: 'signal', pid: selected.pid, started: selected.started, signal }, 'Отправить сигнал',
             selected.name + ' · PID ' + selected.pid + ' · ' + selected.username + ' · ' + signal)}>{t('Отправить сигнал')}</Button>
         </Frame>
-        <Frame className="inset scroll fill system-items" aria-label={t('Процессы')}>
-          {visible.map(row => <Button className="system-item" key={row.pid} aria-pressed={selected?.pid === row.pid}
+        <VirtualSystemList key={term + ':' + owner} className="system-items" label={t('Процессы')} rows={visible}
+          rowKey={row => row.pid} rowHeight={52} empty={t('Ничего не найдено')} render={row =>
+          <Button className="system-item" aria-pressed={selected?.pid === row.pid}
             active={selected?.pid === row.pid} onClick={() => setTarget(String(row.pid))}>
             <Icon name="processes" size={16}/><span><strong>{row.name}</strong><small>{row.username} · PID {row.pid} · {row.state}</small></span>
             <span className="system-meta">CPU {row.cpu}% · RAM {row.memory}%</span>
-          </Button>)}
-          {!visible.length && <p className="empty">{t('Ничего не найдено')}</p>}
-        </Frame>
+          </Button>}/>
       </>;
     }
     if (view === 'services') {
@@ -244,14 +265,13 @@ export function SystemPane({ user, instance, onProfile }: { user: Identity; inst
               title, selected.name)}>{t(title)}</Button>)}
           <Button disabled={!selected} onClick={() => selected && setUnit(selected.name)}>{t('Журнал службы')}</Button>
         </Frame>
-        <Frame className="inset scroll fill system-items" aria-label={t('Службы')}>
-          {rows.map(row => <Button className="system-item" key={row.name} active={row.name === target} aria-pressed={row.name === target}
+        <VirtualSystemList key={term} className="system-items" label={t('Службы')} rows={rows}
+          rowKey={row => row.name} rowHeight={52} empty={t('Ничего не найдено')} render={row =>
+          <Button className="system-item" active={row.name === target} aria-pressed={row.name === target}
             onClick={() => setTarget(row.name)} onDoubleClick={() => setUnit(row.name)}>
-            <Icon name="services" size={16}/><span><strong>{row.name}</strong>{row.description && <small>{row.description}</small>}</span>
+            <Icon name="services" size={16}/><span><strong title={row.name}>{row.name}</strong>{row.description && <small title={row.description}>{row.description}</small>}</span>
             <span className="system-meta">{[row.active, row.state, row.enabled].filter(Boolean).join(' · ')}</span>
-          </Button>)}
-          {!rows.length && <p className="empty">{t('Ничего не найдено')}</p>}
-        </Frame>
+          </Button>}/>
       </>;
     }
     if (view === 'packages') {
@@ -263,12 +283,11 @@ export function SystemPane({ user, instance, onProfile }: { user: Identity; inst
             <Button key={verb} disabled={busy || !!job || !target.trim()} onClick={() => mutate(
               { action: 'package', verb, package: target.trim() }, label, target.trim(), true)}>{t(label)}</Button>)}
         </Frame>
-        <InventoryTable label="Пакеты" headers={['Имя', 'Версия', 'Архитектура']}>
-          {rows.map(row => <tr key={row.name} data-selected={row.name === target}>
-            <td><Button className="system-table-button" onClick={() => setTarget(row.name)}>{row.name}</Button></td>
-            <td>{row.version}</td><td>{row.architecture}</td>
-          </tr>)}
-        </InventoryTable>
+        <VirtualSystemTable key={term} label={t('Пакеты')} headers={['Имя', 'Версия', 'Архитектура'].map(t)}
+          columns={['53%', '31%', '16%']} rows={rows} rowKey={row => row.name} selected={row => row.name === target} render={row => <>
+            <td title={row.name}><Button className="system-table-button" onClick={() => setTarget(row.name)}>{row.name}</Button></td>
+            <td title={row.version}>{row.version}</td><td>{row.architecture}</td>
+          </>}/>
         {jobOutput && <LiveOutput text={jobOutput}/>}
       </>;
     }
@@ -290,21 +309,23 @@ export function SystemPane({ user, instance, onProfile }: { user: Identity; inst
         </section>)}
       </Frame>;
     }
-    if (view === 'storage') return <InventoryTable label="Диски" headers={['Устройство', 'Размер', 'Тип', 'Файловая система', 'Точка монтирования']}>
-      {(data.storage ?? []).filter(row => match(row.path, row.type, row.filesystem, row.model, ...row.mounts)).map((row, index) => <tr key={row.path + ':' + index}>
-        <td style={{ paddingInlineStart: 6 + Math.min(row.depth, 5) * 11 }} title={row.model ?? undefined}>{row.path ?? row.name}</td>
-        <td>{formatBytes(row.size, preferences.language)}</td><td>{row.type}</td><td>{row.filesystem || '—'}</td><td>{row.mounts.join(', ') || '—'}</td>
-      </tr>)}
-    </InventoryTable>;
-    if (view === 'users') return <Frame className="inset fill scroll system-users" aria-label={t('Пользователи')}>
-      {(data.users ?? []).filter(row => match(row.username, profiles[row.uid]?.displayName ?? row.displayName, row.uid))
-        .map(row => <UserCard key={row.uid + ':' + row.username} row={row} user={user} edit={() => void edit(row)}
-          photo={profiles[row.uid]} revision={revision}/>)}
-    </Frame>;
-    if (view === 'groups') return <InventoryTable label="Группы" headers={['Имя', 'GID', 'Участники']}>
-      {(data.groups ?? []).filter(row => match(row.name, row.gid, ...row.members)).map(row =>
-        <tr key={row.name}><td>{row.name}</td><td>{row.gid}</td><td>{row.members.join(', ') || '—'}</td></tr>)}
-    </InventoryTable>;
+    if (view === 'storage') return <VirtualSystemTable key={term} label={t('Диски')}
+      headers={['Устройство', 'Размер', 'Тип', 'Файловая система', 'Точка монтирования'].map(t)}
+      columns={['26%', '15%', '12%', '20%', '27%']} rowKey={row => row.path ?? row.name}
+      rows={(data.storage ?? []).filter(row => match(row.path, row.type, row.filesystem, row.model, ...row.mounts))} render={row => <>
+        <td style={{ paddingInlineStart: 6 + Math.min(row.depth, 5) * 11 }} title={[row.path, row.model].filter(Boolean).join(' · ')}>{row.path ?? row.name}</td>
+        <td>{formatBytes(row.size, preferences.language)}</td><td>{row.type}</td><td>{row.filesystem || '—'}</td>
+        <td title={row.mounts.join(', ')}>{row.mounts.join(', ') || '—'}</td>
+      </>}/>;
+    if (view === 'users') return <VirtualSystemList key={term} className="system-users" label={t('Пользователи')}
+      rows={(data.users ?? []).filter(row => match(row.username, profiles[row.uid]?.displayName ?? row.displayName, row.uid))}
+      rowKey={row => row.uid + ':' + row.username} rowHeight={76} columnWidth={202} empty={t('Ничего не найдено')}
+      render={row => <UserCard row={row} user={user} edit={() => void edit(row)} photo={profiles[row.uid]} loadAvatar={loadAvatar}/>}/>;
+    if (view === 'groups') return <VirtualSystemTable key={term} label={t('Группы')}
+      headers={['Имя', 'GID', 'Участники'].map(t)} columns={['30%', '14%', '56%']} rowKey={row => row.name}
+      rows={(data.groups ?? []).filter(row => match(row.name, row.gid, ...row.members))} render={row => <>
+        <td title={row.name}>{row.name}</td><td>{row.gid}</td><td title={row.members.join(', ')}>{row.members.join(', ') || '—'}</td>
+      </>}/>;
   }
 
   return <section className="pane tab-pane system-pane">

@@ -16,6 +16,7 @@ import type { Identity } from './api';
 import { beginShortcutDrag, draggedShortcuts, shortcutMime } from './desktop-shortcuts';
 import type { ShortcutTarget } from './desktop-shortcuts';
 import { TaskPreview } from './taskbar-preview';
+import type { PreviewImage } from './taskbar-preview';
 import { taskbarHeight } from './viewport';
 
 export type TaskWindow = { id: string; title: string; image: ReactElement };
@@ -43,7 +44,7 @@ export function DesktopTaskbar({ user, groups, windowOrder, active, shortcuts, r
   const [popup, setPopup] = useState<Popup>();
   const popupBox = useRef<HTMLDivElement>(null);
   const popupTimer = useRef<number>();
-  const previewCache = useRef(new Map<string, string>()).current;
+  const previewCache = useRef(new Map<string, PreviewImage>()).current;
   const panelHeight = taskbarHeight(preferences.taskbarHeight, compact);
   const iconWidth = Math.max(25, panelHeight - 5);
   const itemWidth = preferences.taskbarIconsOnly ? iconWidth : compact ? 76 : 108;

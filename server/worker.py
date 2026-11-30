@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import platform
 import pty
+import pwd
 import re
 import secrets
 import select
@@ -27,7 +28,7 @@ import gi
 from account_profile import AccountProfile
 from account_profile import account_avatar
 from journal_feed import JournalFeeds
-from system_inventory import INVENTORY, send_signal, service_name
+from system_inventory import INVENTORY, login_account, send_signal, service_name
 from graphics import Graphics
 from gpu import StreamSettings
 from app_icons import AppIcons
@@ -626,7 +627,13 @@ class Session:
             uid = int(data['uid'])
             if uid == os.getuid():
                 return self.account_profile.get()['avatar']
-            return account_avatar(uid)
+            avatar = account_avatar(uid)
+            if not avatar and administrator(os.getuid()):
+                account = pwd.getpwuid(uid)
+                if login_account(account):
+                    with contextlib.suppress(OSError, ValueError):
+                        return service_admin({'action': 'account', 'verb': 'get', 'uid': uid, 'username': account.pw_name})['avatar']
+            return avatar
         if action == 'account':
             if not administrator(os.getuid()):
                 raise ValueError('Требуются права администратора CLD/OS')
