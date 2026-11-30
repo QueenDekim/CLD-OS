@@ -599,6 +599,7 @@ async def stream(request):
         debug_sample = None
         debug_sent = -float('inf')
         heartbeat = loop.time()
+        capture_start = None
         while not ws.closed and not session.writer.is_closing():
             if sound_reader is not None:
                 try:
@@ -634,6 +635,9 @@ async def stream(request):
             if keyframe:
                 version = None
                 keyframe = False
+                capture_start = None
+            if operation == 'frame' and capture_start is None:
+                capture_start = frame_start
             sample = {'operation': operation, 'action': 'read', 'id': identifier, 'known': version, 'patches': patches,
                       'video': video, 'foreground': priority}
             if operation == 'terminal':
@@ -675,6 +679,10 @@ async def stream(request):
                 version = data['version']
                 if keyframe:
                     continue
+                if data.get('pending'):
+                    # Keep polling a slow capture without starting a new frame interval.
+                    await asyncio.sleep(.003 if priority else .006)
+                    continue
                 idle = idle_updates and version is not None and not data['data']
                 if data['data'] or idle:
                     delay = last_frame + 1 / fps - loop.time()
@@ -694,8 +702,10 @@ async def stream(request):
                     heartbeat = last_frame
                     async with asyncio.timeout(frame_timeout):
                         await ws.send_json({'idle': True})
+                next_frame = capture_start + 1 / quality.quality.fps
+                capture_start = None
                 while True:
-                    remaining = frame_start + 1 / quality.quality.fps - loop.time()
+                    remaining = next_frame - loop.time()
                     if remaining <= 0 or keyframe:
                         break
                     with contextlib.suppress(TimeoutError):

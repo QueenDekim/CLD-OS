@@ -59,16 +59,16 @@ class AdaptiveBitrate:
 
     def adjust(self, now, fps, pending, age):
         elapsed = now - self.started
-        if not self.quality.adaptive or elapsed < 1:
+        if not self.quality.adaptive or elapsed < .5:
             return
         baseline = min(self.minimum_delay or 0, .5)
         congested = pending > 0 and age > baseline + max(.16, 3 / fps)
-        dropped = self.acked >= 4 and self.painted < self.acked * .8
+        dropped = self.acked >= 3 and self.painted < self.acked * .8
         behind = self.sent >= fps * elapsed * .75 and self.painted < fps * elapsed * .75 and pending >= 3
         if congested or dropped or behind:
             self.healthy_intervals = 0
             self.congested_intervals += 1
-            if self.congested_intervals >= 2 or age >= baseline + 1:
+            if self.congested_intervals >= 2 or age >= baseline + .5:
                 self.bitrate = max(MIN_BITRATE, int(self.bitrate * .7) // 64 * 64)
                 self.congested_intervals = 0
         else:
@@ -76,7 +76,7 @@ class AdaptiveBitrate:
             # The app may itself render below the requested cap. Delivery can still be healthy.
             if pending <= 2 and self.acked and self.painted >= self.acked * .9:
                 self.healthy_intervals += 1
-                if self.healthy_intervals >= 2:
+                if self.healthy_intervals >= 4:
                     self.bitrate = min(self.quality.bitrate, self.bitrate + max(64, self.bitrate // 5))
                     self.healthy_intervals = 0
             else:

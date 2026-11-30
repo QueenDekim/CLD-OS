@@ -320,9 +320,11 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
   const quality = useRef(preferences.streamQuality);
   const paintedFrames = useRef(0);
   const idleFrame = useRef(0);
+  const receivedBytes = useRef(0);
   const [frameRate, setFrameRate] = useState(0);
   const [debugCursor, setDebugCursor] = useState<{ x: number; y: number } | null>(null);
   const [debugBitrate, setDebugBitrate] = useState<number>();
+  const [receivedBitrate, setReceivedBitrate] = useState(0);
   const [idle, setIdle] = useState(false);
   function send<T extends { action: string; button?: number }>(data: T) {
     if (wire.current?.readyState === WebSocket.OPEN) wire.current.send(JSON.stringify(data));
@@ -462,6 +464,7 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
           }
           return;
         }
+        if (debug.current) receivedBytes.current += data.byteLength;
         const sequence = ++received;
         if (!videoAllowed && isVideoPacket(data)) { acknowledge(sequence); return; }
         if (!isPatch(data)) { pending.length = 0; needsFrame = false; }
@@ -586,17 +589,21 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
     setIdle(false);
     setDebugCursor(null);
     setDebugBitrate(undefined);
+    setReceivedBitrate(0);
     paintedFrames.current = 0;
     idleFrame.current = 0;
+    receivedBytes.current = 0;
     if (!debug.current) return;
     let measured = performance.now();
     const timer = setInterval(() => {
       const now = performance.now();
       const staticFrame = !paintedFrames.current && idleFrame.current > 0;
       setIdle(staticFrame);
-      setFrameRate(Math.round((paintedFrames.current + idleFrame.current) * 1000 / (now - measured)));
+      setFrameRate(Math.round((paintedFrames.current || idleFrame.current) * 1000 / (now - measured)));
+      setReceivedBitrate(Math.round(receivedBytes.current * 8 / (now - measured)));
       idleFrame.current = 0;
       paintedFrames.current = 0;
+      receivedBytes.current = 0;
       measured = now;
     }, 1000);
     return () => clearInterval(timer);
@@ -706,7 +713,8 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
     {status && <div className="native-status" role="status">{t(status)}</div>}
     {visible && preferences.streamDebug && <Frame className="native-debug" aria-label={t('Отладка стриминга')}>
       {frameRate} FPS · X {debugCursor?.x ?? '—'} · Y {debugCursor?.y ?? '—'}
-      {debugBitrate !== undefined && ` · ${debugBitrate} ${t('кбит/с')}`}
+      {` · ${receivedBitrate} ${t('кбит/с')}`}
+      {debugBitrate !== undefined && ` · ${t('Цель')}: ${debugBitrate} ${t('кбит/с')}`}
       {idle && ` · ${t('Простой')}`}
     </Frame>}
     {active && !status && !touchMode && (lock.locked || window.pointerGrab) && <Frame className="native-pointer-lock">

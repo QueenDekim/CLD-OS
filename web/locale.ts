@@ -130,7 +130,7 @@ const en: Record<string, string> = {
   'Полноэкранный режим': 'Full screen', 'Выйти из полноэкранного режима': 'Exit full screen',
   'Отладка стриминга': 'Streaming debug overlay',
   'Битность цвета': 'Color depth', 'Лимит кадров (FPS)': 'Frame rate limit (FPS)',
-  'Битрейт (кбит/с)': 'Bitrate (kbps)', 'Адаптивный битрейт': 'Adaptive bitrate', 'кбит/с': 'kbps', 'Простой': 'Idle',
+  'Битрейт (кбит/с)': 'Bitrate (kbps)', 'Адаптивный битрейт': 'Adaptive bitrate', 'кбит/с': 'kbps', 'Цель': 'Target', 'Простой': 'Idle',
   'Нестабильное соединение с сервером': 'Unstable connection to the server', 'Сетевое соединение потеряно': 'Network connection lost',
   'Переименовать обои': 'Rename wallpaper', 'Удалить эти обои?': 'Delete this wallpaper?',
   'Раскладка клавиатуры': 'Keyboard layout', 'Раскладка появится после нажатия буквы': 'Press a letter to identify the keyboard layout',
