@@ -18,7 +18,6 @@ import type { ShortcutTarget } from './desktop-shortcuts';
 import { TaskPreview } from './taskbar-preview';
 import type { PreviewImage } from './taskbar-preview';
 import { taskbarHeight } from './viewport';
-import { Icon } from './icons';
 
 export type TaskWindow = { id: string; title: string; image: ReactElement };
 export type TaskGroup = { id: string; title: string; image: ReactElement; windows: TaskWindow[]; pinned?: boolean;
@@ -26,13 +25,12 @@ export type TaskGroup = { id: string; title: string; image: ReactElement; window
 type Start = { label: string; image: ReactElement; action: () => void };
 type Popup = { id: string; anchor: HTMLElement; hold: boolean };
 
-export function DesktopTaskbar({ user, groups, windowOrder, active, shortcuts, restore, minimize, context, panelContext, editProfile, onError, compact, onPin, widgets }: {
+export function DesktopTaskbar({ user, groups, windowOrder, active, shortcuts, restore, minimize, context, panelContext, editProfile, onError, compact, onPin }: {
   user: Identity; groups: TaskGroup[]; windowOrder: string[]; active?: string; shortcuts: Start[];
   restore: (id: string) => void; minimize: (id: string) => void;
   context: (group: TaskGroup, x: number, y: number, windowId?: string) => void; editProfile: () => void;
   panelContext: (x: number, y: number) => void;
   onError: (message: string) => void; compact: boolean; onPin: (entries: ShortcutTarget[]) => void;
-  widgets?: { open: boolean; change: (open: boolean) => void };
 }) {
   const { t, preferences } = useUi();
   const bar = useRef<HTMLDivElement>(null);
@@ -228,9 +226,7 @@ export function DesktopTaskbar({ user, groups, windowOrder, active, shortcuts, r
     return () => observer.disconnect();
   }, []);
 
-  return <Frame className="desktop-taskbar" onClickCapture={(event: MouseEvent) => {
-    if (widgets?.open && event.target instanceof Element && event.target.closest('.shell-taskbar')) widgets.change(false);
-  }} onContextMenu={(event: MouseEvent) => {
+  return <Frame className="desktop-taskbar" onContextMenu={(event: MouseEvent) => {
     if (event.isPropagationStopped()) return;
     event.preventDefault();
     cancelPopupTimer();
@@ -315,8 +311,6 @@ export function DesktopTaskbar({ user, groups, windowOrder, active, shortcuts, r
       </List>}
     </Frame>, document.body)}
     <Frame ref={tray} className="taskbar-tray" aria-label={t('Область уведомлений')}>
-      {widgets && <Button square className="tray-toggle" aria-label={t('Виджеты')} title={t('Виджеты')} aria-controls="cld-compact-widgets"
-        aria-expanded={widgets.open} active={widgets.open} onClick={() => widgets.change(!widgets.open)}><Icon name="processes" size={16}/></Button>}
       {compact && <Button square className="tray-toggle" aria-expanded={trayOpen} aria-controls="cld-tray-controls"
         aria-label={t('Область уведомлений')} active={trayOpen} onClick={() => setTrayOpen(open => !open)}>▴</Button>}
       <Frame id="cld-tray-controls" className="tray-controls" hidden={compact && !trayOpen}>

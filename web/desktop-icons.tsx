@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { Cursor } from '@react95/core/Cursor';
 import { Button } from './design';
 import { Icon } from './icons';
@@ -15,10 +16,10 @@ type Shortcut = { id: string; label: string; icon: IconName; artwork?: string; p
   open: () => void; context: (x: number, y: number) => void };
 const occupied = (a: Cell, b: Cell) => a.column === b.column && a.row === b.row;
 
-export function DesktopIcons({ items, viewport, account, onDropShortcuts, onDelete, onPin }: {
+export function DesktopIcons({ items, viewport, account, onDropShortcuts, onDelete, onPin, belowIcons }: {
   items: Shortcut[]; viewport: DesktopViewport; account: string; onDropShortcuts: (targets: ShortcutTarget[]) => Promise<string[]>;
   onDelete: (ids: string[]) => void;
-  onPin: (entries: ShortcutTarget[]) => void;
+  onPin: (entries: ShortcutTarget[]) => void; belowIcons?: ReactNode;
 }) {
   const { t } = useUi();
   const key = `cld-icons:${account}`;
@@ -50,12 +51,14 @@ export function DesktopIcons({ items, viewport, account, onDropShortcuts, onDele
       ? available.find(candidate => !Object.values(layout).some(used => occupied(used, candidate))) ?? cell : cell;
   }
   const order = Object.keys(layout).sort((a, b) => layout[a].column - layout[b].column || layout[a].row - layout[b].row);
+  const shortcutRows = Math.max(0, ...Object.values(layout).map(cell => cell.row + 1));
   const selection = useSelection(order);
   const { selected, replace } = selection;
 
   useEffect(() => {
     const reset = (event: globalThis.PointerEvent) => {
-      if (!surface.current?.contains(event.target as Node)) replace([]);
+      if (!surface.current?.contains(event.target as Node) ||
+          (event.target instanceof Element && event.target.closest('.desktop-below-icons'))) replace([]);
     };
     document.addEventListener('pointerdown', reset);
     return () => document.removeEventListener('pointerdown', reset);
@@ -98,6 +101,7 @@ export function DesktopIcons({ items, viewport, account, onDropShortcuts, onDele
 
   return <div ref={surface} className="desktop-icons" aria-label={t('Рабочий стол')} tabIndex={0}
     onKeyDown={event => {
+      if ((event.target as Element).closest('.desktop-below-icons')) return;
       selection.keydown(event);
       if (event.key === 'Delete' && !event.repeat && selected.size) {
         event.preventDefault(); onDelete([...selected]);
@@ -165,6 +169,7 @@ export function DesktopIcons({ items, viewport, account, onDropShortcuts, onDele
         <Icon name={item.icon} source={item.artwork} size={32}/><span className="desktop-icon-label">{item.label}</span>
       </Button>;
     })}
+    {belowIcons && <div className="desktop-below-icons" style={{ paddingTop: margin.y + shortcutRows * stride.y }}>{belowIcons}</div>}
     {selection.marquee}
   </div>;
 }

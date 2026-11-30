@@ -232,13 +232,19 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
   display: flex; align-items: center; gap: 8px; pointer-events: none; }
 .monitor-widgets { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
 .monitor-widget { position: absolute; display: flex; flex-direction: column; min-width: 0; padding: 3px; pointer-events: auto; }
-.compact-monitors { position: absolute; inset: 0 0 var(--taskbar-height); z-index: 99990;
-  padding: 3px; display: flex; flex-direction: column; }
-.desktop-widget-view .desktop-icons { visibility: hidden; }
-.compact-monitors-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; flex: 1; }
-.compact-monitors-list { display: grid; gap: 8px; max-width: 480px; margin-inline: auto; padding: 8px; }
-.compact-monitors-list .monitor-widget { position: static; width: 100%; max-height: none; }
-.compact-monitors-list .monitor-heading { touch-action: pan-y; }
+.desktop-below-icons { pointer-events: none; }
+.compact-monitor-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 148px), 1fr));
+  align-items: start; gap: 8px; padding: 4px 7px 8px; }
+.compact-monitor-grid .monitor-widget { position: static; width: 100%; max-width: 208px; height: 108px; font-size: 11px; }
+.compact-monitor-grid .monitor-widget:is([data-kind='cpu'], [data-kind='memory']) { height: 128px; }
+.compact-monitor-grid .monitor-heading { touch-action: pan-y; }
+.compact-monitor-grid .monitor-body { padding: 3px; gap: 3px; }
+.compact-monitor-grid .monitor-visuals { gap: 4px; }
+.compact-monitor-grid .cpu-legend, .compact-monitor-grid .memory-legend { padding: 2px 3px; }
+.compact-monitor-grid .cpu-legend { max-height: 40px; }
+.compact-monitor-grid .cpu-core-list { grid-template-columns: 1fr; }
+.compact-monitor-grid .memory-legend .monitor-pie-values { gap: 1px; }
+.compact-monitor-grid .monitor-target button { padding-inline: 3px; min-height: 22px; }
 .monitor-heading { display: flex; flex-shrink: 0; min-height: 19px; justify-content: space-between; touch-action: none; }
 .monitor-heading > :first-child { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .monitor-heading > :last-child { flex-shrink: 0; }

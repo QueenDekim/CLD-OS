@@ -276,12 +276,6 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
   const desktopShortcuts = useDesktopShortcuts(account, notify);
   const taskbarPins = useDesktopShortcuts(account, notify, 'taskbar-pins');
   const monitors = useMonitorWidgets(viewport, notify);
-  const [widgetsOpen, setWidgetsOpen] = useState(false);
-  const compactWidgets = viewport.compact && monitors.items.length > 0;
-  function addMonitor(kind: Parameters<typeof monitors.add>[0]) {
-    monitors.add(kind);
-    if (viewport.compact) setWidgetsOpen(true);
-  }
   const [context, setContext] = useState<MenuState>();
   const closeContext = useCallback(() => setContext(undefined), []);
   const fitted = useRef(new Set<number>());
@@ -850,7 +844,8 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
     setDialog({ title: 'Принудительное закрытие', message: `${t('Принудительно закрыть программу? Несохранённые данные будут потеряны.')} «${title}»`,
       confirmText: 'Закрыть', confirm: () => void rpc('window', { id, action: 'force-close' }).catch(error => setProblem(errorText(error))) });
   }
-  return <main className={`desktop ${Cursor.Auto}${compactWidgets && widgetsOpen ? ' desktop-widget-view' : ''}`}
+  const widgets = monitors.items.length > 0 ? <MonitorWidgets layout={monitors} viewport={viewport}/> : undefined;
+  return <main className={`desktop ${Cursor.Auto}`}
     onContextMenu={event => {
       if (event.target !== event.currentTarget && !(event.target as Element).classList.contains('desktop-icons')) return;
       event.preventDefault();
@@ -867,10 +862,10 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
           children: [
             ...(['cpu', 'memory'] as const).map(kind => ({ label: widgetTitles[kind],
               ...(monitors.items.some(item => item.kind === kind) ? { icon: <Icon name="info" size={16}/> } : {}),
-              action: () => addMonitor(kind) })),
+              action: () => monitors.add(kind) })),
             'divider',
             ...([['disk', 'Добавить виджет диска'], ['http', 'Добавить проверку HTTP'], ['icmp', 'Добавить проверку ICMP']] as const)
-              .map(([kind, label]) => ({ label, action: () => addMonitor(kind) })),
+              .map(([kind, label]) => ({ label, action: () => monitors.add(kind) })),
           ] },
         ...(document.fullscreenEnabled && escapeKeyboard() ? [{
           label: document.fullscreenElement ? 'Выйти из полноэкранного режима' : 'Полноэкранный режим',
@@ -885,6 +880,7 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
     }}>
     <div className="desktop-brand" aria-hidden="true"><Brand/></div>
     <DesktopIcons account={account} viewport={viewport} onDropShortcuts={addShortcuts} onDelete={removeShortcuts} onPin={pinPrograms}
+      belowIcons={viewport.compact ? widgets : undefined}
       items={[...(['system', 'files', 'apps', 'terminal', 'store'] as const).map(key => ({ id: key, label: t(shortcuts[key][0]),
         icon: shortcuts[key][1], pin: shellPin(key), open: () => void open(key),
         context: (x: number, y: number) => setContext({ x, y, title: shortcuts[key][0], commands: [
@@ -932,7 +928,7 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
         });
       }}/>}
     </Frame>)}
-    <MonitorWidgets layout={monitors} viewport={viewport} compactOpen={widgetsOpen} closeCompact={() => setWidgetsOpen(false)}/>
+    {!viewport.compact && widgets}
     <NetworkStatus/>
     {notice && <RetroFrame className="toast" role="alert">{t(notice)}<Button square title={t('Закрыть уведомление')} onClick={() => notify('')}>×</Button></RetroFrame>}
     {!!closing.length && <RetroFrame className="closing-notices">
@@ -943,7 +939,6 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
       </RetroFrame>)}
     </RetroFrame>}
     <DesktopTaskbar user={{ ...user, ...profile }} compact={viewport.compact} editProfile={() => setEditingProfile(true)} active={top?.id}
-      widgets={compactWidgets ? { open: widgetsOpen, change: setWidgetsOpen } : undefined}
       groups={[...taskGroups.values()]} windowOrder={windows.map(item => item.id)} onPin={pinPrograms}
       shortcuts={(['apps', 'store', 'files', 'terminal', 'system', 'settings', 'service', 'run', 'power'] as const)
         .filter(key => key !== 'service' || user.admin).map(key => ({

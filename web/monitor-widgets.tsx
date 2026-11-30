@@ -215,9 +215,9 @@ function WidgetFrame({ item, position, viewport, raised, raise, update, remove, 
       viewport, item.kind);
   }
   const shown = position && (draft ?? position);
-  return <Frame className="monitor-widget" bgColor="$material" boxShadow="$out" role="region" aria-label={title}
+  return <Frame className="monitor-widget" data-kind={item.kind} bgColor="$material" boxShadow="$out" role="region" aria-label={title}
     style={shown ? { left: shown.x, top: shown.y, width: widgetWidth(viewport), height: widgetHeight[item.kind],
-      zIndex: raised ? 1 : 0 } : { height: widgetHeight[item.kind] + 24 }}
+      zIndex: raised ? 1 : 0 } : undefined}
     onPointerDown={shown ? raise : undefined} onFocus={shown ? raise : undefined}
     onContextMenu={(event: MouseEvent) => event.preventDefault()}>
     <TitleBar className={shown ? 'monitor-heading ' + Cursor.Move : 'monitor-heading'} title={title}
@@ -506,8 +506,8 @@ function DiskWidget({ device, metrics, update }: { device: string; metrics?: Dis
   </>;
 }
 
-export function MonitorWidgets({ layout, viewport, compactOpen, closeCompact }: {
-  layout: ReturnType<typeof useMonitorWidgets>; viewport: DesktopViewport; compactOpen: boolean; closeCompact: () => void;
+export function MonitorWidgets({ layout, viewport }: {
+  layout: ReturnType<typeof useMonitorWidgets>; viewport: DesktopViewport;
 }) {
   const { t } = useUi();
   const { items } = layout;
@@ -569,14 +569,6 @@ export function MonitorWidgets({ layout, viewport, compactOpen, closeCompact }: 
         : <MemoryWidget history={history.memory} usage={memory}/>}
     </WidgetFrame>;
   });
-  if (viewport.compact) return <Frame id="cld-compact-widgets" className="compact-monitors" role="region" hidden={!compactOpen}
-    bgColor="$material" aria-label={t('Виджеты рабочего стола')}>
-    <TitleBar title={t('Виджеты')}>
-      <TitleBar.OptionsBox><TitleBar.Close aria-label={t('Скрыть виджеты')} onClick={closeCompact}/></TitleBar.OptionsBox>
-    </TitleBar>
-    <div className="compact-monitors-scroll">
-      <div className="compact-monitors-list">{widgets}</div>
-    </div>
-  </Frame>;
-  return <aside className="monitor-widgets" aria-label={t('Виджеты рабочего стола')}>{widgets}</aside>;
+  return <aside className={viewport.compact ? 'compact-monitor-grid' : 'monitor-widgets'}
+    aria-label={t('Виджеты рабочего стола')}>{widgets}</aside>;
 }
