@@ -155,8 +155,9 @@ function StoreFrameAttempt({ instance, appId, url, title, home, visible, playbac
     void request<{ entry: string }>(url).then(({ entry }) => {
       const entryUrl = new URL(entry, location.origin);
       const path = entryUrl.pathname.split('/');
-      if (entryUrl.origin !== location.origin || path.length !== 5 || path[1] !== 'store-apps' ||
-          path[2] !== slug || !/^\d{1,6}(\.\d{1,6}){2}$/.test(path[3]) || path[4] !== 'index.html')
+      const localEntry = path.length === 5 || (path.length === 6 && /^[A-Za-z0-9_-]{43}$/.test(path[4]));
+      if (entryUrl.origin !== location.origin || !localEntry || path[1] !== 'store-apps' ||
+          path[2] !== slug || !/^\d{1,6}(\.\d{1,6}){2}$/.test(path[3]) || path.at(-1) !== 'index.html')
         throw new Error('Не удалось открыть приложение');
       entryUrl.searchParams.set('shell', location.origin);
       entryUrl.hash = instanceKey;
