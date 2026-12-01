@@ -90,10 +90,13 @@ function nativeFrameScale(geometry: NativeSize, viewport: NativeSize) {
     Math.max(1, viewport.height - chrome.height) / geometry.height);
 }
 
-function maximizedSize(window: NativeWindow, viewport: NativeSize): NativeSize {
+function nativeViewportSize(window: NativeWindow, viewport: DesktopViewport): NativeSize {
   const width = Math.max(1, viewport.width - chrome.width);
   const height = Math.max(1, viewport.height - chrome.height);
-  const scale = Math.min(1, window.maxWidth / width, window.maxHeight / height);
+  // If the app enforces a minimum size, render a larger window with the same
+  // aspect ratio and let the canvas scale it uniformly into the viewport.
+  const minimumScale = viewport.compact ? Math.max(1, window.minWidth / width, window.minHeight / height) : 1;
+  const scale = Math.min(minimumScale, window.maxWidth / width, window.maxHeight / height);
   return constrainSize(window, width * scale, height * scale);
 }
 
@@ -144,6 +147,8 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
   const [measured, setMeasured] = useState<NativeSize>();
   const drag = useRef<{ pointer: number; start: WindowPosition; shown: WindowPosition; original: WindowPosition }>();
   const resize = useRef<{ x: number; y: number; size: NativeSize; scale: number }>();
+  const requestResize = useRef(onResize);
+  requestResize.current = onResize;
   const [draft, setDraft] = useState<NativeSize>();
   const geometry = item.frameSize ?? item.native;
   const scale = geometry ? nativeFrameScale(geometry, viewport) : 1;
@@ -159,6 +164,17 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
   const shown = item.maximized ? { x: 0, y: 0 } : fit(item);
   const { x: left, y: top } = shown;
   const measure = !item.native && !item.maximized && !item.hidden;
+  const maximize = item.native?.resizable && item.maximized && !item.hidden && active
+    ? nativeViewportSize(item.native, viewport) : undefined;
+  const resizeWidth = maximize?.width;
+  const resizeHeight = maximize?.height;
+  useEffect(() => {
+    if (resizeWidth === undefined || resizeHeight === undefined) return;
+    const timer = setTimeout(() => {
+      if (!document.hidden) requestResize.current({ width: resizeWidth, height: resizeHeight });
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [resizeWidth, resizeHeight]);
   useLayoutEffect(() => {
     const element = frame.current;
     if (!measure || !element) return;
@@ -491,13 +507,13 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
   useEffect(() => {
     const ids = new Set(windows.flatMap(win => win.native ? [win.native.id] : []));
     for (const id of fitted.current) if (!ids.has(id)) fitted.current.delete(id);
-    for (const { native } of windows) {
+    for (const { native, maximized } of windows) {
       if (!native || fitted.current.has(native.id)) continue;
       fitted.current.add(native.id);
-      if (viewport.compact || native.modal || !native.resizable ||
-          (native.width <= viewport.width - chrome.width && native.height <= viewport.height - chrome.height)) continue;
-      const size = constrainSize(native, Math.min(native.width, viewport.width - chrome.width),
-        Math.min(native.height, viewport.height - chrome.height));
+      if (maximized || native.dialog || native.modal || !native.resizable) continue;
+      const bounds = nativeViewportSize(native, viewport);
+      if (native.width <= bounds.width && native.height <= bounds.height) continue;
+      const size = constrainSize(native, Math.min(native.width, bounds.width), Math.min(native.height, bounds.height));
       void rpc('window', { id: native.id, action: 'resize', ...size }).catch(error => notify(errorText(error)));
     }
   }, [windows, viewport]);
@@ -549,14 +565,10 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
     if (action === 'maximize' && !canResizeWindow(item)) return;
     if (action === 'maximize' && item.native) {
       const native = item.native;
-      const size = item.maximized ? item.restore : viewport.compact ? undefined : maximizedSize(native, viewport);
-      if (size) {
-        void rpc('window', { id: native.id, action: 'resize', ...size }).then(() => {
-          setWindows(current => current.map(window => window.id === item.id ? { ...window, maximized: !item.maximized,
-            restore: item.maximized ? undefined : { width: native.width, height: native.height } } : window));
-        }, error => notify(errorText(error)));
-        return;
-      }
+      if (item.maximized && item.restore) void rpc('window', { id: native.id, action: 'resize', ...item.restore }).catch(error => notify(errorText(error)));
+      setWindows(current => current.map(window => window.id === item.id ? { ...window, maximized: !item.maximized,
+        restore: item.maximized ? undefined : { width: native.width, height: native.height } } : window));
+      return;
     }
     if (action === 'close') {
       if (item.playback) {
@@ -825,16 +837,17 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
   function resetWindow(item: DesktopWindow) {
     const frame = document.getElementById(`cld-window-${item.id}`);
     const source = item.restore ?? item.native;
-    const native = source && item.native && constrainSize(item.native,
-      item.native.resizable ? Math.min(viewport.width - chrome.width, 800, source.width) : source.width,
-      item.native.resizable ? Math.min(viewport.height - chrome.height, 560, source.height) : source.height);
+    const bounds = item.native && nativeViewportSize(item.native, viewport);
+    const native = source && item.native && bounds && constrainSize(item.native,
+      item.native.resizable ? Math.min(bounds.width, 800, source.width) : source.width,
+      item.native.resizable ? Math.min(bounds.height, 560, source.height) : source.height);
     const fixed = !canResizeWindow(item);
-    const displayed = viewport.compact ? item.frameSize ?? item.native : native;
+    const displayed = native;
     const scale = displayed ? nativeFrameScale(displayed, viewport) : 1;
     const width = Math.min(viewport.width, displayed ? Math.round(displayed.width * scale) + chrome.width : fixed ? frame?.offsetWidth || 610 : 690);
     const height = Math.min(viewport.height, displayed ? Math.round(displayed.height * scale) + chrome.height : fixed ? frame?.offsetHeight || 500 : 485);
     const position = { x: Math.round((viewport.width - width) / 2), y: Math.round((viewport.height - height) / 2) };
-    if (native && item.native?.resizable && !viewport.compact) void rpc('window', { id: item.native.id, action: 'resize', ...native }).catch(error => notify(errorText(error)));
+    if (native && item.native?.resizable) void rpc('window', { id: item.native.id, action: 'resize', ...native }).catch(error => notify(errorText(error)));
     if (item.hidden && item.native) void rpc('window', { id: item.native.id, action: 'restore' }).catch(error => notify(errorText(error)));
     setWindows(current => current.map(window => window.id === item.id ? { ...window, ...position, z: ++order.current,
       hidden: false, maximized: false, restore: undefined, shellSize: fixed || native ? undefined : { width, height } } : window));

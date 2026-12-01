@@ -7,7 +7,7 @@ export type NativeWindow = NativeSize & {
   id: number; title: string; x: number; y: number; resizable: boolean;
   minWidth: number; minHeight: number; maxWidth: number; maxHeight: number;
   minimizeSerial: number; minimized: boolean; icon?: string; wmClass: string[];
-  transientFor?: number; modal: boolean; pointerGrab?: boolean; pid?: number;
+  transientFor?: number; modal: boolean; dialog?: boolean; pointerGrab?: boolean; pid?: number;
 };
 export type PopupSurface = NativeSize & { id: number; x: number; y: number; icon: string };
 export type TrayState = { icons: { id: number | string; title: string; icon?: string }[]; popups: PopupSurface[] };
