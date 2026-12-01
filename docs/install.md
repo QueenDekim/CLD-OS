@@ -114,7 +114,9 @@ environment:
 
 Docker administrators can read container environment variables. To use a mounted password file, omit `CLD_PASSWORD` and mount the file read-only at `/run/secrets/cld-os-password`. Set `CLD_PASSWORD_FILE` to use a different path inside the container.
 
-Open [https://localhost:18443](https://localhost:18443) and sign in with the configured account. An administrator can run `sudo apt install PACKAGE` in the WebGUI terminal using that account's password. CLD/OS generates a self-signed certificate on first start. To check health using that certificate, copy it from the container. For access from another machine, use an SSH tunnel or the HTTPS proxy setup below.
+Open [https://localhost:18443](https://localhost:18443) and sign in with the configured account. To install Debian packages as an administrator, run `sudo apt update` followed by `sudo apt install PACKAGE` in the WebGUI terminal. Use the same account password for `sudo`.
+
+CLD/OS generates a self-signed certificate on first start. To check health using that certificate, copy it from the container. For access from another machine, use an SSH tunnel or the HTTPS proxy setup below.
 
 ```sh
 docker cp cld-os:/etc/cld-os/tls/cert.pem ./cld-os-local.crt
