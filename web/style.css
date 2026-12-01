@@ -218,6 +218,9 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .terminal .xterm { flex: 1; min-height: 0; }
 .native-surface { position: relative; overflow: hidden; background: #182934; text-align: center; }
 .native-surface canvas { width: 100%; height: 100%; object-fit: contain; display: block; touch-action: none; -webkit-touch-callout: none; }
+.native-keyboard-input { position: absolute; inset: 3px auto auto 50%; width: 1px; height: 1px; opacity: 0;
+  padding: 0; border: 0; font-size: 16px; pointer-events: none; }
+.native-keyboard-button { position: absolute; inset: 5px 5px auto auto; }
 .web-app { border: 0; width: 100%; background: #fff; }
 .store-app-viewport { position: relative; display: flex; }
 .store-app-loading { position: absolute; inset: 0; }

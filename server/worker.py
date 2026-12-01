@@ -34,6 +34,7 @@ from app_icons import AppIcons
 from audio import Audio
 from chooser import FileChooser
 from cpu_metrics import cpu_snapshot
+from editable_focus import EditableFocus
 from fonts import Fonts
 from mounts import DiskMetrics, mounted_media
 from disassembly import Listing
@@ -135,6 +136,7 @@ class Session:
         self.audio = Audio(directory)
         self.fonts = Fonts(directory)
         self.dbus = None
+        self.editable = None
         self.notifier = None
         self.chooser = None
         self.media = Media(directory)
@@ -163,7 +165,7 @@ class Session:
         self.stream_settings = StreamSettings(self.home)
         self.icons = AppIcons(self.home)
         os.environ.update(XDG_RUNTIME_DIR=str(directory), XDG_CURRENT_DESKTOP='CLD', XDG_SESSION_DESKTOP='CLD')
-        os.environ.update(GTK_USE_PORTAL='1', GDK_DEBUG='portals')
+        os.environ.update(GTK_USE_PORTAL='1', GDK_DEBUG='portals', GTK_A11Y='atspi', QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1')
         os.environ.update(self.audio.environment)
         os.chdir(self.home if Path(self.home).is_dir() else '/')
 
@@ -207,13 +209,13 @@ class Session:
             if os.environ['DBUS_SESSION_BUS_ADDRESS']:
                 self.notifier = StatusNotifier(os.environ['DBUS_SESSION_BUS_ADDRESS'], self.icons)
                 self.chooser = FileChooser(self.notifier.connection)
-                if self.frame_pacing:
-                    with contextlib.suppress(GLib.Error):
-                        environment = {key: os.environ[key] for key in ('DISPLAY', 'XAUTHORITY', 'LIBGL_ALWAYS_SOFTWARE')}
-                        self.notifier.connection.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
-                            'org.freedesktop.DBus', 'UpdateActivationEnvironment',
-                            GLib.Variant('(a{ss})', ({**environment, **self.frame_pacing},)), None,
-                            Gio.DBusCallFlags.NONE, 1000, None)
+                environment = {key: os.environ[key] for key in ('DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', 'LIBGL_ALWAYS_SOFTWARE')}
+                with contextlib.suppress(GLib.Error):
+                    self.notifier.connection.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
+                        'org.freedesktop.DBus', 'UpdateActivationEnvironment',
+                        GLib.Variant('(a{ss})', ({**environment, **self.frame_pacing},)), None,
+                        Gio.DBusCallFlags.NONE, 1000, None)
+                self.editable = EditableFocus()
         if self.audio.service is None:
             with contextlib.suppress(OSError, RuntimeError):
                 self.audio.start()
@@ -271,7 +273,7 @@ class Session:
         context = Gio.AppLaunchContext()
         for key in ('DISPLAY', 'XAUTHORITY', 'XDG_SESSION_TYPE', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS',
                     'LIBGL_ALWAYS_SOFTWARE', 'QT_QPA_PLATFORM', 'QT_QPA_PLATFORMTHEME', 'GDK_BACKEND', 'GTK_USE_PORTAL', 'GDK_DEBUG',
-                    'PULSE_SERVER', 'PULSE_SINK', 'PULSE_COOKIE'):
+                    'PULSE_SERVER', 'PULSE_SINK', 'PULSE_COOKIE', 'GTK_A11Y', 'QT_LINUX_ACCESSIBILITY_ALWAYS_ON'):
             context.setenv(key, os.environ[key])
         for key, value in self.frame_pacing.items():
             context.setenv(key, value)
@@ -778,6 +780,9 @@ class Session:
             return frame
         if operation == 'window':
             xid = int(data['id'])
+            if action == 'text-focus':
+                return bool(self.editable and self.graphics.active_window() == xid
+                            and self.editable.matches(self.graphics.app_pids.get(xid)))
             value = self.graphics.control(xid, action, data)
             if action == 'close':
                 self.closing_windows[xid] = {'title': self.graphics.windows[xid].get_wm_name() or 'Приложение',
@@ -955,6 +960,8 @@ class Session:
         for pid in self.launch_children:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGTERM)
+        if self.editable:
+            self.editable.close()
         self.graphics.close()
         if self.dbus:
             if self.notifier:

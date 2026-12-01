@@ -62,6 +62,8 @@ Enable **Streaming debug overlay** to see each native stream's painted frame rat
 
 In fullscreen mode, the Windows or Super key opens Start, and Alt+Tab switches windows when the browser and operating system deliver those keys to the page.
 
+On touchscreens, tapping a native text field can open the device keyboard when the app reports its focus through AT-SPI and the browser supports programmatic keyboard display. The **Keyboard** button opens it directly for other apps and browsers.
+
 The package depends on FFmpeg. For supported streams, H.264 uses NVENC or VA-API when **WebGUI Settings → Streaming → GPU acceleration for streaming** is enabled, and uses `libx264` for software encoding. The GPU option defaults to enabled when a working hardware encoder is detected. JPEG and changed-region updates cover cases where video encoding or WebCodecs decoding is unavailable and small or localized updates suit still-frame capture. A browser decoder failure switches the active connection to image frames.
 
 ## Desktop tools

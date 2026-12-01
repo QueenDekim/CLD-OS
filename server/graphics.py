@@ -13,7 +13,7 @@ from PIL import Image
 from Xlib import X, XK, Xatom, Xutil, display, error, protocol
 from Xlib.ext import composite, xtest
 from frames import Frames
-from keyboard import Keyboard
+from keyboard import Keyboard, PHYSICAL
 from pointer_grabs import PointerGrabs
 from stream_quality import StreamQuality
 from xsurfaces import AuxiliarySurfaces, png_url
@@ -449,6 +449,40 @@ class Graphics:
             xtest.fake_input(self.connection, X.KeyRelease, control)
         self.connection.flush()
 
+    def paste_text(self, text):
+        subprocess.run(['xclip', '-selection', 'clipboard', '-i'], input=text.encode(), check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+        self.chord('v')
+
+    def type_text(self, text):
+        keys = []
+        for character in text:
+            russian = PHYSICAL.get(character.lower())
+            if not russian and not character.isascii():
+                self.paste_text(text)
+                return
+            symbol = ord(russian or character)
+            mapping = next(((code, level) for code, level in self.connection.keysym_to_keycodes(symbol) if level < 2), None)
+            if mapping is None:
+                self.paste_text(text)
+                return
+            keys.append((int(russian is not None), mapping[0], bool(mapping[1] or russian and character.isupper())))
+        original_group = self.keyboard.group
+        shift = self.connection.keysym_to_keycode(XK.XK_Shift_L)
+        shift_held = (X.KeyRelease, shift) in self.pressed
+        for group, code, shifted in keys:
+            if group != self.keyboard.group:
+                self.connection.sync()
+                self.keyboard.select(group)
+            if shifted and not shift_held:
+                xtest.fake_input(self.connection, X.KeyPress, shift)
+            xtest.fake_input(self.connection, X.KeyPress, code)
+            xtest.fake_input(self.connection, X.KeyRelease, code)
+            if shifted and not shift_held:
+                xtest.fake_input(self.connection, X.KeyRelease, shift)
+        self.connection.sync()
+        self.keyboard.select(original_group)
+
     def release_input(self, ungrab=False):
         for device, code in self.pressed:
             xtest.fake_input(self.connection, device, code)
@@ -577,13 +611,14 @@ class Graphics:
                 code = self.keycodes.pop(physical)
                 xtest.fake_input(self.connection, X.KeyRelease, code)
                 self.pressed.discard((X.KeyRelease, code))
-        elif kind == 'paste':
+        elif kind in ('paste', 'text'):
             text = data['text']
             if not isinstance(text, str) or len(text) > 65536:
                 raise ValueError('Слишком большой буфер обмена')
-            subprocess.run(['xclip', '-selection', 'clipboard', '-i'], input=text.encode(), check=True,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
-            self.chord('v')
+            if kind == 'text' and len(text) <= 64:
+                self.type_text(text)
+            else:
+                self.paste_text(text)
         elif kind == 'copy':
             if data.get('capture'):
                 self.control(xid, 'blur', {})

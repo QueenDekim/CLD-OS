@@ -763,8 +763,11 @@ async def stream(request):
                             wake.set()
                         continue
                     allowed = ('write', 'resize') if operation == 'terminal' else (
-                        *pointer_actions, 'touch', 'place', 'capture-end', 'key', 'focus', 'blur', 'resize', 'paste', 'dismiss')
+                        *pointer_actions, 'touch', 'place', 'capture-end', 'key', 'text', 'text-focus', 'focus', 'blur',
+                        'resize', 'paste', 'dismiss')
                     if action not in allowed:
+                        continue
+                    if action == 'text-focus' and (type(payload.get('sequence')) is not int or not 1 <= payload['sequence'] <= 2**31 - 1):
                         continue
                     motion = action in pointer_actions and not payload.get('button')
                     if action == 'relative-pointer' and any(type(payload.get(axis, 0)) is not int or abs(payload.get(axis, 0)) > 32767
@@ -798,8 +801,11 @@ async def stream(request):
             if payload.pop('_discard', False):
                 continue
             with contextlib.suppress(web.HTTPBadRequest):
-                await asyncio.shield(session.call({**payload, 'operation': 'window' if operation == 'frame' else operation,
-                                                   'id': identifier}))
+                result = await asyncio.shield(session.call({**payload, 'operation': 'window' if operation == 'frame' else operation,
+                                                            'id': identifier}))
+                if payload['action'] == 'text-focus':
+                    async with asyncio.timeout(frame_timeout):
+                        await ws.send_json({'textFocus': payload['sequence'], 'editable': result is True})
                 if operation == 'frame' and (payload['action'] not in (*pointer_actions, 'place') or payload.get('button')):
                     wake.set()
 

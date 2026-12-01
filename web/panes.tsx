@@ -24,6 +24,7 @@ import { beginShortcutDrag } from './desktop-shortcuts';
 import type { ShortcutTarget } from './desktop-shortcuts';
 import { useNativePointerLock } from './pointer-lock';
 import { useTouchContacts } from './touch-pointer';
+import { useStreamKeyboard } from './native-keyboard';
 import { isVideoPacket, StreamVideo } from './stream-video';
 import { loadWorkspaceState, saveWorkspaceState, useWindowState } from './workspace-state';
 import { VirtualSystemList } from './system-virtual';
@@ -326,6 +327,7 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
   const [debugBitrate, setDebugBitrate] = useState<number>();
   const [receivedBitrate, setReceivedBitrate] = useState(0);
   const [idle, setIdle] = useState(false);
+  const touchTap = useRef<{ id: number; x: number; y: number }>();
   function send<T extends { action: string; button?: number }>(data: T) {
     if (wire.current?.readyState === WebSocket.OPEN) wire.current.send(JSON.stringify(data));
     else if (visible && data.action === 'paste') {
@@ -334,6 +336,7 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
     }
   }
 
+  const keyboard = useStreamKeyboard(send, active && visible && touchMode && !status, t('Ввод в приложение'));
   const touch = useTouchContacts<HTMLCanvasElement>(contacts => {
     if (!canvas.current) return;
     const target = canvas.current;
@@ -450,7 +453,8 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
         lastMessage = performance.now();
         if (typeof data === 'string') {
           const message = JSON.parse(data);
-          if (message.popups) setPopups(message.popups);
+          if (typeof message.textFocus === 'number') keyboard.focusResult(message.textFocus, message.editable === true);
+          else if (message.popups) setPopups(message.popups);
           else if (message.error) setStatus(message.error);
           else if (message.idle && !needsFrame && !decoding && canvas.current) {
             const target = canvas.current;
@@ -478,6 +482,7 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
       };
       connection.onclose = () => {
         if (disposed || wire.current !== connection) return;
+        keyboard.blur();
         touch.cancel();
         clearPointer();
         stopConnection?.();
@@ -654,7 +659,8 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
   }
   return <div className="native-surface fill">
     <canvas ref={canvas} className={Cursor.Auto} aria-label={window.title} tabIndex={0} onContextMenu={event => event.preventDefault()}
-      onFocus={() => { onFocusWindow(); send({ action: 'focus' }); }} onBlur={() => {
+      onFocus={() => { onFocusWindow(); send({ action: 'focus' }); }} onBlur={event => {
+        if (event.relatedTarget === keyboard.input.current) return;
         touch.cancel();
         if (document.pointerLockElement === canvas.current) lock.release();
         else send({ action: 'blur' });
@@ -667,7 +673,8 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
           if (status) return;
           const { x, y, viewWidth, viewHeight } = position(event.clientX, event.clientY);
           if (x < 0 || y < 0 || x >= viewWidth || y >= viewHeight) return;
-          event.currentTarget.focus({ preventScroll: true });
+          touchTap.current = touch.inProgress() ? undefined : { id: event.pointerId, x: event.clientX, y: event.clientY };
+          if (document.activeElement !== keyboard.input.current) event.currentTarget.focus({ preventScroll: true });
           touch.start(event);
           return;
         }
@@ -678,14 +685,22 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
         send({ ...clickPosition(event.clientX, event.clientY), button: event.button + 1, down: true });
         if (event.button === 0) lock.gesture();
       }} onPointerMove={event => {
+        if (touchTap.current?.id === event.pointerId &&
+            Math.hypot(event.clientX - touchTap.current.x, event.clientY - touchTap.current.y) > 8) touchTap.current = undefined;
         if (event.pointerType === 'touch') touch.move(event);
       }} onPointerUp={event => {
-        if (event.pointerType === 'touch') { touch.end(event); return; }
+        if (event.pointerType === 'touch') {
+          touch.end(event);
+          if (touchTap.current?.id === event.pointerId) keyboard.tapped();
+          touchTap.current = undefined;
+          return;
+        }
         if (touch.inProgress()) return;
         clearPointer();
         send({ ...clickPosition(event.clientX, event.clientY), button: event.button + 1, down: false });
       }}
       onPointerCancel={event => {
+        touchTap.current = undefined;
         if (event.pointerType === 'touch') touch.cancel(event.pointerId);
         else if (document.pointerLockElement !== canvas.current) send({ action: 'blur' });
       }}
@@ -710,6 +725,9 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
       }} onKeyUp={event => { event.preventDefault(); send({ action: 'key', key: event.key, code: event.code, down: false }); }}
       onCopy={event => { if (navigator.clipboard) { event.preventDefault(); copy(); } }}
       onPaste={event => { event.preventDefault(); paste(event.clipboardData.getData('text/plain')); }}/>
+    {keyboard.bridge}
+    {active && visible && touchMode && !status && <Button className="native-keyboard-button"
+      aria-label={t('Открыть клавиатуру')} title={t('Открыть клавиатуру')} onClick={() => keyboard.show(true)}>{t('Клавиатура')}</Button>}
     {status && <div className="native-status" role="status">{t(status)}</div>}
     {visible && preferences.streamDebug && <Frame className="native-debug" aria-label={t('Отладка стриминга')}>
       {frameRate} FPS · X {debugCursor?.x ?? '—'} · Y {debugCursor?.y ?? '—'}
