@@ -8,7 +8,7 @@ LABEL org.opencontainers.image.title="CLD/OS" \
 COPY cld-os.deb /tmp/cld-os.deb
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ca-certificates tini /tmp/cld-os.deb \
+        ca-certificates sudo tini /tmp/cld-os.deb \
     && rm -f /tmp/cld-os.deb \
     && rm -rf /var/lib/apt/lists/*
 
@@ -21,6 +21,7 @@ ENV CLD_BIND=0.0.0.0 \
     CLD_PORT=18443 \
     CLD_ORIGIN=https://localhost:18443 \
     CLD_USERNAME=desktop \
+    CLD_ADMIN=0 \
     CLD_PASSWORD_FILE=/run/secrets/cld-os-password
 
 EXPOSE 18443/tcp

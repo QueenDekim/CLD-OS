@@ -6,6 +6,7 @@ scratch=$(mktemp -d)
 name="cld-smoke-$(basename "$scratch" | tr -cd 'a-zA-Z0-9' | tr 'A-Z' 'a-z')"
 home="$name-home"
 tls="$name-tls"
+account=cldtester
 
 cleanup() {
     status=$?
@@ -20,12 +21,19 @@ umask 077
 openssl rand -hex 24 > "$scratch/password"
 
 start() {
-    docker run -d --name "$name" \
-        --env "CLD_ALLOW_ROOT_LOGIN=$1" \
+    root_login=$1
+    admin=$2
+    source=$3
+    set -- --env "CLD_ALLOW_ROOT_LOGIN=$root_login" --env "CLD_USERNAME=$account" --env "CLD_ADMIN=$admin"
+    if [ "$source" = env ]; then
+        set -- "$@" --env CLD_PASSWORD
+    else
+        set -- "$@" --mount "type=bind,source=$scratch/password,target=/run/secrets/cld-os-password,readonly"
+    fi
+    CLD_PASSWORD=$(cat "$scratch/password") docker run -d --name "$name" \
         --mount "type=volume,source=$home,target=/home" \
         --mount "type=volume,source=$tls,target=/etc/cld-os/tls" \
-        --mount "type=bind,source=$scratch/password,target=/run/secrets/cld-os-password,readonly" \
-        "$image" >/dev/null
+        "$@" "$image" >/dev/null
     attempts=0
     until docker exec "$name" /usr/bin/python3 -E /usr/local/lib/cld-os/healthcheck.py; do
         attempts=$((attempts + 1))
@@ -35,7 +43,7 @@ start() {
         fi
         sleep 1
     done
-    docker exec "$name" sh -ec 'printf "root:%s\n" "$(cat /run/secrets/cld-os-password)" | chpasswd'
+    printf 'root:%s\n' "$(cat "$scratch/password")" | docker exec -i "$name" /usr/sbin/chpasswd
 }
 
 probe() {
@@ -43,6 +51,7 @@ probe() {
 import asyncio
 import base64
 import io
+import os
 from pathlib import Path
 import ssl
 import subprocess
@@ -77,8 +86,8 @@ Gtk.main()
 async def probe(persisted):
     origin = 'https://localhost:18443'
     context = ssl.create_default_context(cafile='/etc/cld-os/tls/cert.pem')
-    password = Path('/run/secrets/cld-os-password').read_text().strip()
-    identity = {'username': 'desktop', 'password': password}
+    password = os.environ.get('CLD_PASSWORD') or Path('/run/secrets/cld-os-password').read_text().strip()
+    identity = {'username': os.environ['CLD_USERNAME'], 'password': password}
     async with ClientSession(headers={'Origin': origin}, timeout=ClientTimeout(total=20)) as client:
         async def post(path, body, expected=200):
             async with client.post(origin + '/api/' + path, json=body, ssl=context) as response:
@@ -103,7 +112,15 @@ async def probe(persisted):
             assert root['username'] == 'root' and root['home'] == '/root' and root['admin']
             await post('logout', {})
         user = await post('login', identity)
-        assert not user['admin']
+        assert user['username'] == identity['username']
+        assert user['admin'] is persisted
+        sudo = subprocess.run(
+            ['/usr/sbin/runuser', '-u', user['username'], '--', '/usr/bin/sudo', '-Sk', '-p', '', '--', '/usr/bin/id', '-u'],
+            input=(password + '\n').encode(), capture_output=True, timeout=10)
+        if persisted:
+            assert sudo.returncode == 0 and sudo.stdout.strip() == b'0', sudo.stderr
+        else:
+            assert sudo.returncode != 0 and not sudo.stdout, sudo.stderr
         path = user['home'] + '/container-smoke'
         try:
             if persisted:
@@ -184,7 +201,7 @@ asyncio.run(probe(sys.argv[1] == 'persisted'))
 PY
 }
 
-start 0
+start 0 0 file
 docker exec -i "$name" sh -ec '
     useradd --create-home --shell /bin/bash profile-peer
     chmod 0700 /home/profile-peer
@@ -200,15 +217,15 @@ profile.parent.mkdir(parents=True)
 profile.write_text('{"displayName": "Private profile"}')
 Image.new('RGB', (16, 16), 'navy').save(home / '.face', 'PNG')
 PY
-docker exec "$name" setpriv --reuid=desktop --regid=desktop --init-groups \
+docker exec "$name" setpriv --reuid="$account" --regid="$account" --init-groups \
     sh -c 'test ! -r /run/secrets/cld-os-password'
-docker exec "$name" setpriv --reuid=desktop --regid=desktop --init-groups \
+docker exec "$name" setpriv --reuid="$account" --regid="$account" --init-groups \
     sh -c 'test ! -r /home/profile-peer/.face && test ! -r /var/lib/cld-os-profiles/directory.json'
 probe initial
 certificate=$(docker exec "$name" sha256sum /etc/cld-os/tls/cert.pem)
 docker stop "$name" >/dev/null
 docker rm "$name" >/dev/null
-start 1
+start 1 1 env
 test "$certificate" = "$(docker exec "$name" sha256sum /etc/cld-os/tls/cert.pem)"
 probe persisted
-echo 'CLD/OS container passed HTTPS, PAM, root opt-in, private profile visibility, headless streaming, and volume persistence checks.'
+echo 'CLD/OS container passed HTTPS, configurable login and sudo, root opt-in, private profiles, streaming, and volume persistence checks.'

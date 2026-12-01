@@ -76,30 +76,45 @@ docker pull "$image"
 
 For Wayland, set `image=ghcr.io/queendekim/cld-os:wayland` before pulling and running the image. To pin a release, use `wayland-<version>`.
 
-In Bash, save the initial password for the container's `desktop` account in a file readable by your account. Installations that use another username can set `CLD_USERNAME` when creating the container.
+Set the desktop account when creating the container. Both image tags use the same variables.
+
+| Variable | Value |
+| --- | --- |
+| `CLD_USERNAME` | Linux username inside the container. Defaults to `desktop`. |
+| `CLD_PASSWORD` | Initial password for that account. Set a non-empty, single-line value for a fresh account. |
+| `CLD_ADMIN` | Set `1` for the WebGUI administrator role and password-authenticated `sudo` inside the container. The default `0` creates a regular account. |
+
+This Bash example prompts for the initial password and creates an administrator. Use `CLD_ADMIN=0` for a regular account.
 
 ```bash
-password_file="$HOME/.config/cld-os/container-password"
-install -d -m 0700 "$(dirname "$password_file")"
-(
-  umask 077
-  read -r -s -p 'Initial desktop password: ' password
-  printf '\n'
-  printf '%s\n' "$password" > "$password_file"
-)
-chmod 0600 "$password_file"
+read -r -s -p 'Initial desktop password: ' password
+printf '\n'
 
-docker run -d --name cld-os --restart unless-stopped \
+CLD_PASSWORD="$password" docker run -d --name cld-os --restart unless-stopped \
   -p 127.0.0.1:18443:18443 \
+  -e CLD_USERNAME=desktop \
+  -e CLD_PASSWORD \
+  -e CLD_ADMIN=1 \
   --mount type=volume,source=cld-os-home,target=/home \
   --mount type=volume,source=cld-os-apps,target=/var/lib/cld-os/apps \
   --mount type=volume,source=cld-os-profiles,target=/var/lib/cld-os-profiles \
   --mount type=volume,source=cld-os-tls,target=/etc/cld-os/tls \
-  --mount "type=bind,source=$password_file,target=/run/secrets/cld-os-password,readonly" \
   "$image"
+unset password
 ```
 
-Open [https://localhost:18443](https://localhost:18443) and sign in as `desktop`. CLD/OS generates a self-signed certificate on first start. To check health using that certificate, copy it from the container. For access from another machine, use an SSH tunnel or the HTTPS proxy setup below.
+In Docker Compose, put the same variables under the service's `environment` key. Set `CLD_PASSWORD` in the shell that runs `docker compose up -d`.
+
+```yaml
+environment:
+  CLD_USERNAME: desktop
+  CLD_PASSWORD: "${CLD_PASSWORD:?Set a desktop password}"
+  CLD_ADMIN: "1"
+```
+
+Docker administrators can read container environment variables. To use a mounted password file, omit `CLD_PASSWORD` and mount the file read-only at `/run/secrets/cld-os-password`. Set `CLD_PASSWORD_FILE` to use a different path inside the container.
+
+Open [https://localhost:18443](https://localhost:18443) and sign in with the configured account. An administrator can run `sudo apt install PACKAGE` in the WebGUI terminal using that account's password. CLD/OS generates a self-signed certificate on first start. To check health using that certificate, copy it from the container. For access from another machine, use an SSH tunnel or the HTTPS proxy setup below.
 
 ```sh
 docker cp cld-os:/etc/cld-os/tls/cert.pem ./cld-os-local.crt
@@ -115,7 +130,9 @@ To show a host folder as an external drive on the desktop, add a bind mount unde
 --mount 'type=bind,source=/srv/cld-demo,target=/media/Demo Disk'
 ```
 
-To upgrade, pull the new tag, then run `docker stop cld-os` and `docker rm cld-os`. Run the same `docker run` command with the new image, the same username, and the same named volumes. The home volume keeps files, desktop settings, and the account's list of installed apps. The apps volume keeps the downloaded app packages across container replacements. The TLS volume keeps the certificate and its key. The replacement container recreates the Linux account and sets its password from the mounted file. Update that file before replacing the container if you changed the password in WebGUI.
+To upgrade, pull the new tag, then run `docker stop cld-os` and `docker rm cld-os`. Run the same `docker run` command with the new image, the same account settings, and the same named volumes. The home volume keeps files, desktop settings, and the account's list of installed WebGUI apps. The apps volume keeps the downloaded WebGUI app packages. The TLS volume keeps the certificate and its key.
+
+A restart keeps the existing Linux password. A replacement container creates the account with the initial password supplied at deployment. If you changed the password in WebGUI, update the deployment variable or mounted file before replacing the container. Debian packages installed with APT are part of the container's writable layer. Include them in a derived image if they need to be present in replacement containers.
 
 ## Upgrade
 

@@ -2,8 +2,17 @@
 set -eu
 
 account=${CLD_USERNAME:-desktop}
+admin=${CLD_ADMIN:-0}
+password=${CLD_PASSWORD-}
+password_in_environment=${CLD_PASSWORD+x}
+unset CLD_PASSWORD
+
 if [[ ! $account =~ ^[a-z_][a-z0-9_-]{0,30}$ ]]; then
     echo 'CLD_USERNAME must be a Linux account name' >&2
+    exit 2
+fi
+if [[ $admin != 0 && $admin != 1 ]]; then
+    echo 'CLD_ADMIN must be 0 or 1' >&2
     exit 2
 fi
 if entry=$(getent passwd "$account"); then
@@ -12,31 +21,41 @@ if entry=$(getent passwd "$account"); then
         echo 'CLD_USERNAME must identify the container desktop account (UID 1000)' >&2
         exit 2
     fi
+    IFS=: read -r _ current_password _ <<<"$(getent shadow "$account")"
 else
-    if [[ ! -r $CLD_PASSWORD_FILE ]]; then
-        echo 'Mount the initial desktop password file at CLD_PASSWORD_FILE' >&2
-        exit 2
-    fi
-    useradd --create-home --uid 1000 --user-group --shell /bin/bash "$account"
+    current_password='!'
 fi
 
-entry=$(getent shadow "$account")
-IFS=: read -r _ current_password _ <<<"$entry"
 if [[ $current_password == '!' || $current_password == '*' || -z $current_password ]]; then
-    if [[ ! -r $CLD_PASSWORD_FILE ]]; then
-        echo 'Mount the initial desktop password file at CLD_PASSWORD_FILE' >&2
+    if [[ -z $password_in_environment ]]; then
+        password_file=${CLD_PASSWORD_FILE:-/run/secrets/cld-os-password}
+        if [[ ! -r $password_file ]]; then
+            echo 'Set CLD_PASSWORD or mount the initial password at CLD_PASSWORD_FILE' >&2
+            exit 2
+        fi
+        password=$(cat -- "$password_file")
+    fi
+    if [[ -z $password || $password == *$'\n'* || $password == *$'\r'* ]]; then
+        echo 'The initial desktop password must be a non-empty single line' >&2
         exit 2
     fi
-    password=$(cat -- "$CLD_PASSWORD_FILE")
-    if [[ -z $password || $password == *$'\n'* || $password == *$'\r'* ]]; then
-        echo 'The desktop password file must contain one non-empty line' >&2
-        exit 2
+    if [[ -z $entry ]]; then
+        useradd --create-home --uid 1000 --user-group --shell /bin/bash "$account"
     fi
     printf '%s:%s\n' "$account" "$password" | chpasswd
-    unset password
 fi
-unset entry current_password
-usermod --append --groups cld-os-login "$account"
+unset password entry current_password
+if [[ $admin == 1 ]]; then
+    usermod --append --groups cld-os-login,cld-os-admin,sudo "$account"
+else
+    usermod --append --groups cld-os-login "$account"
+    groups=" $(id -Gn "$account") "
+    for group in cld-os-admin sudo; do
+        if [[ $groups == *" $group "* ]]; then
+            gpasswd --delete "$account" "$group"
+        fi
+    done
+fi
 
 export CLD_GATEWAY_USER=cld-os CLD_LOGIN_GROUP=cld-os-login CLD_SOCKET=/run/cld-os/broker.sock
 export CLD_TLS_CERT=${CLD_TLS_CERT:-/etc/cld-os/tls/cert.pem}
