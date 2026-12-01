@@ -25,12 +25,16 @@ if [ "$#" -eq 0 ]; then exit 0; fi
 test "$#" -eq 1
 
 package=$1
-test "$(dpkg-deb -f "$package" Package)" = cld-os
+name=$(dpkg-deb -f "$package" Package)
+case "$name" in
+    cld-os|cld-os-wayland) ;;
+    *) echo 'Expected a cld-os or cld-os-wayland package' >&2; exit 2 ;;
+esac
 test "$(dpkg-deb -f "$package" Architecture)" = amd64
 version=$(dpkg-deb -f "$package" Version)
 printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{12,64}$'
-file="cld-os_${version}_amd64.deb"
-pool=pool/main/c/cld-os
+file="${name}_${version}_amd64.deb"
+pool=pool/main/c/$name
 index=main/binary-amd64
 install -d "$public/$pool" "$public/dists/stable/$index" "$work/$index"
 if [ -e "$public/$pool/$file" ]; then
@@ -68,6 +72,6 @@ for metadata in Packages Packages.gz; do
 done
 mv "$work/Release" "$work/Release.gpg" "$public/dists/stable/"
 mv "$work/InRelease" "$public/dists/stable/"
-ln "$public/$pool/$file" "$work/cld-os_amd64.deb"
-mv -f "$work/cld-os_amd64.deb" "$public/"
+ln "$public/$pool/$file" "$work/${name}_amd64.deb"
+mv -f "$work/${name}_amd64.deb" "$public/"
 printf 'Published %s\n' "$file"

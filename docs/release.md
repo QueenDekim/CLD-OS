@@ -16,6 +16,8 @@ sh deploy/build-deb.sh
 (cd build && sha256sum "cld-os_${CLD_VERSION}_$(dpkg --print-architecture).deb" > SHA256SUMS)
 ```
 
+To build the Wayland variant, install `libwayland-dev libwayland-bin libxkbcommon-dev` and run `sh deploy/build-deb.sh wayland`. The package is written to `build/cld-os-wayland_${CLD_VERSION}_amd64.deb`.
+
 Verify the files in `build/` before installing or publishing the release.
 
 ```sh
@@ -35,6 +37,8 @@ sh deploy/container/build.sh "build/cld-os_${CLD_VERSION}_amd64.deb"
 sh tests/smoke-container.sh "cld-os:$CLD_VERSION"
 ```
 
+Pass `build/cld-os-wayland_${CLD_VERSION}_amd64.deb` to build `cld-os-wayland:$CLD_VERSION`. Run the same smoke test against that image to exercise both native Wayland and XWayland.
+
 For a local image with Google Chrome from Google's signed APT repository, add `--chrome` before the package path. This variant is intended for local deployment under Google's browser terms. [Chrome terms](https://www.google.com/chrome/terms/)
 
 ```sh
@@ -46,9 +50,9 @@ Use `cld-os:$CLD_VERSION-chrome` as the image and add `--security-opt "seccomp=$
 
 ## GitHub Actions
 
-The [release workflow](../.github/workflows/deb.yml) runs on pushes to `main`, pull requests, manual dispatches, and version-tag pushes. It builds the frontend with Node.js 22 and packages it for `amd64` in a Debian 12 container. A second job installs that package in a Debian 12 image and checks HTTPS, PAM login, headless X11 streaming, and volume persistence.
+The [release workflow](../.github/workflows/deb.yml) runs on pushes to `main`, pull requests, manual dispatches, and version-tag pushes. It builds the frontend with Node.js 22 and packages both graphics variants for `amd64` in a Debian 12 container. Separate jobs build and test each image.
 
-To publish a release, push a tag that exactly matches `sh deploy/version.sh` for the tagged commit. The release job verifies the artifacts, pushes the tested image to `ghcr.io/queendekim/cld-os` with the version tag and `latest`, and attaches the `.deb` and `SHA256SUMS` to the GitHub release. GitHub creates the package as private. Set the package visibility to **Public** to enable anonymous pulls. [GitHub package visibility](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
+To publish a release, push a tag that exactly matches `sh deploy/version.sh` for the tagged commit. The release job verifies the artifacts, pushes the Xorg image with `<version>` and `latest` and the Wayland image with `wayland-<version>` and `wayland` to `ghcr.io/queendekim/cld-os`, and attaches both `.deb` files and `SHA256SUMS` to the GitHub release.
 
 ```sh
 version=$(sh deploy/version.sh)
@@ -63,6 +67,7 @@ Publish to APT by running the signing script on the archive host. The host needs
 
 ```sh
 sudo sh deploy/apt/publish.sh /path/to/cld-os_VERSION_amd64.deb
+sudo sh deploy/apt/publish.sh /path/to/cld-os-wayland_VERSION_amd64.deb
 ```
 
 The Compose service serves `/var/lib/cld-os-apt/public` from a read-only mount. Start it on the existing `npm-network` Docker network and point the APT proxy host in Nginx Proxy Manager to `http://cld-os-apt:8080`.
@@ -71,6 +76,6 @@ The Compose service serves `/var/lib/cld-os-apt/public` from a read-only mount. 
 sudo docker compose -p cld-os-apt -f deploy/apt/compose.yaml up -d
 ```
 
-Each publication updates the signed `stable/main` index and the standalone `cld-os_amd64.deb` download. Verify the new version by refreshing APT and running `apt-cache policy cld-os` on a host with the archive configured. [APT client setup](install.md#install-from-the-apt-repository)
+Each publication updates the signed `stable/main` index and the standalone download for the package supplied. Verify both versions by refreshing APT and running `apt-cache policy cld-os cld-os-wayland` on a host with the archive configured. [APT client setup](install.md#install-from-the-apt-repository)
 
 Keep `/var/lib/cld-os-apt/gnupg` on the archive host so subsequent releases can use the same signing key.

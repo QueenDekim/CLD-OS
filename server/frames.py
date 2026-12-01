@@ -1,4 +1,4 @@
-"""Read and encode X11 window frames outside the session's input queue."""
+"""Read and encode window frames outside the session's input queue."""
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -33,7 +33,7 @@ class FrameSample:
 
 
 class Frames:
-    def __init__(self):
+    def __init__(self, source=None):
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='cld-frames')
         self.connection = None
         self.jobs = {}
@@ -43,6 +43,7 @@ class Frames:
         self.tracked = set()
         self.encoders = {}
         self.encoder_failures = {}
+        self.source = source or self.capture_x11
 
     def next_capture(self):
         if not self.waiting or (self.running is not None and not self.running.done()):
@@ -68,21 +69,26 @@ class Frames:
         self.next_capture()
         return known, None, True
 
-    def capture(self, xid, known, patches, video, quality):
+    def capture_x11(self, xid):
         if not self.connection:
             self.connection = display.Display()
         window = self.connection.create_resource_object('window', xid)
-        cached = self.frames.get(xid)
         try:
             if window.get_attributes().map_state != X.IsViewable:
-                return known, None
+                return None
             geometry = window.get_geometry()
             if geometry.width * geometry.height > 12000000:
                 raise ValueError('Слишком большое окно приложения')
-            raw = pixels(window, geometry)
+            return (geometry.width, geometry.height), pixels(window, geometry)
         except (error.XError, AttributeError):
+            return None
+
+    def capture(self, xid, known, patches, video, quality):
+        sample = self.source(xid)
+        if sample is None:
             return known, None
-        size = geometry.width, geometry.height
+        size, raw = sample
+        cached = self.frames.get(xid)
         if quality.depth != 24:
             raw = self.image(size, raw).point(PALETTES[quality.depth]).tobytes('raw', 'BGRX')
         rate = quality.fps, quality.bitrate

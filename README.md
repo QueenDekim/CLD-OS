@@ -4,9 +4,9 @@
 
 # CLD/OS
 
-CLD/OS provides a browser desktop for Debian-based hosts and allows you to run graphical applications without installing a full graphical environment (using Wayland and XWayland).
+CLD/OS provides a browser desktop for Debian-based hosts and runs graphical applications on a headless server. Install `cld-os` for Xorg or `cld-os-wayland` for native Wayland and X11 applications through XWayland.
 
-It uses the [React95](https://github.com/React95/React95) Win95 theme and icons for its Start menu, taskbar, Explorer, terminal, settings, and system tools. Users sign in through Linux PAM, and their applications and file operations run with their Linux UID and groups. The host can run headless using a per-account Xorg display with a virtual framebuffer.
+It uses the [React95](https://github.com/React95/React95) Win95 theme and icons for its Start menu, taskbar, Explorer, terminal, settings, and system tools. Users sign in through Linux PAM, and their applications and file operations run with their Linux UID and groups. Each account has a private headless display.
 
 ![web-gui](docs/screenshot.png)
 
@@ -14,7 +14,7 @@ It uses the [React95](https://github.com/React95/React95) Win95 theme and icons 
 
 Install the `amd64` package on Debian-based distributions from the signed APT archive or a standalone `.deb`. The package includes the WebGUI and the `cld-os` administration command. [Installation and configuration guide](docs/install.md)
 
-You can also run the Debian 12 image from `ghcr.io/queendekim/cld-os`. [Docker deployment](docs/install.md#run-with-docker)
+You can also run the Debian 12 image from `ghcr.io/queendekim/cld-os`. The `latest` tag runs Xorg and the `wayland` tag runs Sway with XWayland. [Docker deployment](docs/install.md#run-with-docker)
 
 ***Tested on Ubuntu 24.04 and Debian 12***
 
@@ -34,7 +34,7 @@ Click the account name or avatar in **Start** to open the profile. CLD/OS uses t
 
 **Programs** discovers user and system freedesktop entries through GIO, including Flatpak and Snap launchers. It groups apps by their desktop-entry categories and uses their installed icons when available. Refresh the list after installing or removing host apps. Use **Start → Run** for executables without a launcher. The **Run with sudo** action follows the host's sudo policy.
 
-Native applications use their existing X11 windows, including compatible Qt, GTK, and Electron applications. CLD/OS streams each window over WebSocket. Windows that start maximised or fullscreen are returned to windowed mode during startup. Maximising a window in WebGUI fills the workspace up to the taskbar.
+CLD/OS streams individual application windows over WebSocket. The Wayland package runs Sway with virtual outputs and connects GTK and Qt apps to Wayland when their toolkit supports it. X11 clients in that session connect to XWayland. Windows that start maximised or fullscreen are returned to windowed mode during startup. Maximising a window in WebGUI fills the workspace up to the taskbar.
 
 Streamed applications see a virtual touchscreen through XInput2. The browser forwards each contact's position and lifecycle independently, so the application can interpret multi-touch itself.
 

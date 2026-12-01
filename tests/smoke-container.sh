@@ -41,11 +41,37 @@ start() {
 probe() {
     docker exec -i "$name" /usr/bin/python3 - "$1" <<'PY'
 import asyncio
+import base64
+import io
 from pathlib import Path
 import ssl
+import subprocess
 import sys
 
 from aiohttp import ClientSession, ClientTimeout
+from PIL import Image
+
+
+WAYLAND_FIXTURE = """
+import gi
+import os
+from pathlib import Path
+gi.require_version('Gtk', '3.0')
+gi.require_version('Gdk', '3.0')
+from gi.repository import Gdk, Gtk
+assert Gdk.Display.get_default().__gtype__.name == 'GdkWaylandDisplay'
+Path.home().joinpath('wayland-x-display').write_text(os.environ['DISPLAY'])
+window = Gtk.Window(title='CLD Wayland Smoke')
+window.set_default_size(360, 240)
+entry = Gtk.Entry()
+entry.connect('changed', lambda entry: Path.home().joinpath('wayland-text').write_text(entry.get_text()))
+entry.connect('button-press-event', lambda *_: Path.home().joinpath('wayland-clicked').touch() and False)
+window.add(entry)
+window.show_all()
+entry.grab_focus()
+window.connect('destroy', Gtk.main_quit)
+Gtk.main()
+"""
 
 
 async def probe(persisted):
@@ -53,7 +79,7 @@ async def probe(persisted):
     context = ssl.create_default_context(cafile='/etc/cld-os/tls/cert.pem')
     password = Path('/run/secrets/cld-os-password').read_text().strip()
     identity = {'username': 'desktop', 'password': password}
-    async with ClientSession(headers={'Origin': origin}, timeout=ClientTimeout(total=8)) as client:
+    async with ClientSession(headers={'Origin': origin}, timeout=ClientTimeout(total=20)) as client:
         async def post(path, body, expected=200):
             async with client.post(origin + '/api/' + path, json=body, ssl=context) as response:
                 assert response.status == expected, (path, response.status, await response.text())
@@ -61,6 +87,14 @@ async def probe(persisted):
 
         async def rpc(operation, **body):
             return await post('rpc', {'operation': operation, **body})
+
+        async def window_named(title):
+            for _ in range(60):
+                windows = await rpc('windows')
+                if window := next((item for item in windows if item['title'] == title), None):
+                    return window
+                await asyncio.sleep(.2)
+            raise AssertionError(('window did not appear', title, [item['title'] for item in windows]))
 
         await post('login', {**identity, 'password': 'incorrect'}, expected=401)
         await post('login', {'username': 'root', 'password': 'incorrect'}, expected=401)
@@ -91,17 +125,57 @@ async def probe(persisted):
                 apps = await rpc('apps')
                 assert {'cld-xclock.desktop', 'cld-xeyes.desktop', 'cld-xedit.desktop'} <= {app['id'] for app in apps}
                 await rpc('run', command='/usr/bin/xterm -T "CLD Container Smoke" -e /usr/bin/sleep 60')
-                for _ in range(60):
-                    windows = await rpc('windows')
-                    if window := next((item for item in windows if item['title'] == 'CLD Container Smoke'), None):
-                        break
-                    await asyncio.sleep(0.2)
-                else:
-                    raise AssertionError(('xterm window did not appear', [window['title'] for window in windows]))
+                window = await window_named('CLD Container Smoke')
                 async with asyncio.timeout(8):
                     async with client.ws_connect(origin + f"/api/stream/frame/{window['id']}", ssl=context) as stream:
                         await stream.send_json({'action': 'priority', 'active': True})
                         assert await stream.receive_bytes()
+                if Path('/usr/lib/cld-os/cld-wayland-keyboard').is_file():
+                    assert window['backend'] == 'xwayland'
+                    script = user['home'] + '/wayland-fixture.py'
+                    await rpc('files', action='write', path=script, content=base64.b64encode(WAYLAND_FIXTURE.encode()).decode())
+                    await rpc('run', command=f'/usr/bin/python3 {script}')
+                    native = await window_named('CLD Wayland Smoke')
+                    assert native['backend'] == 'xdg_shell' and native['id'] != window['id']
+                    assert (await window_named('CLD Container Smoke'))['id'] == window['id']
+                    display = Path(user['home'], 'wayland-x-display').read_text()
+                    rejected = subprocess.run(
+                        ['/usr/sbin/runuser', '-u', 'profile-peer', '--', '/usr/bin/env', 'XAUTHORITY=/dev/null',
+                         f'DISPLAY={display}', '/usr/bin/python3', '-c', 'from Xlib.display import Display; Display()'],
+                        capture_output=True, timeout=4)
+                    assert rejected.returncode and b'DisplayConnectionError' in rejected.stderr, rejected.stderr
+                    await rpc('window', action='resize', id=native['id'], width=400, height=260)
+                    for _ in range(60):
+                        native = await window_named('CLD Wayland Smoke')
+                        if (native['width'], native['height']) == (400, 260):
+                            break
+                        await asyncio.sleep(.1)
+                    else:
+                        raise AssertionError(('Wayland window was not resized', native))
+                    async with asyncio.timeout(8):
+                        async with client.ws_connect(origin + f"/api/stream/frame/{native['id']}", ssl=context) as stream:
+                            await stream.send_json({'action': 'priority', 'active': True})
+                            with Image.open(io.BytesIO(await stream.receive_bytes())) as image:
+                                assert image.size == (400, 260)
+                            for down in (True, False):
+                                await stream.send_json({'action': 'pointer', 'x': 40, 'y': 130, 'button': 1, 'down': down,
+                                                        'viewWidth': 400, 'viewHeight': 260})
+                            for key, code in [('a', 'KeyA'), ('б', 'Comma')]:
+                                for down in (True, False):
+                                    await stream.send_json({'action': 'key', 'key': key, 'code': code, 'down': down})
+                            await stream.send_json({'action': 'paste', 'text': ' paste'})
+                            for _ in range(60):
+                                try:
+                                    data = await rpc('files', action='read', path=user['home'] + '/wayland-text')
+                                except AssertionError:
+                                    data = ''
+                                if base64.b64decode(data).decode() == 'aб paste':
+                                    break
+                                await asyncio.sleep(.1)
+                            else:
+                                raise AssertionError(('Wayland keyboard/clipboard input failed', base64.b64decode(data)))
+                            assert Path(user['home'], 'wayland-clicked').exists(), 'The Wayland client did not receive the click'
+                    print('Native Wayland and XWayland windows streamed independently. Resize, keyboard and clipboard passed.')
         finally:
             await post('logout', {})
 
@@ -137,4 +211,4 @@ docker rm "$name" >/dev/null
 start 1
 test "$certificate" = "$(docker exec "$name" sha256sum /etc/cld-os/tls/cert.pem)"
 probe persisted
-echo 'CLD/OS container passed HTTPS, PAM, root opt-in, private profile visibility, headless X11 streaming, and volume persistence checks.'
+echo 'CLD/OS container passed HTTPS, PAM, root opt-in, private profile visibility, headless streaming, and volume persistence checks.'

@@ -419,6 +419,25 @@ class Graphics:
         menus = self.surfaces.popup_list('tray', self.decoration_ids) if self.surfaces.owner == 'tray' else []
         return {'icons': icons, 'popups': menus}
 
+    def tray_position(self):
+        self.surfaces.owner = 'tray'
+        return 12, self.connection.screen().height_in_pixels - 16
+
+    def tray_control(self, action, data):
+        if not self.connection:
+            return None
+        if action == 'pointer':
+            return self.surfaces.tray_pointer(data)
+        if action == 'touch':
+            return self.touch('tray', None, data)
+        if action == 'dismiss' and self.surfaces.owner == 'tray':
+            self.finish_touches('tray')
+            self.dismiss_popups('tray')
+        return None
+
+    def window_title(self, xid):
+        return self.windows[xid].get_wm_name() or 'Приложение'
+
     def dismiss_popups(self, owner):
         if not self.connection:
             return

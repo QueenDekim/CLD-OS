@@ -1,6 +1,13 @@
 # Installing CLD/OS
 
-The `amd64` package supports Debian 12 and Ubuntu 24.04 with systemd. On Ubuntu, enable the Universe repository so APT can install the dependencies. The package installs the WebGUI, the PAM broker, the `cld-os` administration command, and runtime dependencies including Xorg's dummy video driver and FFmpeg. A headless host can use software H.264 encoding.
+The `amd64` packages support Debian 12 and Ubuntu 24.04 with systemd. On Ubuntu, enable the Universe repository so APT can install the dependencies. Both packages install the WebGUI, the PAM broker, the `cld-os` administration command, and FFmpeg. A headless host can use software H.264 encoding.
+
+| Package | Graphics | Docker tag |
+| --- | --- | --- |
+| `cld-os` | Xorg with its dummy video driver | `latest` |
+| `cld-os-wayland` | Headless Sway with native Wayland and XWayland | `wayland` |
+
+Install one package per host. APT removes the other variant when switching. Both variants use `/etc/cld-os` and the same Linux accounts and home directories. Switching ends active workspaces. Use a regular Linux account for graphical Wayland sessions. The Wayland variant translates touch into pointer input and uses StatusNotifier for tray apps. Popup content is visible within its parent window's streamed bounds. Select Xorg if you need XEmbed, automatic pointer capture, or native multitouch forwarding.
 
 ## Install from the APT repository
 
@@ -40,6 +47,8 @@ sudo apt update
 sudo apt install cld-os
 ```
 
+For Wayland, install `sudo apt install cld-os-wayland` from the same signed archive. If switching from an existing package, enable the service again with `sudo systemctl enable --now cld-os.service`.
+
 ## Install from a `.deb` file
 
 ```sh
@@ -49,9 +58,11 @@ sudo apt install ./cld-os_amd64.deb
 
 If you already downloaded the `.deb` file, pass its path to `sudo apt install ./package-name.deb`. APT installs dependencies from the configured system repositories. GitHub releases include the package checksum in `SHA256SUMS`.
 
+The standalone Wayland package is available as `https://cld-apt.dekimdev.ru/cld-os-wayland_amd64.deb`.
+
 ## Run with Docker
 
-The `linux/amd64` image runs CLD/OS on Debian 12. The container starts the gateway and PAM broker, and launches headless Xorg sessions with a virtual framebuffer and touchscreen. Sign in with a Linux account inside the container. See the native installation above for managing host services through systemd.
+Both `linux/amd64` images run CLD/OS on Debian 12. The container starts the gateway and PAM broker, then launches the selected headless graphics backend. Sign in with a Linux account inside the container. See the native installation above for managing host services through systemd.
 
 The container includes X11 utilities such as XClock, XEyes, XCalc, and XEdit in the Programs window. To run Google Chrome, [build the Chrome variant locally](release.md#local-docker-build).
 
@@ -62,6 +73,8 @@ If package access is restricted, sign in with `docker login ghcr.io` using a cla
 image=ghcr.io/queendekim/cld-os:latest
 docker pull "$image"
 ```
+
+For Wayland, set `image=ghcr.io/queendekim/cld-os:wayland` before pulling and running the image. To pin a release, use `wayland-<version>`.
 
 In Bash, save the initial password for the container's `desktop` account in a file readable by your account. Installations that use another username can set `CLD_USERNAME` when creating the container.
 

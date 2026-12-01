@@ -29,6 +29,7 @@ from account_profile import AccountProfile
 from journal_feed import JournalFeeds
 from system_inventory import INVENTORY, send_signal, service_name
 from graphics import Graphics
+from wayland_graphics import WaylandGraphics
 from gpu import StreamSettings
 from app_icons import AppIcons
 from audio import Audio
@@ -132,7 +133,8 @@ def move_entry(source, destination):
 class Session:
     def __init__(self, directory):
         self.directory = directory
-        self.graphics = Graphics(directory)
+        backend = WaylandGraphics if Path(__file__).with_name('cld-wayland-keyboard').is_file() else Graphics
+        self.graphics = backend(directory)
         self.audio = Audio(directory)
         self.fonts = Fonts(directory)
         self.dbus = None
@@ -210,7 +212,9 @@ class Session:
             if os.environ['DBUS_SESSION_BUS_ADDRESS']:
                 self.notifier = StatusNotifier(os.environ['DBUS_SESSION_BUS_ADDRESS'], self.icons)
                 self.chooser = FileChooser(self.notifier.connection)
-                environment = {key: os.environ[key] for key in ('DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', 'LIBGL_ALWAYS_SOFTWARE')}
+                environment = {key: os.environ[key] for key in ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR',
+                               'XDG_SESSION_TYPE', 'LIBGL_ALWAYS_SOFTWARE', 'GDK_BACKEND', 'QT_QPA_PLATFORM')
+                               if key in os.environ}
                 with contextlib.suppress(GLib.Error):
                     self.notifier.connection.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
                         'org.freedesktop.DBus', 'UpdateActivationEnvironment',
@@ -272,11 +276,12 @@ class Session:
     def spawn_app(self, app, files, launch_id, fallback):
         self.display()
         context = Gio.AppLaunchContext()
-        for key in ('DISPLAY', 'XAUTHORITY', 'XDG_SESSION_TYPE', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS',
+        for key in ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_SESSION_TYPE', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS',
                     'LIBGL_ALWAYS_SOFTWARE', 'QT_QPA_PLATFORM', 'QT_QPA_PLATFORMTHEME', 'GDK_BACKEND', 'GTK_USE_PORTAL', 'GDK_DEBUG',
                     'PULSE_SERVER', 'PULSE_SINK', 'PULSE_COOKIE', 'GTK_A11Y', 'QT_LINUX_ACCESSIBILITY_ALWAYS_ON',
-                    'ACCESSIBILITY_ENABLED'):
-            context.setenv(key, os.environ[key])
+                    'ACCESSIBILITY_ENABLED', 'MOZ_ENABLE_WAYLAND', 'ELECTRON_OZONE_PLATFORM_HINT'):
+            if key in os.environ:
+                context.setenv(key, os.environ[key])
         for key, value in self.frame_pacing.items():
             context.setenv(key, value)
         if not valid_launch_id(launch_id) or not isinstance(app, Gio.DesktopAppInfo):
@@ -787,7 +792,7 @@ class Session:
                             and self.editable.matches(self.graphics.app_pids.get(xid)))
             value = self.graphics.control(xid, action, data)
             if action == 'close':
-                self.closing_windows[xid] = {'title': self.graphics.windows[xid].get_wm_name() or 'Приложение',
+                self.closing_windows[xid] = {'title': self.graphics.window_title(xid),
                                              'started': int(time.time() * 1000)}
             return value
         if operation == 'audio':
@@ -813,16 +818,9 @@ class Session:
                     self.notifier.select(identifier, data['item'])
                     return None
                 if action == 'pointer':
-                    self.graphics.surfaces.owner = 'tray'
-                    screen = self.graphics.connection.screen()
-                    return self.notifier.pointer(identifier, int(data['button']), 12, screen.height_in_pixels - 16)
-            if action == 'pointer' and self.graphics.connection:
-                return self.graphics.surfaces.tray_pointer(data)
-            if action == 'touch' and self.graphics.connection:
-                return self.graphics.touch('tray', None, data)
-            if action == 'dismiss' and self.graphics.connection and self.graphics.surfaces.owner == 'tray':
-                self.graphics.finish_touches('tray')
-                return self.graphics.dismiss_popups('tray')
+                    return self.notifier.pointer(identifier, int(data['button']), *self.graphics.tray_position())
+            if action in ('pointer', 'touch', 'dismiss'):
+                return self.graphics.tray_control(action, data)
             tray = self.graphics.tray()
             if self.notifier:
                 tray['icons'].extend(self.notifier.list())
