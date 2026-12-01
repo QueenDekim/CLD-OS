@@ -134,7 +134,7 @@ const en: Record<string, string> = {
   'Нестабильное соединение с сервером': 'Unstable connection to the server', 'Сетевое соединение потеряно': 'Network connection lost',
   'Переименовать обои': 'Rename wallpaper', 'Удалить эти обои?': 'Delete this wallpaper?',
   'Раскладка клавиатуры': 'Keyboard layout', 'Раскладка появится после нажатия буквы': 'Press a letter to identify the keyboard layout',
-  'Клавиатура': 'Keyboard', 'Открыть клавиатуру': 'Open keyboard', 'Ввод в приложение': 'Application text input',
+  'Открыть клавиатуру': 'Open keyboard', 'Ввод в приложение': 'Application text input',
   'Громкость': 'Volume', 'Слишком большой файл обоев': 'Wallpaper file is too large',
   'Ярлык веб-приложения': 'Web app shortcut', 'Веб-приложение…': 'Web app…', 'HTTPS-адрес': 'HTTPS address',
   'Укажите HTTPS-адрес веб-приложения': 'Enter the HTTPS address of the web app',

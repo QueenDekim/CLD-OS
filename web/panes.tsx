@@ -726,8 +726,9 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
       onCopy={event => { if (navigator.clipboard) { event.preventDefault(); copy(); } }}
       onPaste={event => { event.preventDefault(); paste(event.clipboardData.getData('text/plain')); }}/>
     {keyboard.bridge}
-    {active && visible && touchMode && !status && <Button className="native-keyboard-button"
-      aria-label={t('Открыть клавиатуру')} title={t('Открыть клавиатуру')} onClick={() => keyboard.show(true)}>{t('Клавиатура')}</Button>}
+    {active && visible && touchMode && !status && <Button square className="native-keyboard-button"
+      aria-label={t('Открыть клавиатуру')} title={t('Открыть клавиатуру')} onClick={() => keyboard.show(true)}>
+      <Icon name="keyboard" size={18}/></Button>}
     {status && <div className="native-status" role="status">{t(status)}</div>}
     {visible && preferences.streamDebug && <Frame className="native-debug" aria-label={t('Отладка стриминга')}>
       {frameRate} FPS · X {debugCursor?.x ?? '—'} · Y {debugCursor?.y ?? '—'}

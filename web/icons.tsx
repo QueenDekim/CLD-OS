@@ -33,6 +33,7 @@ import { HardwareDiag } from '@react95/icons/HardwareDiag';
 import { HtmlPage } from '@react95/icons/HtmlPage';
 import { InfoBubble } from '@react95/icons/InfoBubble';
 import { Keys } from '@react95/icons/Keys';
+import { KeyboardMouse } from '@react95/icons/KeyboardMouse';
 import { Joy102 } from '@react95/icons/Joy102';
 import { LogView } from '@react95/icons/LogView';
 import { MediaAudio } from '@react95/icons/MediaAudio';
@@ -72,7 +73,7 @@ const icons = {
   file: Doc, text: FileText, audio: MediaAudio, video: MediaVideo, image: FileIcons, archive: Packager, web: HtmlPage,
   script: Bat, font: Font, shortcut: Shortcut, refresh: Refresh, copy: Copy, cut: Cut, paste: Paste, remove: FileDelete,
   rename: FilePencil, properties: FileSettings, upload: FileTransfer, download: Download, info: InfoBubble,
-  processes: Taskman100, services: HardwareDiag, network: Network, disk: Shell328, user: User, groups: Keys, log: LogView,
+  processes: Taskman100, services: HardwareDiag, network: Network, disk: Shell328, user: User, groups: Keys, log: LogView, keyboard: KeyboardMouse,
   calculator: Calculator, notepad: Notepad, paint: Mspaint, clock: Time, characters: Charmap1, associations: Regedit,
   back: ArrowLeft, up: Back, klondike: Sol1, freecell: Freecell1,
   radio: Sndrec3210, mines: Winmine1, game: Joy102, graph: Graph5Iconchart, model: D3Text100,

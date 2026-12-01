@@ -165,7 +165,8 @@ class Session:
         self.stream_settings = StreamSettings(self.home)
         self.icons = AppIcons(self.home)
         os.environ.update(XDG_RUNTIME_DIR=str(directory), XDG_CURRENT_DESKTOP='CLD', XDG_SESSION_DESKTOP='CLD')
-        os.environ.update(GTK_USE_PORTAL='1', GDK_DEBUG='portals', GTK_A11Y='atspi', QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1')
+        os.environ.update(GTK_USE_PORTAL='1', GDK_DEBUG='portals', GTK_A11Y='atspi',
+                          QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1', ACCESSIBILITY_ENABLED='1')
         os.environ.update(self.audio.environment)
         os.chdir(self.home if Path(self.home).is_dir() else '/')
 
@@ -273,7 +274,8 @@ class Session:
         context = Gio.AppLaunchContext()
         for key in ('DISPLAY', 'XAUTHORITY', 'XDG_SESSION_TYPE', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS',
                     'LIBGL_ALWAYS_SOFTWARE', 'QT_QPA_PLATFORM', 'QT_QPA_PLATFORMTHEME', 'GDK_BACKEND', 'GTK_USE_PORTAL', 'GDK_DEBUG',
-                    'PULSE_SERVER', 'PULSE_SINK', 'PULSE_COOKIE', 'GTK_A11Y', 'QT_LINUX_ACCESSIBILITY_ALWAYS_ON'):
+                    'PULSE_SERVER', 'PULSE_SINK', 'PULSE_COOKIE', 'GTK_A11Y', 'QT_LINUX_ACCESSIBILITY_ALWAYS_ON',
+                    'ACCESSIBILITY_ENABLED'):
             context.setenv(key, os.environ[key])
         for key, value in self.frame_pacing.items():
             context.setenv(key, value)
