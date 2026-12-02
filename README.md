@@ -110,7 +110,7 @@ Klondike uses classic Windows move and time scoring. FreeCell ranks completed de
 
 The tray volume controls native audio and the store's Media Player and Internet Radio. Internet Radio includes a snapshot of public HTTPS stations from Radio Browser with region, country, and name filters. Binary Editor shows a pageable instruction listing, searchable symbols, and address navigation. Markdown Editor highlights fenced code blocks that specify their language.
 
-The Store displays the author profile declared in each app manifest. The Web Apps SDK includes tools to scaffold, build, and package apps, plus the source of the public catalog apps. After cloning CLD/OS, run `git submodule update --init --recursive` to fetch the SDK into `web-apps-sdk`. [CLD/OS Web Apps SDK](https://github.com/QueenDekim/CLD-OS-web-apps-SDK)
+The Store displays the author profile declared in each app manifest. The Web Apps SDK includes tools to scaffold, build, and package apps, plus the source of the public catalog apps. After cloning CLD/OS, run `git submodule update --init --recursive` to fetch the SDK into `store/web-apps-sdk`. Submit new apps and version updates to the SDK repository. The Store publishes packages from its main branch. [CLD/OS Web Apps SDK](https://github.com/QueenDekim/CLD-OS-web-apps-SDK)
 
 ## Verify
 

@@ -5,7 +5,8 @@ __pycache__/
 *.pyc
 *.deb
 .env
-/store/
+/store/*
+!/store/web-apps-sdk/
 /demo/
 *.log
 *.pem
