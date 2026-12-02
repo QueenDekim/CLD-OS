@@ -436,6 +436,8 @@ def app_headers(request, response):
         'model-viewer': f"; connect-src {scope} data: blob:",
         'klondike': f"; connect-src {packages.STORE}/v1/scores/",
         'freecell': f"; connect-src {packages.STORE}/v1/scores/",
+        'three-four-go': f"; connect-src {packages.STORE}/v1/three-four-go/ "
+                         f"{packages.STORE.replace('https://', 'wss://', 1)}/v1/three-four-go/",
     }.get(identifier, f"; connect-src {scope}")
     executable = " 'wasm-unsafe-eval'" if identifier == 'doom' else ''
     media = 'https: blob:' if identifier == 'internet-radio' else f'{origin}/api/store/media/'

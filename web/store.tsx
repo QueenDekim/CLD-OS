@@ -155,7 +155,7 @@ function StoreFrameAttempt({ instance, appId, url, title, home, visible, playbac
   const editImage = appId === 'store:paint';
   const binaryEditor = appId === 'store:binary-editor';
   const doom = appId === 'store:doom';
-  const usesForm = ['store:samba-dc', 'store:binary-editor', 'store:internet-radio', 'store:irc-client'].includes(appId);
+  const usesForm = ['store:samba-dc', 'store:binary-editor', 'store:internet-radio', 'store:irc-client', 'store:three-four-go'].includes(appId);
   const editsDocument = documentAccess || editImage || binaryEditor || doom || ['store:notepad', 'store:markdown-editor', 'store:model-viewer'].includes(appId);
 
   useEffect(() => {
