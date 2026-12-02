@@ -439,7 +439,8 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .closing-notice { display: flex; align-items: center; gap: 8px; justify-content: space-between;
   padding: 5px; background: var(--r95-color-material); box-shadow: var(--r95-shadow-out); }
 .desk-window.starting { width: min(345px, calc(100vw - 8px)); height: 132px; min-width: 0; min-height: 0; resize: none; }
-.launch-wait { display: flex; align-items: center; justify-content: center; gap: 9px; height: 100%; }
+.launch-wait { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px; height: 100%; }
+.launch-progress { display: flex; align-items: center; gap: 9px; }
 .launch-hourglass { width: 36px; height: 36px; background-position: center; background-repeat: no-repeat;
   image-rendering: pixelated; background-size: contain; animation: turn-hourglass 1.7s steps(2, jump-none) infinite; }
 @keyframes turn-hourglass { from { transform: rotate(0); } 40%, 90% { transform: rotate(180deg); } to { transform: rotate(360deg); } }

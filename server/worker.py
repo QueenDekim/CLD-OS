@@ -273,7 +273,7 @@ class Session:
                 raise
             self.spawn_app(fallback, files, launch_id, None)
 
-    def spawn_app(self, app, files, launch_id, fallback):
+    def spawn_app(self, app, files, launch_id, fallback, xwayland=False):
         self.display()
         context = Gio.AppLaunchContext()
         for key in ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_SESSION_TYPE', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS',
@@ -284,6 +284,19 @@ class Session:
                 context.setenv(key, os.environ[key])
         for key, value in self.frame_pacing.items():
             context.setenv(key, value)
+        if xwayland:
+            for key in ('WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'XDG_ACTIVATION_TOKEN'):
+                context.unsetenv(key)
+            for key, value in {'XDG_SESSION_TYPE': 'x11', 'GDK_BACKEND': 'x11', 'QT_QPA_PLATFORM': 'xcb',
+                               'MOZ_ENABLE_WAYLAND': '0', 'ELECTRON_OZONE_PLATFORM_HINT': 'x11'}.items():
+                context.setenv(key, value)
+            if app.get_boolean('DBusActivatable'):
+                entry = GLib.KeyFile()
+                entry.load_from_file(app.get_filename(), GLib.KeyFileFlags.NONE)
+                entry.set_boolean('Desktop Entry', 'DBusActivatable', False)
+                app = Gio.DesktopAppInfo.new_from_keyfile(entry)
+                if app is None:
+                    raise ValueError('Не удалось прочитать параметры запуска приложения')
         if not valid_launch_id(launch_id) or not isinstance(app, Gio.DesktopAppInfo):
             if not app.launch(files, context):
                 raise RuntimeError('Приложение не запустилось')
@@ -298,7 +311,7 @@ class Session:
                 GLib.SpawnFlags.SEARCH_PATH | GLib.SpawnFlags.DO_NOT_REAP_CHILD, None, None, on_spawn, None):
             raise RuntimeError('Приложение не запустилось')
         self.track_launch(launch_id, app, pids)
-        self.launches[launch_id].update(files=files, fallback=fallback, exits={})
+        self.launches[launch_id].update(app=app, files=files, fallback=fallback, exits={}, xwayland=xwayland)
 
     def reap_launch_children(self):
         for pid, identifier in list(self.launch_children.items()):
@@ -326,6 +339,35 @@ class Session:
             'names': launch_aliases(keys),
             'existing': list(self.graphics.windows), 'since': time.monotonic(),
         }
+
+    def can_retry_xwayland(self, launch):
+        return (isinstance(self.graphics, WaylandGraphics) and 'app' in launch and not launch['xwayland']
+                and 'window' not in launch and 'error' not in launch
+                and not launch['app'].get_boolean('Terminal') and len(launch['pids']) == 1
+                and self.launch_children.get(launch['pids'][0]) == launch['id']
+                and time.monotonic() - launch['since'] >= 6)
+
+    def retry_xwayland(self, identifier):
+        self.launch_updates(self.graphics.list())
+        launch = self.launches.get(identifier) if valid_launch_id(identifier) else None
+        if not launch or not self.can_retry_xwayland(launch):
+            raise ValueError('Повтор запуска через XWayland недоступен')
+        try:
+            fd = os.pidfd_open(launch['pids'][0])
+        except ProcessLookupError:
+            pass
+        else:
+            try:
+                with contextlib.suppress(ProcessLookupError):
+                    signal.pidfd_send_signal(fd, signal.SIGTERM)
+                watcher = select.poll()
+                watcher.register(fd, select.POLLIN)
+                if not watcher.poll(2500):
+                    raise ValueError('Предыдущий запуск ещё завершается')
+            finally:
+                os.close(fd)
+        self.reap_launch_children()
+        self.spawn_app(launch['app'], launch['files'], identifier, None, xwayland=True)
 
     def launch_updates(self, windows):
         self.reap_launch_children()
@@ -365,7 +407,8 @@ class Session:
                     item['error'] = 'Приложение завершилось при запуске'
                 elif time.monotonic() - item['since'] >= (30 if item.get('files') else 120):
                     item['error'] = 'Приложение не открыло окно за отведённое время'
-        return [{key: item[key] for key in ('id', 'title', 'error', 'window') if key in item} for item in self.launches.values()]
+        return [{**{key: item[key] for key in ('id', 'title', 'error', 'window') if key in item},
+                 'retryXWayland': self.can_retry_xwayland(item)} for item in self.launches.values()]
 
     def launch_with_sudo(self, app, data):
         password = data.get('password')
@@ -704,6 +747,8 @@ class Session:
             raise ValueError('Неизвестная настройка графики')
         if operation == 'launch':
             return self.launch(data)
+        if operation == 'launch-retry-xwayland':
+            return self.retry_xwayland(data.get('id'))
         if operation == 'launch-status':
             self.launches.pop(data.get('id'), None)
             return None

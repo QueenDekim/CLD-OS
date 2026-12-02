@@ -99,6 +99,24 @@ window.connect('destroy', Gtk.main_quit)
 Gtk.main()
 """
 
+COMPATIBILITY_FIXTURE = """
+import os
+import time
+if os.environ.get('WAYLAND_DISPLAY'):
+    time.sleep(60)
+    raise SystemExit
+assert os.environ['XDG_SESSION_TYPE'] == 'x11'
+import gi
+gi.require_version('Gtk', '3.0')
+gi.require_version('Gdk', '3.0')
+from gi.repository import Gdk, Gtk
+assert Gdk.Display.get_default().__gtype__.name == 'GdkX11Display'
+window = Gtk.Window(title='CLD XWayland Retry')
+window.connect('destroy', Gtk.main_quit)
+window.show_all()
+Gtk.main()
+"""
+
 
 async def probe(persisted):
     origin = 'https://localhost:18443'
@@ -230,6 +248,27 @@ async def probe(persisted):
                                 raise AssertionError(('Wayland keyboard/clipboard input failed', base64.b64decode(data)))
                             assert Path(user['home'], 'wayland-clicked').exists(), 'The Wayland client did not receive the click'
                     print('Native Wayland and XWayland windows streamed independently. Resize, keyboard and clipboard passed.')
+                    retry_script = user['home'] + '/xwayland-retry.py'
+                    await rpc('files', action='write', path=retry_script,
+                              content=base64.b64encode(COMPATIBILITY_FIXTURE.encode()).decode())
+                    apps_directory = Path(user['home'], '.local/share/applications')
+                    subprocess.run(['/usr/sbin/runuser', '-u', user['username'], '--', '/usr/bin/mkdir',
+                                    '-p', str(apps_directory)], check=True)
+                    desktop = '[Desktop Entry]\nType=Application\nName=CLD Retry Fixture\nExec=/usr/bin/python3 ' + retry_script + '\n'
+                    await rpc('files', action='write', path=str(apps_directory/'cld-retry-fixture.desktop'),
+                              content=base64.b64encode(desktop.encode()).decode())
+                    launch_id = 'e' * 32
+                    await rpc('launch', id='cld-retry-fixture.desktop', launchId=launch_id)
+                    async with asyncio.timeout(12):
+                        while not any(item['id'] == launch_id and item['retryXWayland']
+                                      for item in (await rpc('desktop'))['launches']):
+                            await asyncio.sleep(.2)
+                    await rpc('launch-retry-xwayland', id=launch_id)
+                    retried = await window_named('CLD XWayland Retry')
+                    assert retried['backend'] == 'xwayland'
+                    assert any(item['id'] == launch_id and item.get('window') == retried['id'] and not item['retryXWayland']
+                               for item in (await rpc('desktop'))['launches'])
+                    print('A Wayland launch without a window retried through XWayland.')
         finally:
             await post('logout', {})
 

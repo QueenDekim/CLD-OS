@@ -51,14 +51,15 @@ type WindowPosition = { x: number; y: number };
 type WindowPositions = Record<string, WindowPosition>;
 type WindowLayout = { saved: WindowPositions; live: Record<string, { key: string; slot: number; position: WindowPosition }> };
 type MountedMedia = { path: string; name: string };
-type Launch = { id: string; title: string; window?: number; error?: string };
+type Launch = { id: string; title: string; window?: number; error?: string; retryXWayland?: boolean };
 type Closing = { title: string; started: number };
 type DesktopEvent = { windows: NativeWindow[]; choosers: Chooser[]; launches: Launch[]; closing?: [number, Closing][] };
 type DesktopWindow = {
   id: string; title: string; icon: IconName; app: Shortcut | 'native' | 'web' | 'starting';
   x: number; y: number; z: number; positionGroup: string; positionSlot: number; hidden?: boolean; maximized?: boolean;
   native?: NativeWindow; terminal?: string; url?: string; restore?: NativeSize;
-  frameSize?: NativeSize; shellSize?: NativeSize; artwork?: string; launchApp?: string; store?: boolean; playback?: DefaultPlayback;
+  frameSize?: NativeSize; shellSize?: NativeSize; artwork?: string; launchApp?: string; retryXWayland?: boolean;
+  store?: boolean; playback?: DefaultPlayback;
   location?: { path: string };
   personalizationRequest?: string;
   runtime?: string;
@@ -471,8 +472,9 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
           const retained = current.flatMap(win => {
             if (win.app === 'starting') {
               const id = win.id.slice('starting-'.length);
+              const launch = launchesById.get(id);
               return !consumed.has(id) && !dismissedLaunches.current.has(id) &&
-                (launchesById.has(id) || pendingLaunches.current.has(id)) ? [win] : [];
+                (launch || pendingLaunches.current.has(id)) ? [{ ...win, retryXWayland: launch?.retryXWayland }] : [];
             }
             if (!win.native) return [win];
             const native = mapping.get(win.native.id);
@@ -495,7 +497,7 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
           for (const launch of launches) {
             const id = `starting-${launch.id}`;
             if (launch.error || consumed.has(launch.id) || dismissedLaunches.current.has(launch.id) || retained.some(item => item.id === id)) continue;
-            retained.push(makeWindow(retained, id, launch.title, 'application', 'starting'));
+            retained.push({ ...makeWindow(retained, id, launch.title, 'application', 'starting'), retryXWayland: launch.retryXWayland });
           }
           return retained;
         });
@@ -924,7 +926,9 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
       {item.app === 'system' && <SystemPane user={{ ...user, ...profile }} instance={item.runtime} onProfile={setProfile}/>}
       {item.app === 'settings' && <SettingsPane home={user.home} instance={item.runtime} compact={viewport.compact}
         personalizationRequest={item.personalizationRequest}/>}
-      {item.app === 'starting' && <AppLoading message="Запуск программы…"/>}
+      {item.app === 'starting' && <AppLoading message="Запуск программы…"
+        retry={item.retryXWayland ? () => rpc<void>('launch-retry-xwayland', { id: item.id.slice('starting-'.length) })
+          .catch(error => setProblem(errorText(error))) : undefined}/>}
       {item.app === 'service' && user.admin && <ServiceSettings/>}
       {item.app === 'store' && <StorePane launch={launch} changed={refreshApps}/>}
       {item.app === 'power' && <PowerPane onLogout={signOut}/>}
