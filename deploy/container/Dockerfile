@@ -21,7 +21,7 @@ ENV CLD_BIND=0.0.0.0 \
     CLD_PORT=18443 \
     CLD_ORIGIN=https://localhost:18443 \
     CLD_USERNAME=desktop \
-    CLD_ADMIN=0 \
+    CLD_ADMIN=1 \
     CLD_PASSWORD_FILE=/run/secrets/cld-os-password
 
 EXPOSE 18443/tcp

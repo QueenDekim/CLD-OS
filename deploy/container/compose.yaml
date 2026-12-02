@@ -4,12 +4,10 @@ services:
     image: ${CLD_IMAGE:-ghcr.io/queendekim/cld-os:latest}
     restart: unless-stopped
     shm_size: 512m
-    security_opt:
-      - seccomp=${CLD_SECCOMP_PROFILE:-./.seccomp.json}
     environment:
       CLD_USERNAME: ${CLD_USERNAME:-desktop}
       CLD_PASSWORD:
-      CLD_ADMIN: ${CLD_ADMIN:-0}
+      CLD_ADMIN: ${CLD_ADMIN:-1}
       CLD_ORIGIN: ${CLD_ORIGIN:-https://localhost:${CLD_HOST_PORT:-18443}}
       CLD_ADDITIONAL_ORIGINS:
     ports:

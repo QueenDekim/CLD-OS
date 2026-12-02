@@ -2,7 +2,7 @@
 set -eu
 
 account=${CLD_USERNAME:-desktop}
-admin=${CLD_ADMIN:-0}
+admin=${CLD_ADMIN:-1}
 password=${CLD_PASSWORD-}
 password_in_environment=${CLD_PASSWORD+x}
 unset CLD_PASSWORD

@@ -46,7 +46,7 @@ sh deploy/container/build.sh --chrome "build/cld-os_${CLD_VERSION}_amd64.deb"
 CLD_IMAGE="cld-os:$CLD_VERSION-chrome" sh deploy/container/start.sh
 ```
 
-Set the [desktop account variables](install.md#run-with-docker) before starting the container. Keep unprivileged user namespaces available on the host so Chrome can start its renderer sandbox under the desktop account.
+Set the [desktop account variables](install.md#run-with-docker) before starting the container. Chrome's renderer sandbox needs unprivileged user namespaces on the host and a [Docker runtime profile](install.md#docker-permissions) that allows them.
 
 ## GitHub Actions
 

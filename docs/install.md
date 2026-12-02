@@ -64,7 +64,7 @@ The standalone Wayland package is available as `https://cld-apt.dekimdev.ru/cld-
 
 Both `linux/amd64` images run CLD/OS on Debian 12. The container starts the gateway and PAM broker, then launches the selected headless graphics backend. Sign in with a Linux account inside the container. See the native installation above for managing host services through systemd.
 
-The container includes X11 utilities such as XClock, XEyes, XCalc, and XEdit in the Programs window. Use Docker Engine with Docker Compose v2 and Python 3 on the machine that runs the deployment commands. The [Compose launcher](../deploy/container/start.sh) pulls the public image and prepares a seccomp profile based on the Docker server's current version. The profile allows the namespace operations Chrome and Chromium need to run with their renderer sandbox. The host must permit unprivileged user namespaces. [Docker seccomp documentation](https://docs.docker.com/engine/security/seccomp/)
+The container includes X11 utilities such as XClock, XEyes, XCalc, and XEdit in the Programs window. Use Docker Engine with Docker Compose v2. Docker uses the host's runtime defaults for capabilities, seccomp, and devices. The container has a writable filesystem, network access through Docker's bridge, and password-authenticated `sudo` for the desktop account by default. [Docker runtime options](https://docs.docker.com/engine/containers/run/#runtime-privilege-and-linux-capabilities)
 
 Set the desktop account when creating the container. Both image tags use the same variables.
 
@@ -72,7 +72,7 @@ Set the desktop account when creating the container. Both image tags use the sam
 | --- | --- |
 | `CLD_USERNAME` | Linux username inside the container. Defaults to `desktop`. |
 | `CLD_PASSWORD` | Initial password for that account. Set a non-empty, single-line value for a fresh account. |
-| `CLD_ADMIN` | Set `1` for the WebGUI administrator role and password-authenticated `sudo` inside the container. The default `0` creates a regular account. |
+| `CLD_ADMIN` | Defaults to `1`, which grants the WebGUI administrator role and password-authenticated `sudo` inside the container. Set `0` for a regular account. |
 | `CLD_HOST_PORT` | Host loopback port. Defaults to `18443`. |
 
 Run the following in Bash to start the Xorg image with an administrator account.
@@ -82,23 +82,17 @@ git clone https://github.com/QueenDekim/CLD-OS.git
 cd CLD-OS
 read -r -s -p 'Initial desktop password: ' CLD_PASSWORD
 printf '\n'
-export CLD_PASSWORD CLD_ADMIN=1
-sh deploy/container/start.sh
+export CLD_PASSWORD
+docker compose -f deploy/container/compose.yaml up -d --wait
 ```
 
 For Wayland and XWayland, use the same commands with this launch command.
 
 ```sh
-sh deploy/container/start.sh -f deploy/container/compose.wayland.yaml
+docker compose -f deploy/container/compose.yaml -f deploy/container/compose.wayland.yaml up -d --wait
 ```
 
 Unset `CLD_PASSWORD` when you finish. Set `CLD_IMAGE` to an image tag from [GitHub Releases](https://github.com/QueenDekim/CLD-OS/releases) to pin a version. For multiple instances, use distinct `COMPOSE_PROJECT_NAME` and `CLD_HOST_PORT` values. Include the same Compose files and project name in later Compose commands.
-
-For a custom Compose or `docker run` deployment, generate the same profile on the Docker client. With Compose, pass it under `security_opt`. With `docker run`, pass `--security-opt "seccomp=$PWD/cld-seccomp.json" --shm-size=512m`. If your daemon uses a custom default profile, set `CLD_BASE_SECCOMP` to its JSON file when invoking the launcher.
-
-```sh
-python3 deploy/container/prepare-seccomp.py "$PWD/cld-seccomp.json"
-```
 
 Docker administrators can read container environment variables. To use a mounted password file, omit `CLD_PASSWORD` and mount the file read-only at `/run/secrets/cld-os-password`. Set `CLD_PASSWORD_FILE` to use a different path inside the container.
 
@@ -116,7 +110,7 @@ For Nginx Proxy Manager, add the following override to either launch command. Se
 
 ```sh
 export CLD_ORIGIN=https://desktop.example.org
-sh deploy/container/start.sh -f deploy/container/compose.npm.yaml
+docker compose -f deploy/container/compose.yaml -f deploy/container/compose.npm.yaml up -d --wait
 ```
 
 Set the proxy upstream to HTTPS at `cld-os-desktop:18443` (or `<project-name>-desktop:18443`), enable WebSocket forwarding, and configure a browser-trusted certificate for the public hostname. Set `CLD_ADDITIONAL_ORIGINS=https://localhost:18443` if you also use local access.
@@ -130,9 +124,22 @@ services:
       - "/srv/shared:/media/Shared"
 ```
 
-To upgrade, run `docker compose pull` with the same Compose files, then use the same launcher with the same project name and account settings. The home volume keeps files, desktop settings, and the account's list of installed WebGUI apps. The apps volume keeps the downloaded WebGUI app packages. The TLS volume keeps the certificate and its key.
+To upgrade, run `docker compose pull` and then `docker compose up -d --wait` using the same Compose files, project name, and account settings. The home volume keeps files, desktop settings, and the account's list of installed WebGUI apps. The apps volume keeps the downloaded WebGUI app packages. The TLS volume keeps the certificate and its key.
 
 A restart keeps the existing Linux password. A replacement container creates the account with the initial password supplied at deployment. If you changed the password in WebGUI, update the deployment variable or mounted file before replacing the container. Debian packages installed with APT are part of the container's writable layer. Include them in a derived image if they need to be present in replacement containers.
+
+### Docker permissions
+
+Use a Compose override to select the Docker permissions for your deployment. For example, an administrator can supply a custom seccomp profile to grant the system calls an application needs or to restrict a shared instance. Docker's default profile blocks some namespace operations. [Docker seccomp documentation](https://docs.docker.com/engine/security/seccomp/)
+
+```yaml
+services:
+  desktop:
+    security_opt:
+      - seccomp=/absolute/path/to/profile.json
+```
+
+In a trusted deployment, you can select `seccomp=unconfined` to run with the syscall filter off. The equivalent `docker run` flag is `--security-opt seccomp=unconfined`. Docker capabilities and other host policies still apply.
 
 ## Upgrade
 

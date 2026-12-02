@@ -24,7 +24,10 @@ start() {
     root_login=$1
     admin=$2
     source=$3
-    set -- --env "CLD_ALLOW_ROOT_LOGIN=$root_login" --env "CLD_USERNAME=$account" --env "CLD_ADMIN=$admin"
+    set -- --env "CLD_ALLOW_ROOT_LOGIN=$root_login" --env "CLD_USERNAME=$account"
+    if [ "$admin" != default ]; then
+        set -- "$@" --env "CLD_ADMIN=$admin"
+    fi
     if [ "$source" = env ]; then
         set -- "$@" --env CLD_PASSWORD
     else
@@ -225,7 +228,7 @@ probe initial
 certificate=$(docker exec "$name" sha256sum /etc/cld-os/tls/cert.pem)
 docker stop "$name" >/dev/null
 docker rm "$name" >/dev/null
-start 1 1 env
+start 1 default env
 test "$certificate" = "$(docker exec "$name" sha256sum /etc/cld-os/tls/cert.pem)"
 probe persisted
 echo 'CLD/OS container passed HTTPS, configurable login and sudo, root opt-in, private profiles, streaming, and volume persistence checks.'
