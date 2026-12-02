@@ -114,7 +114,7 @@ The Store displays the author profile declared in each app manifest. The Web App
 
 Use **Suggest Your App** in the Store toolbar to open the SDK repository.
 
-The Store also includes 3-4-Go!, a kart racer by lassedtu. The CLD/OS edition offers four tracks, time trials, races against computer drivers, and keyboard and touch controls. Online lobbies and global time records use the Store's race service and require CLD/OS 1.15.1 or later. [3-4-Go! documentation and credits](https://github.com/QueenDekim/CLD-OS-web-apps-SDK/tree/main/apps/three-four-go)
+The Store also includes 3-4-Go!, a kart racer by [lassedtu](https://github.com/lassedtu). The CLD/OS edition offers four tracks, time trials, races against computer drivers, and keyboard and touch controls. Online lobbies and global time records use the Store's race service and require CLD/OS 1.15.1 or later. [3-4-Go! documentation and credits](https://github.com/QueenDekim/CLD-OS-web-apps-SDK/tree/main/apps/three-four-go)
 
 ## Verify
 
@@ -128,4 +128,4 @@ On a test host with Mousepad and KCalc installed, run `sudo sh tests/smoke-host.
 
 ## Credits
 
-Developed by [Victor Collins (DekimDev)](https://github.com/QueenDekim). The shell uses [React95](https://github.com/React95/React95).
+Developed by [Victor Collins (DekimDev)](https://github.com/QueenDekim). The shell uses [React95](https://github.com/React95/React95). The Store also includes 3-4-Go!, a kart racer by [lassedtu](https://github.com/lassedtu).
