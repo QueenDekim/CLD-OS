@@ -17,6 +17,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, web
 STORE = 'https://cld-store.dekimdev.ru'
 APP_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,62}')
 VERSION = re.compile(r'[0-9]{1,6}(?:\.[0-9]{1,6}){2}')
+PNG_ICON = re.compile(r'data:image/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}')
 RETIRED = {'host-administration', 'web-shortcuts', 'card-games'}
 MAX_ARCHIVE = 128 * 1024 * 1024
 MAX_EXPANDED = 256 * 1024 * 1024
@@ -59,6 +60,20 @@ def metadata(raw):
         if raw['mediaHandler'] is not True or 'documents' not in app.get('permissions', []):
             raise ValueError('media handler requires document permission')
         app['mediaHandler'] = True
+    if 'icon' in raw:
+        icon = raw['icon']
+        if not isinstance(icon, str) or len(icon) > 16000 or not PNG_ICON.fullmatch(icon):
+            raise ValueError('invalid PNG app icon')
+        app['icon'] = icon
+    if 'webUrl' in raw:
+        url = raw['webUrl']
+        if (not isinstance(url, str) or not url.startswith('https://') or len(url) > 512 or '\\' in url
+                or any(char.isspace() or ord(char) < 32 for char in url) or app.get('permissions')):
+            raise ValueError('invalid web shortcut')
+        target = urlsplit(url)
+        if not target.hostname or target.username is not None or target.password is not None or target.port == 0:
+            raise ValueError('invalid web shortcut')
+        app['webUrl'] = url
     return app
 
 

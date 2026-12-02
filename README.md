@@ -40,6 +40,8 @@ Streamed applications see a virtual touchscreen through XInput2. The browser for
 
 HTTPS web apps that allow framing can be shared in `/etc/cld-os/web-apps.json` or added to a personal desktop from **Create shortcut → Web app…**. They render in the browser, as do installed WebGUI store apps.
 
+The Store also supports installable shortcuts to HTTPS sites that allow framing. The shortcut is installed locally and the site opens in its own origin inside a desktop window.
+
 ```json
 [{ "name": "Example app", "url": "https://apps.example.org/tools/" }]
 ```

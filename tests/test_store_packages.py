@@ -12,6 +12,16 @@ import store_packages as packages
 
 
 class StorePackagesTest(unittest.TestCase):
+    def test_external_shortcut_metadata(self):
+        manifest = {'id': 'shortcut', 'name': 'Shortcut', 'description': '', 'version': '1.0.0', 'runtime': 2,
+                    'webUrl': 'https://example.org/game/', 'icon': 'data:image/png;base64,iVBORw0KGgo='}
+        self.assertEqual(packages.metadata(manifest)['webUrl'], manifest['webUrl'])
+        self.assertEqual(packages.metadata(manifest)['icon'], manifest['icon'])
+        for invalid in ({'permissions': ['documents']}, {'webUrl': 'https://user@example.org/'},
+                        {'webUrl': 'javascript:alert(0)'}, {'icon': 'data:image/svg+xml,<svg/>'}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                packages.metadata(manifest | invalid)
+
     def test_media_handler_requires_document_permission(self):
         manifest = {'id': 'player', 'name': 'Player', 'description': '', 'version': '1.0.0', 'runtime': 2}
         for invalid in ({'mediaHandler': True}, {'mediaHandler': 1, 'permissions': ['documents']}):

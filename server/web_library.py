@@ -15,6 +15,9 @@ import tempfile
 import time
 
 
+LIBRARY_LIMIT = 128 * 1024
+
+
 def media_type(path):
     kind, _ = mimetypes.guess_type(Path(path).name)
     return kind if kind and kind.startswith(('audio/', 'video/')) else None
@@ -29,7 +32,7 @@ def library(home, action, data):
     with (directory / '.web-apps.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if path.exists():
-            if path.stat().st_size > 131072:
+            if path.stat().st_size > LIBRARY_LIMIT:
                 raise ValueError('Каталог установленных приложений слишком большой')
             records = json.loads(path.read_text(encoding='utf-8'))
             if not isinstance(records, dict):
@@ -49,10 +52,13 @@ def library(home, action, data):
             records.pop(data['id'], None)
         else:
             raise ValueError('Неизвестная операция магазина')
+        encoded = json.dumps(records, ensure_ascii=False).encode('utf-8')
+        if len(encoded) > LIBRARY_LIMIT:
+            raise ValueError('Каталог установленных приложений слишком большой')
         descriptor, temporary = tempfile.mkstemp(prefix='.apps-', dir=directory)
         try:
-            with os.fdopen(descriptor, 'w', encoding='utf-8') as target:
-                json.dump(records, target, ensure_ascii=False)
+            with os.fdopen(descriptor, 'wb') as target:
+                target.write(encoded)
                 target.flush()
                 os.fsync(target.fileno())
             os.replace(temporary, path)

@@ -7,10 +7,10 @@ import { FilePicker } from './explorer';
 import { Icon, applicationIcon } from './icons';
 import { useUi } from './preferences';
 import { useAudioLevel } from './audio-level';
-import { useApplicationState } from './workspace-state';
+import { useApplicationState, WebSessionFrame } from './workspace-state';
 import { AppLoading } from './app-loading';
 
-type Release = { id: string; name: string; description: string; version: string; author?: AppAuthor };
+type Release = { id: string; name: string; description: string; version: string; author?: AppAuthor; icon?: string };
 type Catalog = { available: Release[]; installed: InstalledApp[]; unavailable: boolean };
 const adminSections: Record<string, string> = {
   'store:samba-dc': 'samba', 'store:firewall-manager': 'firewall', 'store:mail-server': 'mail',
@@ -99,7 +99,7 @@ export function StorePane({ launch, changed }: { launch: (app: InstalledApp) => 
         const installed = catalog?.installed.find(app => app.id === `store:${release.id}`);
         const update = installed?.version && newer(release.version, installed.version);
         return <Frame className="store-release" key={release.id}>
-          <Icon name={applicationIcon({ id: `store:${release.id}`, terminal: false, url: '/' })} size={32}/>
+          <Icon name={applicationIcon({ id: `store:${release.id}`, terminal: false, url: '/' })} source={release.icon ?? installed?.icon} size={32}/>
           <div><strong>{t(release.name)}</strong><div>{t(release.description)}</div><small>{t('Версия')} {release.version}
             {installed && ` · ${t('Установлена')} ${installed.version}`}</small><AuthorLink author={release.author ?? installed?.author}/></div>
           <Frame className="store-actions">
@@ -110,7 +110,7 @@ export function StorePane({ launch, changed }: { launch: (app: InstalledApp) => 
           </Frame>
         </Frame>;
       })}
-      {delisted.map(app => <Frame className="store-release" key={app.id}><Icon name={applicationIcon(app)} size={32}/>
+      {delisted.map(app => <Frame className="store-release" key={app.id}><Icon name={applicationIcon(app)} source={app.icon} size={32}/>
         <div><strong>{t(app.name)}</strong><AuthorLink author={app.author}/></div>
         <Frame className="store-actions"><Button onClick={() => launch(app)}>{t('Открыть')}</Button>
           <Button disabled={busy} onClick={() => void modify('remove', app.id.slice(6))}>{t('Удалить')}</Button></Frame></Frame>)}
@@ -143,6 +143,7 @@ function StoreFrameAttempt({ instance, appId, url, title, home, visible, playbac
   const [instanceKey] = useState(() => crypto.randomUUID());
   const [channel, setChannel] = useState<MessagePort>();
   const [source, setSource] = useState<string>();
+  const [webUrl, setWebUrl] = useState<string>();
   const [documentAccess, setDocumentAccess] = useState(false);
   const [failed, setFailed] = useState('');
   const [documentRequest, setDocumentRequest] = useState<DocumentRequest>();
@@ -166,13 +167,20 @@ function StoreFrameAttempt({ instance, appId, url, title, home, visible, playbac
   useEffect(() => {
     let active = true;
     const slug = appId.slice(6);
-    void request<{ entry: string; permissions?: string[] }>(url).then(({ entry, permissions }) => {
+    void request<{ entry: string; permissions?: string[]; webUrl?: string }>(url).then(({ entry, permissions, webUrl }) => {
       const entryUrl = new URL(entry, location.origin);
       const path = entryUrl.pathname.split('/');
       const localEntry = path.length === 5 || (path.length === 6 && /^[A-Za-z0-9_-]{43}$/.test(path[4]));
       if (entryUrl.origin !== location.origin || !localEntry || path[1] !== 'store-apps' ||
           path[2] !== slug || !/^\d{1,6}(\.\d{1,6}){2}$/.test(path[3]) || path.at(-1) !== 'index.html')
         throw new Error('Не удалось открыть приложение');
+      if (webUrl) {
+        const target = new URL(webUrl);
+        if (target.protocol !== 'https:' || target.origin === location.origin || target.username || target.password)
+          throw new Error('Некорректный адрес веб-приложения');
+        if (active) setWebUrl(target.href);
+        return;
+      }
       entryUrl.searchParams.set('shell', location.origin);
       entryUrl.hash = instanceKey;
       if (active) {
@@ -186,10 +194,10 @@ function StoreFrameAttempt({ instance, appId, url, title, home, visible, playbac
   useEffect(() => () => { pendingDocument.current = undefined; }, []);
 
   useEffect(() => {
-    if (!source || (loaded && ready)) return;
+    if ((!source && !webUrl) || (loaded && (ready || webUrl))) return;
     const timeout = window.setTimeout(() => setFailed('Приложение не завершило загрузку'), 45_000);
     return () => window.clearTimeout(timeout);
-  }, [source, loaded, ready]);
+  }, [source, webUrl, loaded, ready]);
 
   useEffect(() => {
     if (shown || !loaded || !ready || restoring) return;
@@ -313,6 +321,11 @@ function StoreFrameAttempt({ instance, appId, url, title, home, visible, playbac
     pendingDocument.current = undefined;
     setDocumentRequest(undefined);
   }
+
+  if (webUrl && !failed) return <Frame className="store-app-viewport fill">
+    <WebSessionFrame instance={instance} title={title} url={webUrl} allowPointerLock onLoad={() => setLoaded(true)}/>
+    {!loaded && <Frame className="store-app-loading"><AppLoading message="Загрузка…"/></Frame>}
+  </Frame>;
 
   return <>
     {failed ? <Frame className="pane"><span role="alert">{t(failed)}</span>

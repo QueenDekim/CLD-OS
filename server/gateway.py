@@ -452,8 +452,14 @@ async def run_store_app(request):
     if not app:
         raise web.HTTPNotFound(text='Приложение не установлено')
     manifest = await prepare_store_app(session, app)
+    if target := manifest.get('webUrl'):
+        try:
+            web_application(manifest['name'], target, identifier)
+        except ValueError as error:
+            raise web.HTTPBadGateway(text='Некорректный адрес веб-приложения') from error
     return web.json_response({'entry': f"/store-apps/{identifier}/{manifest['version']}/index.html",
-                              'permissions': manifest.get('permissions', [])})
+                              'permissions': manifest.get('permissions', []),
+                              **({'webUrl': target} if target else {})})
 
 
 def app_headers(request, response):
