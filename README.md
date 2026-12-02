@@ -14,7 +14,7 @@ It uses the [React95](https://github.com/React95/React95) Win95 theme and icons 
 
 Install the `amd64` package on Debian-based distributions from the signed APT archive or a standalone `.deb`. The package includes the WebGUI and the `cld-os` administration command. [Installation and configuration guide](docs/install.md)
 
-You can also run the Debian 12 image from `ghcr.io/queendekim/cld-os`. The `latest` tag runs Xorg and the `wayland` tag runs Sway with XWayland. Configure the container account with `CLD_USERNAME`, `CLD_PASSWORD`, and `CLD_ADMIN`. [Docker deployment](docs/install.md#run-with-docker)
+You can run the Debian 12 image from `ghcr.io/queendekim/cld-os` with Docker Compose. The `latest` tag runs Xorg and the `wayland` tag runs Sway with XWayland. The launcher prepares Docker's seccomp profile for Chrome and Chromium. [Docker deployment](docs/install.md#run-with-docker)
 
 ***Tested on Ubuntu 24.04 and Debian 12***
 

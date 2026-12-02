@@ -526,6 +526,7 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
 
   async function open(app: Shortcut, folder?: string, personalizationRequest?: string) {
     if (app === 'service' && !user.admin) return;
+    if (app === 'apps') refreshApps();
     const [title, icon] = shortcuts[app];
     if (app === 'terminal') {
       try {

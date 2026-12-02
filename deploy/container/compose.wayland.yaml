@@ -1,0 +1,3 @@
+services:
+  desktop:
+    image: ${CLD_IMAGE:-ghcr.io/queendekim/cld-os:wayland}

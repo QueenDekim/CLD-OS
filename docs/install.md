@@ -64,17 +64,7 @@ The standalone Wayland package is available as `https://cld-apt.dekimdev.ru/cld-
 
 Both `linux/amd64` images run CLD/OS on Debian 12. The container starts the gateway and PAM broker, then launches the selected headless graphics backend. Sign in with a Linux account inside the container. See the native installation above for managing host services through systemd.
 
-The container includes X11 utilities such as XClock, XEyes, XCalc, and XEdit in the Programs window. To run Google Chrome, [build the Chrome variant locally](release.md#local-docker-build).
-
-Pull the current release or substitute a version tag from [GitHub Releases](https://github.com/QueenDekim/CLD-OS/releases).
-If package access is restricted, sign in with `docker login ghcr.io` using a classic GitHub token with `read:packages`. [GitHub Container Registry authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)
-
-```sh
-image=ghcr.io/queendekim/cld-os:latest
-docker pull "$image"
-```
-
-For Wayland, set `image=ghcr.io/queendekim/cld-os:wayland` before pulling and running the image. To pin a release, use `wayland-<version>`.
+The container includes X11 utilities such as XClock, XEyes, XCalc, and XEdit in the Programs window. Use Docker Engine with Docker Compose v2 and Python 3 on the machine that runs the deployment commands. The [Compose launcher](../deploy/container/start.sh) pulls the public image and prepares a seccomp profile based on the Docker server's current version. The profile allows the namespace operations Chrome and Chromium need to run with their renderer sandbox. The host must permit unprivileged user namespaces. [Docker seccomp documentation](https://docs.docker.com/engine/security/seccomp/)
 
 Set the desktop account when creating the container. Both image tags use the same variables.
 
@@ -83,56 +73,64 @@ Set the desktop account when creating the container. Both image tags use the sam
 | `CLD_USERNAME` | Linux username inside the container. Defaults to `desktop`. |
 | `CLD_PASSWORD` | Initial password for that account. Set a non-empty, single-line value for a fresh account. |
 | `CLD_ADMIN` | Set `1` for the WebGUI administrator role and password-authenticated `sudo` inside the container. The default `0` creates a regular account. |
+| `CLD_HOST_PORT` | Host loopback port. Defaults to `18443`. |
 
-This Bash example prompts for the initial password and creates an administrator. Use `CLD_ADMIN=0` for a regular account.
+Run the following in Bash to start the Xorg image with an administrator account.
 
 ```bash
-read -r -s -p 'Initial desktop password: ' password
+git clone https://github.com/QueenDekim/CLD-OS.git
+cd CLD-OS
+read -r -s -p 'Initial desktop password: ' CLD_PASSWORD
 printf '\n'
-
-CLD_PASSWORD="$password" docker run -d --name cld-os --restart unless-stopped \
-  -p 127.0.0.1:18443:18443 \
-  -e CLD_USERNAME=desktop \
-  -e CLD_PASSWORD \
-  -e CLD_ADMIN=1 \
-  --mount type=volume,source=cld-os-home,target=/home \
-  --mount type=volume,source=cld-os-apps,target=/var/lib/cld-os/apps \
-  --mount type=volume,source=cld-os-profiles,target=/var/lib/cld-os-profiles \
-  --mount type=volume,source=cld-os-tls,target=/etc/cld-os/tls \
-  "$image"
-unset password
+export CLD_PASSWORD CLD_ADMIN=1
+sh deploy/container/start.sh
 ```
 
-In Docker Compose, put the same variables under the service's `environment` key. Set `CLD_PASSWORD` in the shell that runs `docker compose up -d`.
+For Wayland and XWayland, use the same commands with this launch command.
 
-```yaml
-environment:
-  CLD_USERNAME: desktop
-  CLD_PASSWORD: "${CLD_PASSWORD:?Set a desktop password}"
-  CLD_ADMIN: "1"
+```sh
+sh deploy/container/start.sh -f deploy/container/compose.wayland.yaml
+```
+
+Unset `CLD_PASSWORD` when you finish. Set `CLD_IMAGE` to an image tag from [GitHub Releases](https://github.com/QueenDekim/CLD-OS/releases) to pin a version. For multiple instances, use distinct `COMPOSE_PROJECT_NAME` and `CLD_HOST_PORT` values. Include the same Compose files and project name in later Compose commands.
+
+For a custom Compose or `docker run` deployment, generate the same profile on the Docker client. With Compose, pass it under `security_opt`. With `docker run`, pass `--security-opt "seccomp=$PWD/cld-seccomp.json" --shm-size=512m`. If your daemon uses a custom default profile, set `CLD_BASE_SECCOMP` to its JSON file when invoking the launcher.
+
+```sh
+python3 deploy/container/prepare-seccomp.py "$PWD/cld-seccomp.json"
 ```
 
 Docker administrators can read container environment variables. To use a mounted password file, omit `CLD_PASSWORD` and mount the file read-only at `/run/secrets/cld-os-password`. Set `CLD_PASSWORD_FILE` to use a different path inside the container.
 
-Open [https://localhost:18443](https://localhost:18443) and sign in with the configured account. To install Debian packages as an administrator, run `sudo apt update` followed by `sudo apt install PACKAGE` in the WebGUI terminal. Use the same account password for `sudo`.
+Open [https://localhost:18443](https://localhost:18443) (or the chosen host port) and sign in with the configured account. In an administrator's WebGUI terminal, run `sudo apt update` before installing packages with `sudo apt install PACKAGE`. Download a local `.deb` such as Google Chrome from the vendor and install it with `sudo cld-os install-deb ~/Downloads/package.deb`. This lets APT read the package with its sandbox even when the home directory is private. Apps with desktop entries appear in Programs after installation. Opening Programs refreshes the list immediately.
 
 CLD/OS generates a self-signed certificate on first start. To check health using that certificate, copy it from the container. For access from another machine, use an SSH tunnel or the HTTPS proxy setup below.
 
 ```sh
-docker cp cld-os:/etc/cld-os/tls/cert.pem ./cld-os-local.crt
+docker compose -f deploy/container/compose.yaml cp desktop:/etc/cld-os/tls/cert.pem ./cld-os-local.crt
 curl -fsS --cacert ./cld-os-local.crt https://localhost:18443/health
-docker logs cld-os
+docker compose -f deploy/container/compose.yaml logs desktop
 ```
 
-For Nginx Proxy Manager in Docker, add `--network npm-network` and `-e CLD_ORIGIN=https://desktop.example.org` when running CLD/OS. Set the upstream to `https://cld-os:18443`, enable WebSocket forwarding, and configure a browser-trusted certificate for the public hostname. If you also use local access, set `CLD_ADDITIONAL_ORIGINS=https://localhost:18443`.
-
-To show a host folder as an external drive on the desktop, add a bind mount under `/media`. The desktop account needs access to the source folder. The last path segment becomes the drive name.
+For Nginx Proxy Manager, add the following override to either launch command. Set `CLD_PROXY_NETWORK` if Nginx Proxy Manager uses a Docker network other than `npm-network`.
 
 ```sh
---mount 'type=bind,source=/srv/cld-demo,target=/media/Demo Disk'
+export CLD_ORIGIN=https://desktop.example.org
+sh deploy/container/start.sh -f deploy/container/compose.npm.yaml
 ```
 
-To upgrade, pull the new tag, then run `docker stop cld-os` and `docker rm cld-os`. Run the same `docker run` command with the new image, the same account settings, and the same named volumes. The home volume keeps files, desktop settings, and the account's list of installed WebGUI apps. The apps volume keeps the downloaded WebGUI app packages. The TLS volume keeps the certificate and its key.
+Set the proxy upstream to HTTPS at `cld-os-desktop:18443` (or `<project-name>-desktop:18443`), enable WebSocket forwarding, and configure a browser-trusted certificate for the public hostname. Set `CLD_ADDITIONAL_ORIGINS=https://localhost:18443` if you also use local access.
+
+To show a host folder as an external drive on the desktop, add a bind mount under `/media` in a Compose override. The desktop account needs access to the source folder. The last path segment becomes the drive name.
+
+```yaml
+services:
+  desktop:
+    volumes:
+      - "/srv/shared:/media/Shared"
+```
+
+To upgrade, run `docker compose pull` with the same Compose files, then use the same launcher with the same project name and account settings. The home volume keeps files, desktop settings, and the account's list of installed WebGUI apps. The apps volume keeps the downloaded WebGUI app packages. The TLS volume keeps the certificate and its key.
 
 A restart keeps the existing Linux password. A replacement container creates the account with the initial password supplied at deployment. If you changed the password in WebGUI, update the deployment variable or mounted file before replacing the container. Debian packages installed with APT are part of the container's writable layer. Include them in a derived image if they need to be present in replacement containers.
 

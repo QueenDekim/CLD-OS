@@ -1,0 +1,36 @@
+name: cld-os
+services:
+  desktop:
+    image: ${CLD_IMAGE:-ghcr.io/queendekim/cld-os:latest}
+    restart: unless-stopped
+    shm_size: 512m
+    security_opt:
+      - seccomp=${CLD_SECCOMP_PROFILE:-./.seccomp.json}
+    environment:
+      CLD_USERNAME: ${CLD_USERNAME:-desktop}
+      CLD_PASSWORD:
+      CLD_ADMIN: ${CLD_ADMIN:-0}
+      CLD_ORIGIN: ${CLD_ORIGIN:-https://localhost:${CLD_HOST_PORT:-18443}}
+      CLD_ADDITIONAL_ORIGINS:
+    ports:
+      - "127.0.0.1:${CLD_HOST_PORT:-18443}:18443"
+    volumes:
+      - home:/home
+      - apps:/var/lib/cld-os/apps
+      - profiles:/var/lib/cld-os-profiles
+      - tls:/etc/cld-os/tls
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  home:
+    name: ${COMPOSE_PROJECT_NAME}-home
+  apps:
+    name: ${COMPOSE_PROJECT_NAME}-apps
+  profiles:
+    name: ${COMPOSE_PROJECT_NAME}-profiles
+  tls:
+    name: ${COMPOSE_PROJECT_NAME}-tls

@@ -43,10 +43,10 @@ For a local image with Google Chrome from Google's signed APT repository, add `-
 
 ```sh
 sh deploy/container/build.sh --chrome "build/cld-os_${CLD_VERSION}_amd64.deb"
-curl -fsSLo chrome-seccomp.json https://raw.githubusercontent.com/microsoft/playwright/v1.64.1/utils/docker/seccomp_profile.json
+CLD_IMAGE="cld-os:$CLD_VERSION-chrome" sh deploy/container/start.sh
 ```
 
-Use `cld-os:$CLD_VERSION-chrome` as the image and add `--security-opt "seccomp=$PWD/chrome-seccomp.json" --shm-size=512m` to the `docker run` command. Keep user namespaces enabled on the host so Chrome can start its renderer sandbox under the desktop account. [Playwright Docker seccomp profile](https://playwright.dev/docs/docker#crawling-and-scraping)
+Set the [desktop account variables](install.md#run-with-docker) before starting the container. Keep unprivileged user namespaces available on the host so Chrome can start its renderer sandbox under the desktop account.
 
 ## GitHub Actions
 

@@ -1,0 +1,13 @@
+services:
+  desktop:
+    environment:
+      CLD_ORIGIN: ${CLD_ORIGIN:?Set CLD_ORIGIN to your public HTTPS URL}
+    networks:
+      npm:
+        aliases:
+          - ${COMPOSE_PROJECT_NAME}-desktop
+
+networks:
+  npm:
+    name: ${CLD_PROXY_NETWORK:-npm-network}
+    external: true

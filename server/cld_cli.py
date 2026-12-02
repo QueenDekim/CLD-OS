@@ -5,8 +5,10 @@ import json
 import os
 from pathlib import Path
 import pwd
+import shutil
 import subprocess
 import sys
+import tempfile
 
 from service_config import apply, command, effective, pending, restart, snapshot, stage, status, validate
 
@@ -18,6 +20,24 @@ def allow_user(name, admin):
     command('usermod', '-aG', effective()['login_group'], '--', name)
     if admin:
         command('usermod', '-aG', 'cld-os-admin', '--', name)
+
+
+def install_deb(package, yes):
+    if package.suffix != '.deb' or not package.is_file():
+        raise ValueError('Choose an existing .deb file')
+    apt_group = pwd.getpwnam('_apt').pw_gid
+    with tempfile.TemporaryDirectory(prefix='cld-os-apt-', dir='/var/tmp') as directory:
+        # APT drops privileges to _apt while reading local packages.
+        staged = Path(directory) / 'package.deb'
+        shutil.copyfile(package, staged)
+        os.chown(staged, -1, apt_group)
+        os.chown(directory, -1, apt_group)
+        staged.chmod(0o640)
+        Path(directory).chmod(0o710)
+        args = ['/usr/bin/apt-get', 'install']
+        if yes:
+            args.append('--yes')
+        subprocess.run([*args, str(staged)], check=True)
 
 
 def parser():
@@ -35,6 +55,9 @@ def parser():
     access = commands.add_parser('allow-user', help='grant access to a Linux account')
     access.add_argument('user')
     access.add_argument('--admin', action='store_true')
+    install = commands.add_parser('install-deb', help='install a local Debian package through APT')
+    install.add_argument('package', type=Path)
+    install.add_argument('-y', '--yes', action='store_true')
     config = commands.add_parser('config', help='inspect, stage or validate service settings')
     config_commands = config.add_subparsers(dest='action', required=True)
     config_commands.add_parser('show')
@@ -66,6 +89,8 @@ def main():
     elif args.command == 'apply':
         apply()
         print('Configuration applied. Gateway is healthy.')
+    elif args.command == 'install-deb':
+        install_deb(args.package, args.yes)
     elif args.command in ('allow-user', 'init'):
         if args.command == 'init' and effective()['tls_cert'] == '/etc/cld-os/tls/cert.pem':
             command('/bin/sh', str(Path(__file__).with_name('init-local-tls.sh')))
