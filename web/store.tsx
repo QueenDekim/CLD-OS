@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Button as RetroButton } from '@react95/core/Button';
 import { Button, Frame } from './design';
 import { errorText, request, rpc, toBase64 } from './api';
 import type { AppAuthor, InstalledApp } from './api';
@@ -87,7 +88,12 @@ export function StorePane({ launch, changed }: { launch: (app: InstalledApp) => 
   const delisted = (catalog?.installed ?? []).filter(app => !hiddenCatalogApps.has(app.id.slice(6)) &&
     !listing.some(release => app.id === `store:${release.id}`));
   return <Frame className="pane store-pane">
-    <Frame className="control-strip"><Button disabled={busy} onClick={() => void refresh()}>{t('Обновить каталог')}</Button></Frame>
+    <Frame className="control-strip store-toolbar">
+      <Button disabled={busy} onClick={() => void refresh()}>{t('Обновить каталог')}</Button>
+      <RetroButton as="a" className="cld-button" href="https://github.com/QueenDekim/CLD-OS-web-apps-SDK" target="_blank" rel="noopener noreferrer">
+        {t('Предложить своё приложение')}
+      </RetroButton>
+    </Frame>
     <Frame className="inset scroll fill store-catalog">
       {listing.map(release => {
         const installed = catalog?.installed.find(app => app.id === `store:${release.id}`);
@@ -314,7 +320,8 @@ function StoreFrameAttempt({ instance, appId, url, title, home, visible, playbac
           onLoad={() => setLoaded(true)} style={shown ? undefined : { visibility: 'hidden' }}
           sandbox={['allow-scripts', doom && 'allow-pointer-lock', usesForm && 'allow-forms',
             appId === 'store:network-analyzer' && 'allow-downloads'].filter(Boolean).join(' ')}
-          allow={appId === 'store:character-map' ? 'clipboard-write *' : 'autoplay *'} referrerPolicy="no-referrer"/>}
+          allow={['store:character-map', 'store:three-four-go'].includes(appId) ? 'clipboard-write *' : 'autoplay *'}
+          referrerPolicy="no-referrer"/>}
         {!shown && <Frame className="store-app-loading"><AppLoading message="Загрузка…"/></Frame>}
       </Frame>}
     {documentRequest && <FilePicker home={home} picker={{ id: documentRequest.id, folder: lastFolder.current,

@@ -40,6 +40,7 @@ const en: Record<string, string> = {
   'Заменить существующий файл?': 'Replace the existing file?', 'Заменить': 'Replace', 'Имя файла': 'File name',
   'Тип файла': 'File type', 'Сохранить': 'Save',
   'Магазин приложений': 'App Store', 'Медиаплеер': 'Media Player', 'Обновить каталог': 'Refresh Catalog', 'Версия': 'Version',
+  'Предложить своё приложение': 'Suggest Your App',
   'Установлена': 'Installed', 'Воспроизведение аудио и видео в WebGUI': 'Play audio and video in the WebGUI',
   'Магазин приложений недоступен': 'App Store unavailable', 'Магазин приложений не настроен': 'App Store is not configured',
   'Не удалось установить пакет приложения': 'Could not install the application package',
