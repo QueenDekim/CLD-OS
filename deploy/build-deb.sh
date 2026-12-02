@@ -40,6 +40,8 @@ if [ "$variant" = wayland ]; then
         server/wayland-keyboard.c "$stage"/virtual-*-protocol.c \
         $(pkg-config --cflags --libs wayland-client xkbcommon)
     rm "$stage"/virtual-*-client.h "$stage"/virtual-*-protocol.c
+    cc -O2 -Wall -Wextra -Werror -fPIC -shared -Wl,-z,relro,-z,now \
+       -o "$stage/usr/lib/cld-os/cld-wayland-cursor.so" server/wayland-cursor.c
     install -m 0755 deploy/wayland/xwayland "$stage/usr/lib/cld-os/cld-xwayland"
     graphical='sway, xwayland, grim, wl-clipboard, wtype, libwayland-client0, libxkbcommon0'
     toolkit='qtwayland5, qt6-wayland'

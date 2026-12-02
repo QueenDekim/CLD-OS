@@ -71,15 +71,28 @@ import os
 from pathlib import Path
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
-from gi.repository import Gdk, Gtk
+from gi.repository import Gdk, GdkPixbuf, Gtk
 assert Gdk.Display.get_default().__gtype__.name == 'GdkWaylandDisplay'
 Path.home().joinpath('wayland-x-display').write_text(os.environ['DISPLAY'])
 window = Gtk.Window(title='CLD Wayland Smoke')
 window.set_default_size(360, 240)
+cursor_area = Gtk.EventBox()
+cursor_area.set_size_request(-1, 80)
+cursor_area.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK)
+def set_cursor(widget, event):
+    pixels = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 24, 24)
+    pixels.fill(0xff00ffff)
+    surface = widget.get_window()
+    surface.set_cursor(Gdk.Cursor.new_from_pixbuf(surface.get_display(), pixels, 0, 0))
+    widget.override_background_color(Gtk.StateFlags.NORMAL, Gdk.RGBA(0, .35, .85, 1))
+cursor_area.connect('enter-notify-event', set_cursor)
 entry = Gtk.Entry()
 entry.connect('changed', lambda entry: Path.home().joinpath('wayland-text').write_text(entry.get_text()))
 entry.connect('button-press-event', lambda *_: Path.home().joinpath('wayland-clicked').touch() and False)
-window.add(entry)
+box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+box.pack_start(cursor_area, False, False, 0)
+box.pack_start(entry, True, True, 0)
+window.add(box)
 window.show_all()
 entry.grab_focus()
 window.connect('destroy', Gtk.main_quit)
@@ -189,6 +202,15 @@ async def probe(persisted):
                             await stream.send_json({'action': 'priority', 'active': True})
                             with Image.open(io.BytesIO(await stream.receive_bytes())) as image:
                                 assert image.size == (400, 260)
+                            await stream.send_json({'action': 'pointer', 'x': 40, 'y': 35, 'viewWidth': 400, 'viewHeight': 260})
+                            while True:
+                                with Image.open(io.BytesIO(await stream.receive_bytes())) as image:
+                                    red, green, blue = image.convert('RGB').getpixel((8, 8))
+                                    if red < 25 and 55 < green < 120 and blue > 180:
+                                        region = image.convert('RGB').crop((35, 30, 72, 65))
+                                        assert not any(r > 220 and g < 50 and b > 220 for r, g, b in region.getdata()), \
+                                            'The compositor cursor is visible in the streamed frame'
+                                        break
                             for down in (True, False):
                                 await stream.send_json({'action': 'pointer', 'x': 40, 'y': 130, 'button': 1, 'down': down,
                                                         'viewWidth': 400, 'viewHeight': 260})
