@@ -55,6 +55,10 @@ def metadata(raw):
         if raw['permissions'] not in ([], ['documents']):
             raise ValueError('invalid app permissions')
         app['permissions'] = raw['permissions']
+    if 'mediaHandler' in raw:
+        if raw['mediaHandler'] is not True or 'documents' not in app.get('permissions', []):
+            raise ValueError('media handler requires document permission')
+        app['mediaHandler'] = True
     return app
 
 
@@ -152,6 +156,21 @@ def installed(app):
         return (path / 'index.html').is_file() and (path / '.sha256').read_text(encoding='ascii') == app['sha256']
     except FileNotFoundError:
         return False
+
+
+def read_manifest(identifier, version):
+    if not APP_ID.fullmatch(identifier) or not VERSION.fullmatch(version):
+        raise ValueError('invalid package identity')
+    directory = PACKAGES / identifier / version
+    with (directory / 'manifest.json').open('rb') as file:
+        data = file.read(16385)
+    if len(data) > 16384:
+        raise ValueError('package manifest exceeds size limit')
+    raw = json.loads(data)
+    app = metadata(raw)
+    if app['id'] != identifier or app['version'] != version or raw.get('runtime') != 2:
+        raise ValueError('package manifest mismatch')
+    return app
 
 
 async def install(app):

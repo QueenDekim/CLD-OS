@@ -41,6 +41,8 @@ const en: Record<string, string> = {
   'Тип файла': 'File type', 'Сохранить': 'Save',
   'Магазин приложений': 'App Store', 'Медиаплеер': 'Media Player', 'Обновить каталог': 'Refresh Catalog', 'Версия': 'Version',
   'Предложить своё приложение': 'Suggest Your App',
+  'Приложению недоступен выбор файлов': 'This application cannot open the file picker',
+  'Диалог выбора файла уже открыт': 'The file picker is already open',
   'Установлена': 'Installed', 'Воспроизведение аудио и видео в WebGUI': 'Play audio and video in the WebGUI',
   'Магазин приложений недоступен': 'App Store unavailable', 'Магазин приложений не настроен': 'App Store is not configured',
   'Не удалось установить пакет приложения': 'Could not install the application package',

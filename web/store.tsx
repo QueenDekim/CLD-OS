@@ -119,7 +119,7 @@ export function StorePane({ launch, changed }: { launch: (app: InstalledApp) => 
   </Frame>;
 }
 
-type DocumentRequest = { id: string } & ({ action: 'open' } | { action: 'save'; name: string; contents: ArrayBuffer });
+type DocumentRequest = { id: string } & ({ action: 'open'; format?: 'media' } | { action: 'save'; name: string; contents: ArrayBuffer });
 const documentLimit = 4 * 1024 * 1024;
 
 type StoreFrameProps = {
@@ -145,7 +145,6 @@ function StoreFrameAttempt({ instance, appId, url, title, home, visible, playbac
   const [source, setSource] = useState<string>();
   const [documentAccess, setDocumentAccess] = useState(false);
   const [failed, setFailed] = useState('');
-  const [picker, setPicker] = useState(false);
   const [documentRequest, setDocumentRequest] = useState<DocumentRequest>();
   const pendingDocument = useRef<string>();
   const lastFolder = useRef(home);
@@ -162,7 +161,7 @@ function StoreFrameAttempt({ instance, appId, url, title, home, visible, playbac
   const binaryEditor = appId === 'store:binary-editor';
   const doom = appId === 'store:doom';
   const usesForm = ['store:samba-dc', 'store:binary-editor', 'store:internet-radio', 'store:irc-client', 'store:three-four-go'].includes(appId);
-  const editsDocument = documentAccess || editImage || binaryEditor || doom || ['store:notepad', 'store:markdown-editor', 'store:model-viewer'].includes(appId);
+  const mediaDocument = documentRequest?.action === 'open' && documentRequest.format === 'media';
 
   useEffect(() => {
     let active = true;
@@ -183,6 +182,8 @@ function StoreFrameAttempt({ instance, appId, url, title, home, visible, playbac
     }).catch(error => { if (active) setFailed(errorText(error)); });
     return () => { active = false; };
   }, [url, appId, instanceKey]);
+
+  useEffect(() => () => { pendingDocument.current = undefined; }, []);
 
   useEffect(() => {
     if (!source || (loaded && ready)) return;
@@ -267,43 +268,44 @@ function StoreFrameAttempt({ instance, appId, url, title, home, visible, playbac
           }).then(buffer => reply({ id, buffer }, [buffer]), error => reply({ id, error: errorText(error) }));
         }
       }
-      if (visible && appId === 'store:media-player' && event.data?.kind === 'cld:open-media') setPicker(true);
-      if (visible && editsDocument && event.data?.kind === 'cld:document' && !pendingDocument.current) {
-        const { id, action, name, contents } = event.data;
-        if (typeof id === 'string' && /^[\w-]{1,64}$/.test(id)) {
-          if (action === 'open') { pendingDocument.current = id; setDocumentRequest({ id, action }); }
-          if (action === 'save') {
-            if (typeof name !== 'string' || !name.length || name.length > 255 || /[\/\0]/.test(name) || !(contents instanceof ArrayBuffer)) return;
-            if (contents.byteLength > documentLimit) {
-              port.postMessage({ kind: 'cld:document-result', id, error: t('Максимальный размер файла — 4 МиБ') });
-              return;
-            }
-            pendingDocument.current = id;
-            setDocumentRequest({ id, action, name, contents });
-          }
-        }
+      if (event.data?.kind === 'cld:document') {
+        const { id, action, format, name, contents } = event.data;
+        if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id) || id === pendingDocument.current) return;
+        const reject = (error: string) => port.postMessage({ kind: 'cld:document-result', id, error: t(error) });
+        if (!documentAccess || !visible) return reject('Приложению недоступен выбор файлов');
+        if (pendingDocument.current) return reject('Диалог выбора файла уже открыт');
+        let next: DocumentRequest;
+        if (action === 'open' && (format === undefined || format === 'media')) {
+          next = { id, action, format };
+        } else if (action === 'save' && format === undefined && typeof name === 'string' &&
+                   name.length > 0 && name.length <= 255 && !/[\/\0]/.test(name) && contents instanceof ArrayBuffer) {
+          if (contents.byteLength > documentLimit) return reject('Максимальный размер файла — 4 МиБ');
+          next = { id, action, name, contents };
+        } else return reject('Некорректный запрос');
+        pendingDocument.current = id;
+        setDocumentRequest(next);
       }
       const file = current.current.playback;
-      if (file && !file.manual && event.data?.kind === 'cld:media-unsupported' && event.data.url === playerMediaUrl(file.token)) {
+      if (documentAccess && file && !file.manual && event.data?.kind === 'cld:media-unsupported' && event.data.url === playerMediaUrl(file.token)) {
         current.current.onUnsupported(file);
       }
     }
     function sendSettings() {
       const player = ratingId ? { id: ratingId, name: displayName } : ratingId;
-      port.postMessage({ kind: 'cld:settings', language, theme, text, icons, audio,
+      port.postMessage({ kind: 'cld:settings', language, theme, text, icons, audio, documentFormats: documentAccess ? ['media'] : [],
         ...(rankedGame && { player }) });
     }
     port.addEventListener('message', receive);
     port.start();
     sendSettings();
     return () => port.removeEventListener('message', receive);
-  }, [channel, language, theme, text, icons, audio, visible, editsDocument, binaryEditor, appId, rankedGame, ratingId, displayName, t]);
+  }, [channel, language, theme, text, icons, audio, visible, documentAccess, binaryEditor, appId, rankedGame, ratingId, displayName, t]);
 
   useEffect(() => {
-    if (channel && ready && playback) {
+    if (channel && ready && documentAccess && playback) {
       channel.postMessage({ kind: 'cld:file', url: playerMediaUrl(playback.token), name: playback.name, autoplay: true });
     }
-  }, [channel, playback, ready]);
+  }, [channel, playback, ready, documentAccess]);
 
   function finishDocument(data: object, transfers: Transferable[] = []) {
     if (!documentRequest || pendingDocument.current !== documentRequest.id) return;
@@ -327,7 +329,8 @@ function StoreFrameAttempt({ instance, appId, url, title, home, visible, playbac
     {documentRequest && <FilePicker home={home} picker={{ id: documentRequest.id, folder: lastFolder.current,
       title: documentRequest.action === 'save' ? 'Сохранение файла' : 'Открыть файл', save: documentRequest.action === 'save',
       name: documentRequest.action === 'save' ? documentRequest.name : undefined,
-      filters: editImage ? [[t('Изображения'), [[0, '*.png'], [0, '*.jpg'], [0, '*.jpeg'], [0, '*.webp'], [0, '*.bmp'], [0, '*.gif']]]] : undefined,
+      media: mediaDocument,
+      filters: editImage && !mediaDocument ? [[t('Изображения'), [[0, '*.png'], [0, '*.jpg'], [0, '*.jpeg'], [0, '*.webp'], [0, '*.bmp'], [0, '*.gif']]]] : undefined,
       cancel: () => finishDocument({}), choose: async ([path], _, replace) => {
         const separator = path.lastIndexOf('/');
         const name = path.slice(separator + 1);
@@ -335,19 +338,29 @@ function StoreFrameAttempt({ instance, appId, url, title, home, visible, playbac
           if (editImage && !/\.png$/i.test(name)) throw new Error(t('Укажите имя файла с расширением .png'));
           await rpc('files', { action: replace ? 'replace' : 'write', path, content: toBase64(new Uint8Array(documentRequest.contents)) });
           finishDocument(binaryEditor ? { name, path } : { name });
+        } else if (mediaDocument) {
+          const file = await rpc<MediaFile>('media', { action: 'open', path });
+          try {
+            await rpc('media', { action: 'retain', id: file.token });
+            if (pendingDocument.current === documentRequest.id) {
+              onPlayback({ ...file, path, manual: true });
+              finishDocument({ name: file.name, media: { kind: 'cld:file', name: file.name,
+                url: playerMediaUrl(file.token), autoplay: true } });
+              lastFolder.current = path.slice(0, separator) || '/';
+              return;
+            }
+          } catch (error) {
+            void rpc('media', { action: 'release', id: file.token }).catch(() => {});
+            throw error;
+          }
+          void rpc('media', { action: 'release', id: file.token }).catch(() => {});
+          return;
         } else {
           const data = await rpc<string>('files', { action: 'read', path });
           const contents = Uint8Array.from(atob(data), char => char.charCodeAt(0)).buffer;
           finishDocument(binaryEditor ? { name, path, contents } : { name, contents }, [contents]);
         }
         lastFolder.current = path.slice(0, separator) || '/';
-      } }}/>}
-    {picker && <FilePicker home={home} picker={{ id: 'store-media', title: 'Открыть файл', media: true, cancel: () => setPicker(false),
-      choose: async ([path]) => {
-        const file = await rpc<MediaFile>('media', { action: 'open', path });
-        await rpc('media', { action: 'retain', id: file.token });
-        onPlayback({ ...file, path, manual: true });
-        setPicker(false);
       } }}/>}
   </>;
 }

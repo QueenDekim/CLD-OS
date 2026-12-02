@@ -12,6 +12,14 @@ import store_packages as packages
 
 
 class StorePackagesTest(unittest.TestCase):
+    def test_media_handler_requires_document_permission(self):
+        manifest = {'id': 'player', 'name': 'Player', 'description': '', 'version': '1.0.0', 'runtime': 2}
+        for invalid in ({'mediaHandler': True}, {'mediaHandler': 1, 'permissions': ['documents']}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                packages.metadata(manifest | invalid)
+        allowed = manifest | {'permissions': ['documents'], 'mediaHandler': True}
+        self.assertIs(packages.metadata(allowed)['mediaHandler'], True)
+
     def test_author_is_optional_and_profile_links_are_validated(self):
         manifest = {'id': 'calculator', 'name': 'Calculator', 'description': '', 'version': '1.0.7'}
         self.assertNotIn('author', packages.metadata(manifest))
@@ -54,6 +62,9 @@ class StorePackagesTest(unittest.TestCase):
                     with patch.object(packages, 'PACKAGES', root):
                         self.assertTrue(packages.installed(app))
                         self.assertFalse(packages.installed({**app, 'sha256': '0' * 64}))
+                        self.assertNotIn('permissions', packages.read_manifest(app['id'], app['version']))
+                        with self.assertRaises(FileNotFoundError):
+                            packages.read_manifest(app['id'], '2.0.0')
                 else:
                     with self.assertRaises(ValueError):
                         packages.extract(archive, root / ('invalid-' + version + str(len(path))), app)

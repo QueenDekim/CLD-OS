@@ -345,20 +345,44 @@ async def library_records(session):
 
 
 async def installed_apps(session):
-    return [{**packages.metadata(app), 'id': f"store:{identifier}", 'terminal': False, 'store': True,
-             'url': f'/api/store/run/{identifier}'} for identifier, app in (await library_records(session)).items()
+    return [store_app_entry(packages.metadata(app)) for identifier, app in (await library_records(session)).items()
             if identifier not in packages.RETIRED]
+
+
+def store_app_entry(manifest):
+    identifier = manifest['id']
+    return {**manifest, 'id': f'store:{identifier}', 'terminal': False, 'store': True,
+            'url': f'/api/store/run/{identifier}'}
+
+
+def needs_file_permission_update(app):
+    # First releases of the bundled apps to declare the file access they use.
+    first = {'media-player': (1, 2, 8), 'binary-editor': (1, 2, 3), 'doom': (1, 2, 3),
+             'markdown-editor': (1, 1, 3), 'model-viewer': (1, 0, 4), 'notepad': (1, 0, 7), 'paint': (1, 0, 7)}
+    minimum = first.get(app['id'])
+    return minimum is not None and packages.version_key(app) < minimum
 
 
 async def default_media(session, path):
     if not isinstance(path, str) or not path.startswith('/') or not media_type(path):
         return None
-    player = next((app for app in await installed_apps(session) if app['id'] == 'store:media-player'), None)
-    if player:
-        with contextlib.suppress(web.HTTPBadRequest):
+    records = await library_records(session)
+    for app in records.values():
+        if app['id'] in packages.RETIRED:
+            continue
+        # A local manifest can also come from an installation made by an older CLD/OS version.
+        with contextlib.suppress(OSError, ValueError, web.HTTPException):
+            if app.get('mediaHandler') or (app['id'] == 'media-player' and needs_file_permission_update(app)):
+                manifest = await prepare_store_app(session, app)
+            elif app.get('runtime') == 2 and packages.installed(app):
+                manifest = packages.read_manifest(app['id'], app['version'])
+            else:
+                continue
+            if not manifest.get('mediaHandler'):
+                continue
             file = await asyncio.shield(session.call({'operation': 'media', 'action': 'open', 'path': path}))
             share_media(session, file)
-            return {'app': player, 'file': file}
+            return {'app': store_app_entry(manifest), 'file': file}
     return None
 
 
@@ -393,15 +417,9 @@ async def store(request):
     return web.json_response({'available': available, 'installed': await installed_apps(session), 'unavailable': unavailable})
 
 
-async def run_store_app(request):
-    session = await session_for(request)
-    identifier = request.match_info['id']
-    if not packages.APP_ID.fullmatch(identifier) or identifier in packages.RETIRED:
-        raise web.HTTPNotFound(text='Приложение не установлено')
-    app = (await library_records(session)).get(identifier)
-    if not app:
-        raise web.HTTPNotFound(text='Приложение не установлено')
-    needs_update = app.get('runtime') != 2
+async def prepare_store_app(session, app):
+    identifier = app['id']
+    needs_update = app.get('runtime') != 2 or needs_file_permission_update(app)
     if not needs_update and not packages.installed(app):
         try:
             await packages.install(app)
@@ -415,12 +433,27 @@ async def run_store_app(request):
         await asyncio.shield(session.call({'operation': 'library', 'action': 'upgrade',
                                            'from': app['version'], 'app': candidate}))
         app = (await library_records(session)).get(identifier)
-        if not app or app.get('runtime') != 2:
+        if not app or app.get('runtime') != 2 or needs_file_permission_update(app):
             raise web.HTTPConflict(text='Список установленных приложений изменился')
         if not packages.installed(app):
             await packages.install(app)
-    return web.json_response({'entry': f"/store-apps/{identifier}/{app['version']}/index.html",
-                              'permissions': app.get('permissions', [])})
+    try:
+        return packages.read_manifest(identifier, app['version'])
+    except (OSError, ValueError) as error:
+        raise web.HTTPBadGateway(text='Не удалось прочитать манифест приложения') from error
+
+
+async def run_store_app(request):
+    session = await session_for(request)
+    identifier = request.match_info['id']
+    if not packages.APP_ID.fullmatch(identifier) or identifier in packages.RETIRED:
+        raise web.HTTPNotFound(text='Приложение не установлено')
+    app = (await library_records(session)).get(identifier)
+    if not app:
+        raise web.HTTPNotFound(text='Приложение не установлено')
+    manifest = await prepare_store_app(session, app)
+    return web.json_response({'entry': f"/store-apps/{identifier}/{manifest['version']}/index.html",
+                              'permissions': manifest.get('permissions', [])})
 
 
 def app_headers(request, response):
@@ -440,7 +473,9 @@ def app_headers(request, response):
                          f"{packages.STORE.replace('https://', 'wss://', 1)}/v1/three-four-go/",
     }.get(identifier, f"; connect-src {scope}")
     executable = " 'wasm-unsafe-eval'" if identifier == 'doom' else ''
-    media = 'https: blob:' if identifier == 'internet-radio' else f'{origin}/api/store/media/'
+    media = 'https: blob:' if identifier == 'internet-radio' else "'none'"
+    if 'documents' in request.get('store_manifest', {}).get('permissions', []):
+        media = f'{media} {origin}/api/store/media/' if media != "'none'" else f'{origin}/api/store/media/'
     # The nested game document has an opaque ancestor, so its URL cannot be listed in frame-ancestors.
     ancestors = '' if identifier == 'doom' and request.match_info.get('filename') == 'game.html' else f'; frame-ancestors {origin}'
     response.headers['Access-Control-Allow-Origin'] = '*'
@@ -461,6 +496,11 @@ async def store_asset(request):
     path = directory / filename
     if not (directory / '.sha256').is_file() or not path.is_file():
         raise web.HTTPNotFound()
+    if filename.endswith('.html'):
+        try:
+            request['store_manifest'] = packages.read_manifest(identifier, version)
+        except (OSError, ValueError) as error:
+            raise web.HTTPNotFound() from error
     return web.FileResponse(path)
 
 
