@@ -14,14 +14,12 @@ RUN apt-get update \
 
 COPY entrypoint.sh /usr/local/sbin/cld-os-entrypoint
 COPY healthcheck.py /usr/local/lib/cld-os/healthcheck.py
+COPY container-runtime.py /usr/local/lib/cld-os/container-runtime.py
 RUN chmod 0755 /usr/local/sbin/cld-os-entrypoint \
     && install -d -m 0700 /run/secrets
 
-ENV CLD_BIND=0.0.0.0 \
+ENV CLD_CONTAINER=1 \
     CLD_PORT=18443 \
-    CLD_ORIGIN=https://localhost:18443 \
-    CLD_USERNAME=desktop \
-    CLD_ADMIN=1 \
     CLD_PASSWORD_FILE=/run/secrets/cld-os-password
 
 EXPOSE 18443/tcp

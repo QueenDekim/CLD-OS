@@ -10,14 +10,14 @@ import subprocess
 import sys
 import tempfile
 
-from service_config import apply, command, effective, pending, restart, snapshot, stage, status, validate
+from service_config import apply, command, effective, restart, snapshot, stage, status, validate
 
 
-def allow_user(name, admin):
+def allow_user(name, admin, login_group):
     account = pwd.getpwnam(name)
     if not 1000 <= account.pw_uid < 60000 or account.pw_shell.endswith(('/false', 'nologin')):
         raise ValueError('Choose a non-system Linux login account')
-    command('usermod', '-aG', effective()['login_group'], '--', name)
+    command('usermod', '-aG', login_group, '--', name)
     if admin:
         command('usermod', '-aG', 'cld-os-admin', '--', name)
 
@@ -45,7 +45,7 @@ def parser():
     version = Path(__file__).with_name('VERSION')
     root.add_argument('--version', action='version', version=version.read_text().strip() if version.exists() else 'source checkout')
     commands = root.add_subparsers(dest='command', required=True)
-    commands.add_parser('status', help='show systemd service states')
+    commands.add_parser('status', help='show CLD/OS service states')
     commands.add_parser('apply', help='apply staged settings and verify the listener')
     for verb in ('start', 'stop', 'restart'):
         commands.add_parser(verb, help=f'{verb} CLD/OS')
@@ -70,31 +70,49 @@ def parser():
 
 def main():
     args = parser().parse_args()
+    container = Path('/run/cld-os/container.json').is_file()
+    if container and args.command in ('init', 'start', 'stop', 'restart'):
+        raise ValueError('Manage the container lifecycle through Docker')
     if args.command != 'status' and os.geteuid() != 0:
         raise ValueError('Run this command using sudo')
+    if container:
+        from service_admin import exchange
+
+    def settings():
+        return exchange({'action': 'get'}) if container else snapshot()
+
     if args.command == 'status':
-        print(json.dumps(status(), indent=2))
+        print(json.dumps(settings()['services'] if container else status(), indent=2))
     elif args.command == 'config':
         if args.action == 'show':
-            print(json.dumps(snapshot(), indent=2))
+            print(json.dumps(settings(), indent=2))
         elif args.action == 'validate':
-            validate(pending() or effective())
+            config = settings()
+            validate(config['pending'] or config['active'])
             print('Configuration is valid.')
         else:
             updates = {key: value for key, value in vars(args).items() if key not in ('command', 'action') and value is not None}
             if not updates:
                 raise ValueError('Specify at least one setting')
-            stage(updates)
+            if container:
+                exchange({'action': 'stage', 'values': updates})
+            else:
+                stage(updates)
             print('Configuration staged. Apply with sudo cld-os apply.')
     elif args.command == 'apply':
-        apply()
-        print('Configuration applied. Gateway is healthy.')
+        if container:
+            exchange({'action': 'apply'})
+            print('CLD/OS will restart to apply the configuration.')
+        else:
+            apply()
+            print('Configuration applied. Gateway is healthy.')
     elif args.command == 'install-deb':
         install_deb(args.package, args.yes)
     elif args.command in ('allow-user', 'init'):
         if args.command == 'init' and effective()['tls_cert'] == '/etc/cld-os/tls/cert.pem':
             command('/bin/sh', str(Path(__file__).with_name('init-local-tls.sh')))
-        allow_user(args.user, args.admin)
+        active = settings()['active'] if container else effective()
+        allow_user(args.user, args.admin, active['login_group'])
         if args.command == 'init':
             validate(effective())
             command('systemctl', 'enable', '--now', 'cld-os-admin.socket', 'cld-os.service')

@@ -10,7 +10,13 @@ const fields = {
   login_group: 'Группа входа Linux',
 };
 type Configuration = Record<keyof typeof fields, string>;
-type Snapshot = { active: Configuration; pending: Configuration | null; services: Record<string, string> };
+type Snapshot = {
+  active: Configuration;
+  pending: Configuration | null;
+  services: Record<string, string>;
+  readOnly?: (keyof Configuration)[];
+  applyError?: string;
+};
 
 export function ServiceSettings() {
   const { t } = useUi();
@@ -26,6 +32,7 @@ export function ServiceSettings() {
       const result = await rpc<Snapshot>('service-config', { action, values: action === 'stage' ? form : undefined });
       setState(result); setForm(result.pending ?? result.active);
       if (action === 'stage') setNotice('Настройки подготовлены к применению');
+      else if (result.applyError) setNotice(result.applyError);
     } catch (error) { setNotice(errorText(error)); }
     finally { setBusy(false); }
   }
@@ -47,7 +54,8 @@ export function ServiceSettings() {
     </Frame>
     {form && <form className="service-fields" onSubmit={event => { event.preventDefault(); if (changed && !busy) void load('stage'); }}>
       {(Object.keys(fields) as Array<keyof Configuration>).map(name => <label key={name}>{t(fields[name])}
-        <TextInput fullWidth value={form[name]} disabled={busy} onChange={event => setForm({ ...form, [name]: event.target.value })}/>
+        <TextInput fullWidth value={form[name]} disabled={busy || state?.readOnly?.includes(name)}
+          onChange={event => setForm({ ...form, [name]: event.target.value })}/>
       </label>)}
       <Frame className="service-actions">
         <Button type="submit" disabled={busy || !changed}>{t('Подготовить изменения')}</Button>

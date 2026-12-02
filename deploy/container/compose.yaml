@@ -5,18 +5,30 @@ services:
     restart: unless-stopped
     shm_size: 512m
     environment:
-      CLD_USERNAME: ${CLD_USERNAME:-desktop}
+      CLD_USER:
+      CLD_USERNAME:
       CLD_PASSWORD:
-      CLD_ADMIN: ${CLD_ADMIN:-1}
-      CLD_ORIGIN: ${CLD_ORIGIN:-https://localhost:${CLD_HOST_PORT:-18443}}
+      CLD_PASSWORD_FILE:
+      CLD_USER_SUDO:
+      CLD_ADMIN:
+      CLD_ADMIN_USER:
+      CLD_ADMIN_PASSWORD:
+      CLD_ROOT_ACCESS:
+      CLD_ALLOW_ROOT_LOGIN:
+      PUBLIC:
+      PUBLIC_IP:
+      PUBLIC_HTTPS_ADDRESS: ${PUBLIC_HTTPS_ADDRESS:-${CLD_ORIGIN:-https://localhost:${CLD_HOST_PORT:-18443}}}
+      ADDITIONAL_HTTPS_ADDRESS:
       CLD_ADDITIONAL_ORIGINS:
+      CLD_BIND: 0.0.0.0
     ports:
-      - "127.0.0.1:${CLD_HOST_PORT:-18443}:18443"
+      - "${CLD_PUBLISH_IP:-127.0.0.1}:${CLD_HOST_PORT:-18443}:18443"
     volumes:
       - home:/home
       - apps:/var/lib/cld-os/apps
       - profiles:/var/lib/cld-os-profiles
       - tls:/etc/cld-os/tls
+      - config:/var/lib/cld-os-config
     logging:
       driver: json-file
       options:
@@ -32,3 +44,5 @@ volumes:
     name: ${COMPOSE_PROJECT_NAME}-profiles
   tls:
     name: ${COMPOSE_PROJECT_NAME}-tls
+  config:
+    name: ${COMPOSE_PROJECT_NAME}-config

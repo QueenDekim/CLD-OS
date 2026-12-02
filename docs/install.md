@@ -70,10 +70,17 @@ Set the desktop account when creating the container. Both image tags use the sam
 
 | Variable | Value |
 | --- | --- |
-| `CLD_USERNAME` | Linux username inside the container. Defaults to `desktop`. |
-| `CLD_PASSWORD` | Initial password for that account. Set a non-empty, single-line value for a fresh account. |
-| `CLD_ADMIN` | Defaults to `1`, which grants the WebGUI administrator role and password-authenticated `sudo` inside the container. Set `0` for a regular account. |
-| `CLD_HOST_PORT` | Host loopback port. Defaults to `18443`. |
+| `CLD_USER` | Desktop Linux account. Defaults to `cld`. |
+| `CLD_PASSWORD` | Initial desktop password. Defaults to `change_me`. |
+| `CLD_USER_SUDO` | `true` by default. Grants password-authenticated `sudo` and access to CLD/OS administration in WebGUI. |
+| `CLD_ADMIN_USER` | Primary administrator account. Defaults to `root`. A named administrator gets a separate Linux account with `sudo`. |
+| `CLD_ADMIN_PASSWORD` | Initial administrator password. If omitted, CLD/OS generates one in `/var/lib/cld-os-config/admin-password` with root-only file permissions. |
+| `CLD_ROOT_ACCESS` | `false` by default. Set `true` to allow WebGUI sign-in as `root`. |
+| `PUBLIC` | `false` by default. With the Compose launcher, set `true` to publish the WebGUI on a host address. |
+| `PUBLIC_IP` | Address to listen on when `PUBLIC=true`. Defaults to `0.0.0.0`. |
+| `PUBLIC_HTTPS_ADDRESS` | Browser-visible HTTPS origin. Defaults to `https://localhost:18443`. |
+| `ADDITIONAL_HTTPS_ADDRESS` | Additional allowed HTTPS origin. Leave unset for none. Separate multiple origins with spaces. |
+| `CLD_HOST_PORT` | Published port in Compose. Defaults to `18443`. |
 
 Run the following in Bash to start the Xorg image with an administrator account.
 
@@ -96,6 +103,17 @@ Unset `CLD_PASSWORD` when you finish. Set `CLD_IMAGE` to an image tag from [GitH
 
 Docker administrators can read container environment variables. To use a mounted password file, omit `CLD_PASSWORD` and mount the file read-only at `/run/secrets/cld-os-password`. Set `CLD_PASSWORD_FILE` to use a different path inside the container.
 
+Retrieve the generated administrator password with `docker compose -f deploy/container/compose.yaml exec -T desktop cat /var/lib/cld-os-config/admin-password`. To carry an existing desktop account forward, set `CLD_USER` to its current name. The older `CLD_USERNAME`, `CLD_ADMIN`, `CLD_ALLOW_ROOT_LOGIN`, `CLD_ORIGIN`, and `CLD_ADDITIONAL_ORIGINS` variables are still accepted when the corresponding new variable is omitted.
+
+For direct access from another machine, replace the example address with an IP assigned to your Docker host and set the HTTPS origin used by your browser. Set a deployment password before publishing the port.
+
+```sh
+export PUBLIC=true PUBLIC_IP=192.0.2.10 PUBLIC_HTTPS_ADDRESS=https://192.0.2.10:18443
+sh deploy/container/start.sh
+```
+
+The launcher binds the published port to `PUBLIC_IP` on the host. Plain `docker compose up` publishes on loopback by default. For direct `docker run` with bridge networking, set the container's `PUBLIC=true PUBLIC_IP=0.0.0.0` and use `-p HOST_IP:18443:18443` to choose the host address.
+
 Open [https://localhost:18443](https://localhost:18443) (or the chosen host port) and sign in with the configured account. In an administrator's WebGUI terminal, run `sudo apt update` before installing packages with `sudo apt install PACKAGE`. Download a local `.deb` such as Google Chrome from the vendor and install it with `sudo cld-os install-deb ~/Downloads/package.deb`. This lets APT read the package with its sandbox even when the home directory is private. Apps with desktop entries appear in Programs after installation. Opening Programs refreshes the list immediately.
 
 CLD/OS generates a self-signed certificate on first start. To check health using that certificate, copy it from the container. For access from another machine, use an SSH tunnel or the HTTPS proxy setup below.
@@ -109,11 +127,11 @@ docker compose -f deploy/container/compose.yaml logs desktop
 For Nginx Proxy Manager, add the following override to either launch command. Set `CLD_PROXY_NETWORK` if Nginx Proxy Manager uses a Docker network other than `npm-network`.
 
 ```sh
-export CLD_ORIGIN=https://desktop.example.org
+export PUBLIC_HTTPS_ADDRESS=https://desktop.example.org
 docker compose -f deploy/container/compose.yaml -f deploy/container/compose.npm.yaml up -d --wait
 ```
 
-Set the proxy upstream to HTTPS at `cld-os-desktop:18443` (or `<project-name>-desktop:18443`), enable WebSocket forwarding, and configure a browser-trusted certificate for the public hostname. Set `CLD_ADDITIONAL_ORIGINS=https://localhost:18443` if you also use local access.
+Set the proxy upstream to HTTPS at `cld-os-desktop:18443` (or `<project-name>-desktop:18443`), enable WebSocket forwarding, and configure a browser-trusted certificate for the public hostname. Set `ADDITIONAL_HTTPS_ADDRESS=https://localhost:18443` if you also use local access.
 
 To show a host folder as an external drive on the desktop, add a bind mount under `/media` in a Compose override. The desktop account needs access to the source folder. The last path segment becomes the drive name.
 
@@ -127,6 +145,8 @@ services:
 To upgrade, run `docker compose pull` and then `docker compose up -d --wait` using the same Compose files, project name, and account settings. The home volume keeps files, desktop settings, and the account's list of installed WebGUI apps. The apps volume keeps the downloaded WebGUI app packages. The TLS volume keeps the certificate and its key.
 
 A restart keeps the existing Linux password. A replacement container creates the account with the initial password supplied at deployment. If you changed the password in WebGUI, update the deployment variable or mounted file before replacing the container. Debian packages installed with APT are part of the container's writable layer. Include them in a derived image if they need to be present in replacement containers.
+
+Open **CLD/OS Service** to see the running container services and edit the HTTPS origin and TLS settings. Applying changes restarts the CLD/OS processes inside Docker. The configuration volume stores the generated administrator password and applied settings. Set the bind address and port through Docker. The equivalent configuration CLI is available as `sudo cld-os config show`, `sudo cld-os config set`, and `sudo cld-os apply`.
 
 ### Docker permissions
 

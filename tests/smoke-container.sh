@@ -6,13 +6,14 @@ scratch=$(mktemp -d)
 name="cld-smoke-$(basename "$scratch" | tr -cd 'a-zA-Z0-9' | tr 'A-Z' 'a-z')"
 home="$name-home"
 tls="$name-tls"
+config="$name-config"
 account=cldtester
 
 cleanup() {
     status=$?
     if [ "$status" -ne 0 ]; then docker logs "$name" >&2 || true; fi
     docker rm -f "$name" >/dev/null 2>&1 || true
-    docker volume rm "$home" "$tls" >/dev/null 2>&1 || true
+    docker volume rm "$home" "$tls" "$config" >/dev/null 2>&1 || true
     rm -r -- "$scratch"
 }
 trap cleanup EXIT
@@ -24,18 +25,19 @@ start() {
     root_login=$1
     admin=$2
     source=$3
-    set -- --env "CLD_ALLOW_ROOT_LOGIN=$root_login" --env "CLD_USERNAME=$account"
+    set -- --env "CLD_ROOT_ACCESS=$root_login" --env "CLD_USER=$account"
     if [ "$admin" != default ]; then
-        set -- "$@" --env "CLD_ADMIN=$admin"
+        set -- "$@" --env "CLD_USER_SUDO=$admin"
     fi
     if [ "$source" = env ]; then
-        set -- "$@" --env CLD_PASSWORD
+        set -- "$@" --env CLD_PASSWORD --env CLD_ADMIN_PASSWORD --env PUBLIC=true --env PUBLIC_IP=0.0.0.0
     else
-        set -- "$@" --mount "type=bind,source=$scratch/password,target=/run/secrets/cld-os-password,readonly"
+        set -- "$@" --env CLD_ADMIN_USER=cldoperator --mount "type=bind,source=$scratch/password,target=/run/secrets/cld-os-password,readonly"
     fi
-    CLD_PASSWORD=$(cat "$scratch/password") docker run -d --name "$name" \
+    CLD_PASSWORD=$(cat "$scratch/password") CLD_ADMIN_PASSWORD=$(cat "$scratch/password") docker run -d --name "$name" \
         --mount "type=volume,source=$home,target=/home" \
         --mount "type=volume,source=$tls,target=/etc/cld-os/tls" \
+        --mount "type=volume,source=$config,target=/var/lib/cld-os-config" \
         "$@" "$image" >/dev/null
     attempts=0
     until docker exec "$name" /usr/bin/python3 -E /usr/local/lib/cld-os/healthcheck.py; do
@@ -46,7 +48,6 @@ start() {
         fi
         sleep 1
     done
-    printf 'root:%s\n' "$(cat "$scratch/password")" | docker exec -i "$name" /usr/sbin/chpasswd
 }
 
 probe() {
@@ -90,7 +91,7 @@ async def probe(persisted):
     origin = 'https://localhost:18443'
     context = ssl.create_default_context(cafile='/etc/cld-os/tls/cert.pem')
     password = os.environ.get('CLD_PASSWORD') or Path('/run/secrets/cld-os-password').read_text().strip()
-    identity = {'username': os.environ['CLD_USERNAME'], 'password': password}
+    identity = {'username': os.environ['CLD_USER'], 'password': password}
     async with ClientSession(headers={'Origin': origin}, timeout=ClientTimeout(total=20)) as client:
         async def post(path, body, expected=200):
             async with client.post(origin + '/api/' + path, json=body, ssl=context) as response:
@@ -114,6 +115,14 @@ async def probe(persisted):
         if root:
             assert root['username'] == 'root' and root['home'] == '/root' and root['admin']
             await post('logout', {})
+        else:
+            generated_password = Path('/var/lib/cld-os-config/admin-password')
+            assert generated_password.stat().st_mode & 0o777 == 0o600
+            operator = await post('login', {'username': 'cldoperator', 'password': generated_password.read_text().strip()})
+            assert operator['admin']
+            status = await rpc('service-config', action='get')
+            assert status['active']['bind'] == '127.0.0.1' and status['services']['admin socket'] == 'active'
+            await post('logout', {})
         user = await post('login', identity)
         assert user['username'] == identity['username']
         assert user['admin'] is persisted
@@ -122,8 +131,11 @@ async def probe(persisted):
             input=(password + '\n').encode(), capture_output=True, timeout=10)
         if persisted:
             assert sudo.returncode == 0 and sudo.stdout.strip() == b'0', sudo.stderr
+            status = await rpc('service-config', action='get')
+            assert status['active']['bind'] == '0.0.0.0' and status['services']['gateway'] == 'active'
         else:
             assert sudo.returncode != 0 and not sudo.stdout, sudo.stderr
+            await post('rpc', {'operation': 'service-config', 'action': 'get'}, expected=400)
         path = user['home'] + '/container-smoke'
         try:
             if persisted:
@@ -231,4 +243,21 @@ docker rm "$name" >/dev/null
 start 1 default env
 test "$certificate" = "$(docker exec "$name" sha256sum /etc/cld-os/tls/cert.pem)"
 probe persisted
+docker exec "$name" cld-os config set --additional-origins https://cld-smoke.example.org
+docker exec "$name" cld-os apply
+active_origin() {
+    docker exec "$name" python3 -c 'import json; print(json.load(open("/run/cld-os/container.json"))["additional_origins"])'
+}
+tries=0
+until [ "$(active_origin)" = https://cld-smoke.example.org ] && \
+      docker exec "$name" python3 /usr/local/lib/cld-os/healthcheck.py; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 20 ] || exit 1
+    sleep 1
+done
+docker exec "$name" cld-os config show | python3 -c '
+import json, sys
+snapshot = json.load(sys.stdin)
+assert snapshot["pending"] is None and not snapshot["applyError"], snapshot
+'
 echo 'CLD/OS container passed HTTPS, configurable login and sudo, root opt-in, private profiles, streaming, and volume persistence checks.'

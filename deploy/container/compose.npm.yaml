@@ -1,7 +1,7 @@
 services:
   desktop:
     environment:
-      CLD_ORIGIN: ${CLD_ORIGIN:?Set CLD_ORIGIN to your public HTTPS URL}
+      PUBLIC_HTTPS_ADDRESS: ${PUBLIC_HTTPS_ADDRESS:-${CLD_ORIGIN:?Set PUBLIC_HTTPS_ADDRESS to your public HTTPS URL}}
     networks:
       npm:
         aliases:

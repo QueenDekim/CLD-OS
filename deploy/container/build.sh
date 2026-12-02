@@ -30,6 +30,7 @@ directory=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 context=$(mktemp -d)
 trap 'rm -r -- "$context"' EXIT
 trap 'exit 1' HUP INT TERM
-cp -- "$directory/Dockerfile" "$directory/entrypoint.sh" "$directory/healthcheck.py" "$directory/x11-launchers.sh" "$context/"
+cp -- "$directory/Dockerfile" "$directory/entrypoint.sh" "$directory/healthcheck.py" \
+    "$directory/container-runtime.py" "$directory/x11-launchers.sh" "$context/"
 cp -- "$package" "$context/cld-os.deb"
 docker build --platform linux/amd64 --target "$target" --build-arg "CLD_VERSION=$version" --tag "$name:$version$tag_suffix" "$context"
