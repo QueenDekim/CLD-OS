@@ -63,6 +63,9 @@ import { User } from '@react95/icons/User';
 import { Winmine1 } from '@react95/icons/Winmine1';
 import type { InstalledApp } from './api';
 import { useUi } from './preferences';
+// Original icons by lassedtu from Playground 95's 3-4-Go!.
+import racingIcon16 from './three-four-go-16.png';
+import racingIcon32 from './three-four-go-32.png';
 
 const icons = {
   computer: Computer, server: Msnp32ServerIcon, explorer: FolderFile, folder: Folder, folderOpen: FolderOpen,
@@ -80,7 +83,7 @@ const icons = {
   markdown: FileTextSettings, binary: FileFind, mail: Mail, chat: Network2, capture: Netwatch101,
 };
 
-export type IconName = keyof typeof icons;
+export type IconName = keyof typeof icons | 'three-four-go';
 
 const fileTypes: [RegExp, IconName][] = [
   [/\.(mp3|wav|flac|aac|m4a|ogg|oga|opus|aiff|alac|mid)$/i, 'audio'],
@@ -106,7 +109,7 @@ const storeIcons = new Map<string, IconName>([['store:media-player', 'player'], 
   ['store:docker-manager', 'processes'], ['store:qemu-manager', 'computer'], ['store:doom', 'game'],
   ['store:internet-radio', 'radio'], ['store:markdown-editor', 'markdown'], ['store:binary-editor', 'binary'],
   ['store:minesweeper', 'mines'], ['store:model-viewer', 'model'], ['store:function-plotter', 'graph'], ['store:irc-client', 'chat'],
-  ['store:klondike', 'klondike'], ['store:freecell', 'freecell']]);
+  ['store:klondike', 'klondike'], ['store:freecell', 'freecell'], ['store:three-four-go', 'three-four-go']]);
 
 export function applicationIcon(app: Pick<InstalledApp, 'id' | 'terminal' | 'url'>): IconName {
   const storeIcon = storeIcons.get(app.id);
@@ -118,7 +121,8 @@ export function applicationIcon(app: Pick<InstalledApp, 'id' | 'terminal' | 'url
 export function Icon({ name, size = 24, source }: { name: IconName; size?: number; source?: string }) {
   const { preferences } = useUi();
   if (size >= 24) size = Math.round(size * preferences.icons / 100);
-  if (source) return <img src={source} alt="" width={size} height={size} className="desktop-artwork" draggable={false}/>;
+  if (source || name === 'three-four-go') return <img src={source || (size < 21 ? racingIcon16 : racingIcon32)}
+    alt="" width={size} height={size} className="desktop-artwork" draggable={false}/>;
   const Artwork = icons[name];
   return <Artwork width={size} height={size} aria-hidden="true" className="desktop-artwork"/>;
 }

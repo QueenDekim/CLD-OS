@@ -255,12 +255,16 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .monitor-heading > :first-child { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .monitor-heading > :last-child { flex-shrink: 0; }
 .monitor-heading:focus-visible { outline: 1px dotted currentColor; outline-offset: -3px; }
-.monitor-body { display: grid; flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr) auto; gap: 4px; padding: 4px; }
+.monitor-body { display: grid; flex: 1; min-width: 0; min-height: 0;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); gap: 4px; padding: 4px; }
 .monitor-body:has(.monitor-target) { grid-template-rows: minmax(0, 1fr) auto auto; }
 .monitor-chart { width: 100%; display: block; height: 100%; border: 1px inset var(--r95-color-material); }
 .monitor-values { display: flex; justify-content: space-between; gap: 5px; align-items: baseline; font-variant-numeric: tabular-nums; }
-.monitor-values output { font-weight: bold; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.monitor-values span { white-space: nowrap; font-size: .86em; }
+.monitor-values output { min-width: 0; font-weight: bold; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.monitor-probe-status { display: flex; gap: 4px; }
+.monitor-probe-status > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.monitor-probe-status > span + span { flex-shrink: 0; }
+.monitor-values > span { white-space: nowrap; font-size: .86em; }
 .monitor-target { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; align-items: center; }
 .monitor-target input, .disk-target select { min-width: 0; width: 100%; }
 .disk-target { grid-template-columns: minmax(0, 1fr); }

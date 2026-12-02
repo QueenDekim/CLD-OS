@@ -281,11 +281,17 @@ function ProbeWidget({ kind, endpoint, update }: { kind: 'http' | 'icmp'; endpoi
   }, [kind, endpoint]);
   const ceiling = Math.max(20, Math.ceil(Math.max(0, ...data.map(value => value ?? 0)) / 20) * 20);
   const status = error ? t(error) : !result ? '—' : result.missing ? t('Не установлен пакет') + ' ' + result.missing
-    : [t(result.ok ? 'Доступен' : 'Недоступен'), result.status, result.milliseconds == null ? null : result.milliseconds + ' ms']
-        .filter(Boolean).join(' · ');
+    : t(result.ok ? 'Доступен' : 'Недоступен');
+  const metrics = error || result?.missing ? '' : [result?.status, result?.milliseconds == null ? null : result.milliseconds + ' ms']
+    .filter(value => value != null).join(' · ');
   return <>
     <Chart data={data} color={colors[kind]} limit={ceiling} label={t('График задержки')}/>
-    <Frame className="monitor-values"><output title={status}>{status}</output><span>{ceiling} ms</span></Frame>
+    <Frame className="monitor-values">
+      <output className="monitor-probe-status" title={[status, metrics].filter(Boolean).join(' · ')}>
+        <span>{status}</span>{metrics && <span>{metrics}</span>}
+      </output>
+      <span>{ceiling} ms</span>
+    </Frame>
     <form className="monitor-target" noValidate onSubmit={event => {
       event.preventDefault();
       const target = draft.trim();
