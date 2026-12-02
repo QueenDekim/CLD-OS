@@ -401,7 +401,13 @@ async def run_store_app(request):
     app = (await library_records(session)).get(identifier)
     if not app:
         raise web.HTTPNotFound(text='Приложение не установлено')
-    if app.get('runtime') != 2:
+    needs_update = app.get('runtime') != 2
+    if not needs_update and not packages.installed(app):
+        try:
+            await packages.install(app)
+        except packages.PackageMissing:
+            needs_update = True
+    if needs_update:
         candidate = await packages.migration(app)
         if not candidate:
             raise web.HTTPConflict(text='Для этого приложения пока нет установочного пакета')
@@ -411,9 +417,10 @@ async def run_store_app(request):
         app = (await library_records(session)).get(identifier)
         if not app or app.get('runtime') != 2:
             raise web.HTTPConflict(text='Список установленных приложений изменился')
-    if not packages.installed(app):
-        await packages.install(app)
-    return web.json_response({'entry': f"/store-apps/{identifier}/{app['version']}/index.html"})
+        if not packages.installed(app):
+            await packages.install(app)
+    return web.json_response({'entry': f"/store-apps/{identifier}/{app['version']}/index.html",
+                              'permissions': app.get('permissions', [])})
 
 
 def app_headers(request, response):

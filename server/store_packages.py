@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
 from zipfile import BadZipFile, ZipFile
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
@@ -24,6 +25,10 @@ PACKAGES = Path(os.getenv('CLD_APP_PACKAGES', '/var/lib/cld-os/apps'))
 INSTALL_SLOTS = asyncio.Semaphore(3)
 
 
+class PackageMissing(web.HTTPNotFound):
+    pass
+
+
 def metadata(raw):
     if not isinstance(raw, dict):
         raise ValueError('invalid app')
@@ -31,7 +36,26 @@ def metadata(raw):
     if not (all(isinstance(value, str) for value in (identifier, version, name, description)) and
             APP_ID.fullmatch(identifier) and VERSION.fullmatch(version) and 0 < len(name) <= 100 and len(description) <= 500):
         raise ValueError('invalid app metadata')
-    return {'id': identifier, 'version': version, 'name': name, 'description': description}
+    app = {'id': identifier, 'version': version, 'name': name, 'description': description}
+    if 'author' in raw:
+        author = raw['author']
+        if not isinstance(author, dict):
+            raise ValueError('invalid author')
+        label, url = author.get('name'), author.get('url')
+        if (not isinstance(label, str) or not label.strip() or len(label) > 100 or any(ord(char) < 32 for char in label)
+                or not isinstance(url, str) or not url.startswith('https://') or len(url) > 512
+                or '\\' in url or any(char.isspace() or ord(char) < 32 for char in url)):
+            raise ValueError('invalid author profile')
+        parsed = urlsplit(url)
+        if (not parsed.hostname or parsed.username is not None or parsed.password is not None
+                or parsed.path in ('', '/') or parsed.query or parsed.fragment or parsed.port == 0):
+            raise ValueError('invalid author profile')
+        app['author'] = {'name': label, 'url': url}
+    if 'permissions' in raw:
+        if raw['permissions'] not in ([], ['documents']):
+            raise ValueError('invalid app permissions')
+        app['permissions'] = raw['permissions']
+    return app
 
 
 def release(raw):
@@ -146,6 +170,8 @@ async def install(app):
                 total = 0
                 async with ClientSession(timeout=ClientTimeout(total=120, sock_read=15)) as client:
                     async with client.get(endpoint, allow_redirects=False) as response:
+                        if response.status == 404:
+                            raise PackageMissing(text='Версия приложения удалена из магазина')
                         if response.status != 200 or response.content_length not in (None, app['bytes']):
                             raise ValueError('unexpected package response')
                         with archive.open('wb') as target:

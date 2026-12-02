@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button, Frame } from './design';
 import { errorText, request, rpc, toBase64 } from './api';
-import type { InstalledApp } from './api';
+import type { AppAuthor, InstalledApp } from './api';
 import { FilePicker } from './explorer';
 import { Icon, applicationIcon } from './icons';
 import { useUi } from './preferences';
@@ -9,7 +9,7 @@ import { useAudioLevel } from './audio-level';
 import { useApplicationState } from './workspace-state';
 import { AppLoading } from './app-loading';
 
-type Release = { id: string; name: string; description: string; version: string };
+type Release = { id: string; name: string; description: string; version: string; author?: AppAuthor };
 type Catalog = { available: Release[]; installed: InstalledApp[]; unavailable: boolean };
 const adminSections: Record<string, string> = {
   'store:samba-dc': 'samba', 'store:firewall-manager': 'firewall', 'store:mail-server': 'mail',
@@ -47,6 +47,13 @@ const newer = (candidate: string, current: string) => {
   const comparison = candidate.split('.').map((part, index) => Number(part) - old[index]);
   return (comparison.find(value => value !== 0) ?? 0) > 0;
 };
+
+function AuthorLink({ author }: { author?: AppAuthor }) {
+  const { t } = useUi();
+  return author && <small className="store-author">{t('Автор')}: <a href={author.url} target="_blank" rel="noopener noreferrer">
+    {author.name}
+  </a></small>;
+}
 
 export function StorePane({ launch, changed }: { launch: (app: InstalledApp) => void; changed: () => void }) {
   const { t } = useUi();
@@ -88,7 +95,7 @@ export function StorePane({ launch, changed }: { launch: (app: InstalledApp) => 
         return <Frame className="store-release" key={release.id}>
           <Icon name={applicationIcon({ id: `store:${release.id}`, terminal: false, url: '/' })} size={32}/>
           <div><strong>{t(release.name)}</strong><div>{t(release.description)}</div><small>{t('Версия')} {release.version}
-            {installed && ` · ${t('Установлена')} ${installed.version}`}</small></div>
+            {installed && ` · ${t('Установлена')} ${installed.version}`}</small><AuthorLink author={release.author ?? installed?.author}/></div>
           <Frame className="store-actions">
             {(!installed || update) && <Button disabled={busy} onClick={() => void modify('install', release.id, release.version)}>
               {t(installed ? 'Обновить' : 'Установить')}</Button>}
@@ -97,7 +104,8 @@ export function StorePane({ launch, changed }: { launch: (app: InstalledApp) => 
           </Frame>
         </Frame>;
       })}
-      {delisted.map(app => <Frame className="store-release" key={app.id}><Icon name={applicationIcon(app)} size={32}/><strong>{t(app.name)}</strong>
+      {delisted.map(app => <Frame className="store-release" key={app.id}><Icon name={applicationIcon(app)} size={32}/>
+        <div><strong>{t(app.name)}</strong><AuthorLink author={app.author}/></div>
         <Frame className="store-actions"><Button onClick={() => launch(app)}>{t('Открыть')}</Button>
           <Button disabled={busy} onClick={() => void modify('remove', app.id.slice(6))}>{t('Удалить')}</Button></Frame></Frame>)}
     </Frame>
@@ -129,6 +137,7 @@ function StoreFrameAttempt({ instance, appId, url, title, home, visible, playbac
   const [instanceKey] = useState(() => crypto.randomUUID());
   const [channel, setChannel] = useState<MessagePort>();
   const [source, setSource] = useState<string>();
+  const [documentAccess, setDocumentAccess] = useState(false);
   const [failed, setFailed] = useState('');
   const [picker, setPicker] = useState(false);
   const [documentRequest, setDocumentRequest] = useState<DocumentRequest>();
@@ -147,12 +156,12 @@ function StoreFrameAttempt({ instance, appId, url, title, home, visible, playbac
   const binaryEditor = appId === 'store:binary-editor';
   const doom = appId === 'store:doom';
   const usesForm = ['store:samba-dc', 'store:binary-editor', 'store:internet-radio', 'store:irc-client'].includes(appId);
-  const editsDocument = editImage || binaryEditor || doom || ['store:notepad', 'store:markdown-editor', 'store:model-viewer'].includes(appId);
+  const editsDocument = documentAccess || editImage || binaryEditor || doom || ['store:notepad', 'store:markdown-editor', 'store:model-viewer'].includes(appId);
 
   useEffect(() => {
     let active = true;
     const slug = appId.slice(6);
-    void request<{ entry: string }>(url).then(({ entry }) => {
+    void request<{ entry: string; permissions?: string[] }>(url).then(({ entry, permissions }) => {
       const entryUrl = new URL(entry, location.origin);
       const path = entryUrl.pathname.split('/');
       const localEntry = path.length === 5 || (path.length === 6 && /^[A-Za-z0-9_-]{43}$/.test(path[4]));
@@ -161,7 +170,10 @@ function StoreFrameAttempt({ instance, appId, url, title, home, visible, playbac
         throw new Error('Не удалось открыть приложение');
       entryUrl.searchParams.set('shell', location.origin);
       entryUrl.hash = instanceKey;
-      if (active) setSource(entryUrl.href);
+      if (active) {
+        setDocumentAccess(permissions?.includes('documents') === true);
+        setSource(entryUrl.href);
+      }
     }).catch(error => { if (active) setFailed(errorText(error)); });
     return () => { active = false; };
   }, [url, appId, instanceKey]);

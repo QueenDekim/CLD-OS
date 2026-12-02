@@ -90,6 +90,7 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .store-catalog { padding: 5px; }
 .store-release { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 10px; padding: 9px; border-bottom: 1px solid #999; }
 .store-release small { display: block; margin-top: 4px; }
+.store-author a { color: inherit; text-decoration: underline; }
 .store-actions { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .dialog-form { display: grid; gap: 12px; }
 .dialog-form label { display: grid; gap: 5px; }

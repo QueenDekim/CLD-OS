@@ -1,7 +1,8 @@
 export type AccountProfile = { displayName: string; avatar: string | null; customAvatar: boolean };
 export type Identity = { username: string; home: string; host: string; workspace: string; os?: string; admin?: boolean } & AccountProfile;
+export type AppAuthor = { name: string; url: string };
 export type InstalledApp = { id: string; name: string; description: string; terminal: boolean; url?: string; icon?: string; wmClass?: string;
-  store?: boolean; version?: string; categories?: string[] };
+  store?: boolean; version?: string; categories?: string[]; author?: AppAuthor };
 export type NativeSize = { width: number; height: number };
 export type NativeWindow = NativeSize & {
   id: number; title: string; x: number; y: number; resizable: boolean;

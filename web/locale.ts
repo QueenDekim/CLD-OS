@@ -17,7 +17,7 @@ const en: Record<string, string> = {
   'GPU-ускорение стриминга': 'GPU acceleration for streaming',
   'Захватить мышь': 'Capture mouse', 'Освободить мышь: Ctrl+Alt+M': 'Release mouse: Ctrl+Alt+M',
   'Браузер не разрешил захват мыши': 'The browser did not allow mouse capture',
-  'Повторить через XWayland': 'Retry with XWayland',
+  'Повторить через XWayland': 'Retry with XWayland', 'Автор': 'Author',
   'Повтор запуска через XWayland недоступен': 'This launch cannot be retried with XWayland',
   'Предыдущий запуск ещё завершается': 'The previous launch is still shutting down',
   'Закрыть уведомление': 'Dismiss notification', 'Обновить': 'Refresh', 'Загрузка…': 'Loading…', 'Готово': 'Done',

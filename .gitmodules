@@ -1,0 +1,3 @@
+[submodule "web-apps-sdk"]
+	path = web-apps-sdk
+	url = https://github.com/QueenDekim/CLD-OS-web-apps-SDK.git
