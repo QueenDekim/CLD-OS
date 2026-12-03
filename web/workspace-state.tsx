@@ -119,17 +119,23 @@ export function useApplicationState(iframe: RefObject<HTMLIFrameElement>, origin
   return restoring;
 }
 
-export function WebSessionFrame({ url, title, instance, allowPointerLock = false, onLoad }: {
-  url: string; title: string; instance: string; allowPointerLock?: boolean; onLoad?: () => void;
+export function WebSessionFrame({ url, title, instance, active, maximized, allowPointerLock = false, onLoad }: {
+  url: string; title: string; instance: string; active: boolean; maximized: boolean;
+  allowPointerLock?: boolean; onLoad?: () => void;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
+  const [loadedUrl, setLoadedUrl] = useState<string>();
   const origin = new URL(url).origin;
   useApplicationState(frame, origin, instance);
+  useLayoutEffect(() => {
+    if (active && loadedUrl === url && document.hasFocus()) frame.current?.focus({ preventScroll: true });
+  }, [active, maximized, loadedUrl, url]);
   return <iframe ref={frame} className="web-app fill" src={url} title={title}
     sandbox={'allow-scripts allow-forms allow-same-origin allow-downloads' + (allowPointerLock ? ' allow-pointer-lock' : '')}
     allow={allowPointerLock ? 'fullscreen' : undefined} referrerPolicy="no-referrer"
     onLoad={() => {
       frame.current?.contentWindow?.postMessage({ kind: 'cld:workspace-ready', version: 1 }, origin);
+      setLoadedUrl(url);
       onLoad?.();
     }}/>;
 }

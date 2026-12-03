@@ -125,6 +125,7 @@ const documentLimit = 4 * 1024 * 1024;
 type StoreFrameProps = {
   instance: string;
   appId: string; url: string; title: string; home: string; visible: boolean; playback?: DefaultPlayback;
+  active: boolean; maximized: boolean;
   displayName: string;
   onPlayback: (file: DefaultPlayback) => void;
   onUnsupported: (playback: DefaultPlayback) => void;
@@ -135,7 +136,7 @@ export function StoreFrame(props: StoreFrameProps) {
   return <StoreFrameAttempt key={attempt} {...props} onRetry={() => setAttempt(value => value + 1)}/>;
 }
 
-function StoreFrameAttempt({ instance, appId, url, title, home, visible, playback, displayName,
+function StoreFrameAttempt({ instance, appId, url, title, home, visible, active: foreground, maximized, playback, displayName,
   onPlayback, onUnsupported, onRetry }: StoreFrameProps & { onRetry: () => void }) {
   const { preferences, t } = useUi();
   const audio = useAudioLevel();
@@ -323,7 +324,8 @@ function StoreFrameAttempt({ instance, appId, url, title, home, visible, playbac
   }
 
   if (webUrl && !failed) return <Frame className="store-app-viewport fill">
-    <WebSessionFrame instance={instance} title={title} url={webUrl} allowPointerLock onLoad={() => setLoaded(true)}/>
+    <WebSessionFrame instance={instance} title={title} url={webUrl} active={foreground} maximized={maximized}
+      allowPointerLock onLoad={() => setLoaded(true)}/>
     {!loaded && <Frame className="store-app-loading"><AppLoading message="Загрузка…"/></Frame>}
   </Frame>;
 
