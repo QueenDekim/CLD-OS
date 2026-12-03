@@ -730,7 +730,7 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
       shortcut.kind === 'web' ? apps.find(app => app.url === shortcut.target) : undefined;
     const label = app?.name ?? shortcut.label;
     const icon = shortcut.kind === 'web' ? 'network' : shortcut.kind !== 'program'
-      ? fileIcon(shortcut.target, shortcut.kind === 'folder') : applicationIcon(app ?? { id: shortcut.target, terminal: false });
+      ? fileIcon(shortcut.target, shortcut.kind === 'folder') : app ? applicationIcon(app) : 'application';
     return { id, label, artwork: app?.icon, icon,
       pin: app ? { kind: 'program' as const, label: app.name, target: app.id } : undefined,
       open: () => void openShortcut(shortcut), context: (x: number, y: number) => setContext({ x, y, title: label, commands: [

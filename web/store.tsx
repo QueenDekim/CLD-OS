@@ -99,7 +99,7 @@ export function StorePane({ launch, changed }: { launch: (app: InstalledApp) => 
         const installed = catalog?.installed.find(app => app.id === `store:${release.id}`);
         const update = installed?.version && newer(release.version, installed.version);
         return <Frame className="store-release" key={release.id}>
-          <Icon name={applicationIcon({ id: `store:${release.id}`, terminal: false, url: '/' })} source={release.icon ?? installed?.icon} size={32}/>
+          <Icon name="web" source={release.icon ?? installed?.icon} size={32}/>
           <div><strong>{t(release.name)}</strong><div>{t(release.description)}</div><small>{t('Версия')} {release.version}
             {installed && ` · ${t('Установлена')} ${installed.version}`}</small><AuthorLink author={release.author ?? installed?.author}/></div>
           <Frame className="store-actions">
