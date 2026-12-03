@@ -14,13 +14,31 @@ import store_packages as packages
 class StorePackagesTest(unittest.TestCase):
     def test_external_shortcut_metadata(self):
         manifest = {'id': 'shortcut', 'name': 'Shortcut', 'description': '', 'version': '1.0.0', 'runtime': 2,
-                    'webUrl': 'https://example.org/game/', 'icon': 'data:image/png;base64,iVBORw0KGgo='}
+                    'webUrl': 'https://example.org/game/', 'icon': 'icons/favicon.png'}
         self.assertEqual(packages.metadata(manifest)['webUrl'], manifest['webUrl'])
         self.assertEqual(packages.metadata(manifest)['icon'], manifest['icon'])
         for invalid in ({'permissions': ['documents']}, {'webUrl': 'https://user@example.org/'},
-                        {'webUrl': 'javascript:alert(0)'}, {'icon': 'data:image/svg+xml,<svg/>'}):
+                        {'webUrl': 'javascript:alert(0)'}, {'icon': 'data:image/svg+xml,<svg/>'}, {'icon': '../favicon.png'}):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 packages.metadata(manifest | invalid)
+
+    def test_extract_requires_the_declared_icon_asset(self):
+        manifest = {'id': 'example', 'name': 'Example', 'description': '', 'version': '1.0.0', 'runtime': 2,
+                    'icon': 'Winmine1'}
+        app = {**manifest, 'sha256': '0' * 64}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive = root / 'package.zip'
+            with ZipFile(archive, 'w') as bundle:
+                bundle.writestr('index.html', '<title>Example</title>')
+                bundle.writestr('manifest.json', json.dumps(manifest))
+            with self.assertRaises(FileNotFoundError):
+                packages.extract(archive, root / 'missing', app)
+            with ZipFile(archive, 'a') as bundle:
+                bundle.writestr('react95-icons/Winmine1.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>')
+            package = root / 'example' / '1.0.0'
+            packages.extract(archive, package, app)
+            self.assertTrue((package / 'react95-icons/Winmine1.svg').is_file())
 
     def test_media_handler_requires_document_permission(self):
         manifest = {'id': 'player', 'name': 'Player', 'description': '', 'version': '1.0.0', 'runtime': 2}

@@ -96,6 +96,8 @@ async def headers(request, response):
     if request.path.startswith('/store-apps/'):
         app_headers(request, response)
         return
+    if 'Content-Security-Policy' in response.headers:
+        return
     response.headers['Content-Security-Policy'] = (
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: blob:; connect-src 'self' " + ' '.join(
@@ -351,8 +353,32 @@ async def installed_apps(session):
 
 def store_app_entry(manifest):
     identifier = manifest['id']
-    return {**manifest, 'id': f'store:{identifier}', 'terminal': False, 'store': True,
+    return {**store_display_metadata(manifest), 'id': f'store:{identifier}', 'terminal': False, 'store': True,
             'url': f'/api/store/run/{identifier}'}
+
+
+def store_display_metadata(manifest):
+    if manifest.get('icon') and not manifest['icon'].startswith('data:'):
+        return {**manifest, 'icon': f"/api/store/icon/{manifest['id']}/{manifest['version']}"}
+    return manifest
+
+
+async def store_icon(request):
+    await session_for(request)
+    identifier, version = request.match_info['id'], request.match_info['version']
+    if (not packages.APP_ID.fullmatch(identifier) or identifier in packages.RETIRED
+            or not packages.VERSION.fullmatch(version)):
+        raise web.HTTPNotFound()
+    try:
+        content_type, data = await packages.load_icon(identifier, version)
+    except (FileNotFoundError, ValueError):
+        raise web.HTTPNotFound() from None
+    except (ClientError, TimeoutError, OSError):
+        raise web.HTTPBadGateway() from None
+    return web.Response(body=data, content_type=content_type, headers={
+        'Cache-Control': 'private, max-age=31536000, immutable',
+        'Content-Security-Policy': "sandbox; default-src 'none'; frame-ancestors 'none'",
+    })
 
 
 def needs_file_permission_update(app):
@@ -409,7 +435,7 @@ async def store(request):
             raise web.HTTPBadRequest(text='Некорректная операция магазина')
         return web.json_response(await installed_apps(session))
     try:
-        available = [packages.metadata(app) for app in await packages.catalog()]
+        available = [store_display_metadata(packages.metadata(app)) for app in await packages.catalog()]
         unavailable = False
     except web.HTTPBadGateway:
         available = []
@@ -1105,6 +1131,7 @@ if __name__ == '__main__':
                     web.post('/api/upload/{identifier}', upload_chunk),
                     web.get('/api/font/{identifier}', font), web.get('/api/media/{identifier}', media),
                     web.get('/api/store', store), web.post('/api/store', store),
+                    web.get('/api/store/icon/{id}/{version}', store_icon),
                     web.get('/api/store/run/{id}', run_store_app), web.get('/api/store/media/{identifier}', media),
                     web.get('/store-apps/{id}/{version}/{filename:.+}', store_asset),
                     web.get('/api/stream/{kind}/{identifier}', stream), web.static('/assets', DIST / 'assets')])

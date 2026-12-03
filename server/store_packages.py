@@ -18,6 +18,10 @@ STORE = 'https://cld-store.dekimdev.ru'
 APP_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,62}')
 VERSION = re.compile(r'[0-9]{1,6}(?:\.[0-9]{1,6}){2}')
 PNG_ICON = re.compile(r'data:image/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}')
+ICON_NAME = re.compile(r'[A-Z][A-Za-z0-9]{0,63}')
+ICON_PATH = re.compile(r'(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.png')
+ICON_LIMIT = 128 * 1024
+ICON_SIGNATURES = {'image/png': b'\x89PNG\r\n\x1a\n', 'image/svg+xml': b'<svg '}
 RETIRED = {'host-administration', 'web-shortcuts', 'card-games'}
 MAX_ARCHIVE = 128 * 1024 * 1024
 MAX_EXPANDED = 256 * 1024 * 1024
@@ -28,6 +32,20 @@ INSTALL_SLOTS = asyncio.Semaphore(3)
 
 class PackageMissing(web.HTTPNotFound):
     pass
+
+
+def icon_asset(value):
+    if isinstance(value, str) and len(value) <= 255:
+        if ICON_NAME.fullmatch(value):
+            return f'react95-icons/{value}.svg', 'image/svg+xml'
+        if ICON_PATH.fullmatch(value):
+            return value, 'image/png'
+    raise ValueError('invalid app icon')
+
+
+def validate_icon(data, content_type):
+    if len(data) > ICON_LIMIT or not data.startswith(ICON_SIGNATURES[content_type]):
+        raise ValueError('invalid icon asset')
 
 
 def metadata(raw):
@@ -62,8 +80,9 @@ def metadata(raw):
         app['mediaHandler'] = True
     if 'icon' in raw:
         icon = raw['icon']
-        if not isinstance(icon, str) or len(icon) > 16000 or not PNG_ICON.fullmatch(icon):
-            raise ValueError('invalid PNG app icon')
+        # Already installed releases can still carry the previous inline icon format.
+        if not (isinstance(icon, str) and len(icon) <= 16000 and PNG_ICON.fullmatch(icon)):
+            icon_asset(icon)
         app['icon'] = icon
     if 'webUrl' in raw:
         url = raw['webUrl']
@@ -90,19 +109,23 @@ def version_key(app):
     return tuple(map(int, app['version'].split('.')))
 
 
-async def read_json(response, limit):
+async def read_limited(response, limit):
     chunks = bytearray()
     async for part in response.content.iter_chunked(32768):
         chunks.extend(part)
         if len(chunks) > limit:
             raise ValueError('store response exceeds limit')
-    return json.loads(chunks)
+    return bytes(chunks)
+
+
+async def read_json(response, limit):
+    return json.loads(await read_limited(response, limit))
 
 
 async def catalog():
     try:
         async with ClientSession(timeout=ClientTimeout(total=7)) as client:
-            async with client.get(f'{STORE}/v1/apps', allow_redirects=False) as response:
+            async with client.get(f'{STORE}/v1/apps', params={'icons': 'assets'}, allow_redirects=False) as response:
                 response.raise_for_status()
                 if response.status != 200:
                     raise ValueError('unexpected catalog response')
@@ -116,10 +139,10 @@ async def catalog():
 
 async def migration(app):
     identifier, current = app['id'], app['version']
-    endpoint = f'{STORE}/v1/apps/{identifier}/updates?version={current}'
+    endpoint = f'{STORE}/v1/apps/{identifier}/updates'
     try:
         async with ClientSession(timeout=ClientTimeout(total=7)) as client:
-            async with client.get(endpoint, allow_redirects=False) as response:
+            async with client.get(endpoint, params={'version': current, 'icons': 'assets'}, allow_redirects=False) as response:
                 if response.status == 404:
                     return None
                 if response.status != 200:
@@ -162,6 +185,10 @@ def extract(archive, destination, app):
         installed = json.loads(manifest.read_text(encoding='utf-8'))
         if metadata(installed) != metadata(app) or installed.get('runtime') != app['runtime']:
             raise ValueError('package manifest mismatch')
+        if (icon := installed.get('icon')) and not icon.startswith('data:'):
+            file, content_type = icon_asset(icon)
+            with (destination / file).open('rb') as handle:
+                validate_icon(handle.read(ICON_LIMIT + 1), content_type)
         (destination / '.sha256').write_text(app['sha256'], encoding='ascii')
 
 
@@ -186,6 +213,27 @@ def read_manifest(identifier, version):
     if app['id'] != identifier or app['version'] != version or raw.get('runtime') != 2:
         raise ValueError('package manifest mismatch')
     return app
+
+
+async def load_icon(identifier, version):
+    directory = PACKAGES / identifier / version
+    if (directory / '.sha256').is_file():
+        manifest = read_manifest(identifier, version)
+        file, content_type = icon_asset(manifest.get('icon'))
+        with (directory / file).open('rb') as handle:
+            data = handle.read(ICON_LIMIT + 1)
+    else:
+        url = f'{STORE}/v1/apps/{identifier}/versions/{version}/icon'
+        async with ClientSession(timeout=ClientTimeout(total=7)) as client:
+            async with client.get(url, allow_redirects=False) as response:
+                if response.status == 404:
+                    raise FileNotFoundError
+                content_type = response.content_type
+                if response.status != 200 or content_type not in ICON_SIGNATURES:
+                    raise ValueError('unexpected icon response')
+                data = await read_limited(response, ICON_LIMIT)
+    validate_icon(data, content_type)
+    return content_type, data
 
 
 async def install(app):

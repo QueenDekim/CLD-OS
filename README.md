@@ -114,6 +114,8 @@ The tray volume controls native audio and the store's Media Player and Internet 
 
 The Store displays the author profile declared in each app manifest. The Web Apps SDK includes tools to scaffold, build, and package apps, plus the source of the public catalog apps. After cloning CLD/OS, run `git submodule update --init --recursive` to fetch the SDK into `store/web-apps-sdk`. Submit new apps and version updates to the SDK repository. The Store publishes packages from its main branch. [CLD/OS Web Apps SDK](https://github.com/QueenDekim/CLD-OS-web-apps-SDK)
 
+An app manifest can name a React95 icon or point to a PNG in the package. The Store shows a preview before installation. Installed apps load their icons from the host's local package cache.
+
 Use **Suggest Your App** in the Store toolbar to open the SDK repository.
 
 The Store also includes 3-4-Go!, a kart racer by [lassedtu](https://github.com/lassedtu). The CLD/OS edition offers four tracks, time trials, races against computer drivers, and keyboard and touch controls. Online lobbies and global time records use the Store's race service and require CLD/OS 1.15.1 or later. [3-4-Go! documentation and credits](https://github.com/QueenDekim/CLD-OS-web-apps-SDK/tree/main/apps/three-four-go)
