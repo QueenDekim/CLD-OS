@@ -4,6 +4,9 @@ import { translate } from './locale';
 import { darkTheme } from './theme';
 
 export type StreamQuality = { fps: number; depth: number; bitrate: number; adaptive: boolean };
+export const screensaverNames = { off: 'Отключена', stars: 'Звёздное поле', pipes: 'Трубы', marquee: 'Бегущая строка', blank: 'Чёрный экран' } as const;
+export type ScreensaverKind = keyof typeof screensaverNames;
+export type ScreensaverSettings = { kind: ScreensaverKind; minutes: number; lock: boolean; text: string };
 export const minimumStreamBitrate = (adaptive: boolean) => adaptive ? 1000 : 256;
 
 function normalizeStreamQuality(quality: StreamQuality): StreamQuality {
@@ -17,6 +20,7 @@ export type Preferences = {
   streamQuality: StreamQuality;
   taskbarIconsOnly: boolean;
   taskbarHeight: number | null;
+  screensaver: ScreensaverSettings;
   widgets: { cpu: boolean; memory: boolean; disk: boolean; http: boolean; icmp: boolean };
   probes: { http: string; icmp: string };
 };
@@ -25,6 +29,7 @@ export const defaults: Preferences = {
   language: 'ru', theme: 'light', text: 100, icons: 100, wallpaper: 'default', picture: '', explorer: 'icons', streamDebug: false,
   streamQuality: { fps: 30, depth: 24, bitrate: 6000, adaptive: false },
   taskbarIconsOnly: false, taskbarHeight: null,
+  screensaver: { kind: 'off', minutes: 5, lock: true, text: 'CLD/OS' },
   widgets: { cpu: false, memory: false, disk: false, http: false, icmp: false },
   probes: { http: '', icmp: '' },
 };
@@ -39,6 +44,12 @@ function read(key: string): Preferences {
       probes: { ...defaults.probes, ...(typeof saved.probeTarget === 'string'
         ? { [saved.probeType === 'icmp' ? 'icmp' : 'http']: saved.probeTarget } : {}), ...saved.probes },
       streamQuality: normalizeStreamQuality({ ...defaults.streamQuality, ...saved.streamQuality }),
+      screensaver: {
+        kind: Object.hasOwn(screensaverNames, saved.screensaver?.kind) ? saved.screensaver.kind : 'off',
+        minutes: Math.max(1, Math.min(120, Math.round(Number(saved.screensaver?.minutes)) || defaults.screensaver.minutes)),
+        lock: saved.screensaver?.lock !== false,
+        text: typeof saved.screensaver?.text === 'string' ? saved.screensaver.text.slice(0, 80) : defaults.screensaver.text,
+      },
       taskbarIconsOnly: saved.taskbarIconsOnly === true,
       taskbarHeight: typeof saved.taskbarHeight === 'number' && Number.isFinite(saved.taskbarHeight)
         ? Math.max(28, Math.min(64, Math.round(saved.taskbarHeight))) : null,

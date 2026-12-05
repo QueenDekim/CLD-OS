@@ -35,26 +35,38 @@ COOKIE_AGE = 400 * 24 * 60 * 60
 SESSION_TOKEN = re.compile(r'[A-Za-z0-9_-]{43}')
 
 
+class SessionLocked(web.HTTPClientError):
+    status_code = 423
+
+
 @dataclass
 class Session:
     reader: asyncio.StreamReader
     writer: asyncio.StreamWriter
     user: dict
+    locked: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    streams: set = field(default_factory=set)
+    streams: dict = field(default_factory=dict)
     subscriptions: int = 0
     shared_media: dict = field(default_factory=dict)
     probes: dict = field(default_factory=dict)
     probe_slots: dict = field(default_factory=lambda: {kind: asyncio.Semaphore(4) for kind in ('http', 'icmp')})
 
-    async def call(self, data):
+    async def call(self, data, *, cleanup=False):
         async with self.lock:
+            if self.locked and not cleanup:
+                raise SessionLocked(text='Сеанс заблокирован')
             try:
                 async with asyncio.timeout(20):
                     response = await send(self.reader, self.writer, data)
             except (TimeoutError, OSError, ValueError):
                 self.writer.close()
                 raise web.HTTPServiceUnavailable(text='Системный сеанс недоступен')
+            if response.get('locked'):
+                self.locked = True
+                raise SessionLocked(text='Сеанс заблокирован')
+            if data.get('operation') == 'lock-session' and 'ok' in response:
+                self.locked = True
         if 'error' in response:
             raise web.HTTPBadRequest(text=response['error'])
         return response['ok']
@@ -161,9 +173,10 @@ async def attach(data):
         if result.get('attached'):
             current = SESSIONS.get(token)
             if current and not current.writer.is_closing():
+                current.locked = result.get('locked', False)
                 return token, current
             raise web.HTTPServiceUnavailable(text='Сеанс переподключается')
-        current = SESSIONS[token] = Session(reader, writer, result['ok'])
+        current = SESSIONS[token] = Session(reader, writer, result['ok'], locked=result.get('locked', False))
         writer = None
         return token, current
     except (TimeoutError, OSError, ValueError, KeyError):
@@ -173,30 +186,52 @@ async def attach(data):
             writer.close()
 
 
-async def session_for(request):
+def require_session_access(session, allow_locked):
+    if session.locked and not allow_locked:
+        raise SessionLocked(text='Сеанс заблокирован')
+    return session
+
+
+async def session_for(request, *, allow_locked=False):
     token = request.cookies.get(COOKIE, '')
     if not SESSION_TOKEN.fullmatch(token):
         raise web.HTTPUnauthorized(text='Войдите в систему')
     session = SESSIONS.get(token)
     if session and not session.writer.is_closing() and not session.reader.at_eof():
-        return session
+        return require_session_access(session, allow_locked)
     async with ATTACH_LOCK:
         session = SESSIONS.get(token)
         if session and not session.writer.is_closing() and not session.reader.at_eof():
-            return session
+            return require_session_access(session, allow_locked)
         if session:
             SESSIONS.pop(token, None)
             session.writer.close()
         _, session = await attach({'action': 'resume', 'token': token})
-        return session
+        return require_session_access(session, allow_locked)
 
 
 async def me(request):
-    session = await session_for(request)
+    session = await session_for(request, allow_locked=True)
+    if session.locked:
+        return web.json_response({key: session.user[key] for key in ('username', 'host', 'workspace')} | {'locked': True})
     profile = await asyncio.shield(session.call({'operation': 'profile', 'action': 'get'}))
     response = web.json_response({**session.user, **profile})
     set_session_cookie(response, request.cookies[COOKIE])
     return response
+
+
+async def lock_session(request):
+    session = await session_for(request, allow_locked=True)
+    if not session.locked:
+        async def lock():
+            await session.call({'operation': 'lock-session'}, cleanup=True)
+            async def close_stream(socket):
+                with contextlib.suppress(TimeoutError, ConnectionError, RuntimeError):
+                    async with asyncio.timeout(2):
+                        await socket.close(code=WSCloseCode.POLICY_VIOLATION, message=b'Session locked')
+            await asyncio.gather(*(close_stream(socket) for socket in list(session.streams.values())))
+        await asyncio.shield(lock())
+    return web.json_response(None)
 
 
 async def logout(request):
@@ -230,7 +265,7 @@ async def rpc(request):
         raise web.HTTPBadRequest(text='Недопустимая операция со снимком состояния')
     if data.get('operation') == 'media' and data.get('action') == 'default':
         return web.json_response(await default_media(session, data.get('path')))
-    if data.get('operation') in ('audio', 'library', 'exit-session', 'icmp-probe', 'journal') or (data.get('operation') == 'media' and data.get('action') not in ('open', 'release', 'retain')):
+    if data.get('operation') in ('audio', 'library', 'exit-session', 'lock-session', 'icmp-probe', 'journal') or (data.get('operation') == 'media' and data.get('action') not in ('open', 'release', 'retain')):
         raise web.HTTPBadRequest(text='Недопустимая операция')
     if data.get('operation') == 'upload' and data.get('action') not in ('start', 'finish', 'cancel'):
         raise web.HTTPBadRequest(text='Недопустимая операция загрузки')
@@ -549,7 +584,7 @@ async def media(request):
     shared = request.path.startswith('/api/store/media/')
     if shared:
         session = next((current for current in SESSIONS.values() if identifier in current.shared_media
-                        and not current.writer.is_closing()), None)
+                        and not current.locked and not current.writer.is_closing()), None)
         if session is None:
             raise web.HTTPNotFound()
     else:
@@ -642,8 +677,8 @@ async def stream(request):
         raise web.HTTPBadRequest(text='Некорректный поток')
     if slot in session.streams or len(session.streams) >= 16:
         raise web.HTTPConflict(text='Поток уже открыт или превышен лимит')
-    session.streams.add(slot)
     ws = web.WebSocketResponse(heartbeat=20, max_msg_size=300000, compress=operation == 'terminal')
+    session.streams[slot] = ws
     wake = asyncio.Event()
     priority = False
     debug = False
@@ -894,6 +929,9 @@ async def stream(request):
     audio_open = False
     try:
         await ws.prepare(request)
+        if session.locked:
+            await ws.close(code=WSCloseCode.POLICY_VIOLATION, message=b'Session locked')
+            return ws
         if operation == 'audio':
             try:
                 address = await asyncio.shield(session.call({'operation': 'audio', 'action': 'open', 'codec': audio_codec}))
@@ -922,13 +960,13 @@ async def stream(request):
             sound_writer.close()
         if audio_open and not session.writer.is_closing():
             with contextlib.suppress(web.HTTPException):
-                await asyncio.shield(session.call({'operation': 'audio', 'action': 'close'}))
+                await asyncio.shield(session.call({'operation': 'audio', 'action': 'close'}, cleanup=True))
         if operation == 'frame' and not session.writer.is_closing():
             with contextlib.suppress(web.HTTPException):
-                await asyncio.shield(session.call({'operation': 'window', 'action': 'blur', 'id': identifier}))
+                await asyncio.shield(session.call({'operation': 'window', 'action': 'blur', 'id': identifier}, cleanup=True))
                 if video_requested:
-                    await asyncio.shield(session.call({'operation': 'frame', 'action': 'release', 'id': identifier}))
-        session.streams.discard(slot)
+                    await asyncio.shield(session.call({'operation': 'frame', 'action': 'release', 'id': identifier}, cleanup=True))
+        session.streams.pop(slot, None)
         try:
             async with asyncio.timeout(2):
                 await ws.close(code=close_code)
@@ -970,7 +1008,8 @@ async def events(request):
         pass
     except web.HTTPException as exc:
         with contextlib.suppress(ConnectionError):
-            await response.write(('event: problem\ndata: ' + json.dumps(exc.text) + '\n\n').encode())
+            kind = 'session-locked' if exc.status == 423 else 'problem'
+            await response.write((f'event: {kind}\ndata: ' + json.dumps(exc.text) + '\n\n').encode())
     finally:
         session.subscriptions -= 1
     return response
@@ -1002,12 +1041,13 @@ async def journal_events(request, session):
         if not response.prepared:
             raise
         with contextlib.suppress(ConnectionError):
-            await response.write(('event: problem\ndata: ' + json.dumps(exc.text) + '\n\n').encode())
+            kind = 'session-locked' if exc.status == 423 else 'problem'
+            await response.write((f'event: {kind}\ndata: ' + json.dumps(exc.text) + '\n\n').encode())
     finally:
         session.subscriptions -= 1
         if identifier and not session.writer.is_closing():
             with contextlib.suppress(web.HTTPException):
-                await asyncio.shield(session.call({'operation': 'journal', 'action': 'close', 'id': identifier}))
+                await asyncio.shield(session.call({'operation': 'journal', 'action': 'close', 'id': identifier}, cleanup=True))
     return response
 
 
@@ -1124,7 +1164,7 @@ if __name__ == '__main__':
     app.on_response_prepare.append(headers)
     app.cleanup_ctx.append(cleanup)
     app.add_routes([web.get('/', index), web.get('/health', health), web.get('/api/me', me),
-                    web.post('/api/login', login), web.post('/api/logout', logout), web.post('/api/rpc', rpc),
+                    web.post('/api/login', login), web.post('/api/logout', logout), web.post('/api/lock', lock_session), web.post('/api/rpc', rpc),
                     web.get('/api/events/{feed}', events), web.get('/api/wallpapers/{identifier}', wallpaper),
                     web.get('/api/app-state/{instance}/{key}', application_state),
                     web.put('/api/app-state/{instance}/{key}', application_state),
