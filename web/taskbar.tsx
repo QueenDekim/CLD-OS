@@ -1,6 +1,8 @@
 import { List } from '@react95/core/List';
 import { TaskBar } from '@react95/core/TaskBar';
 import { Avatar } from '@react95/core/Avatar';
+import { Lock } from '@react95/icons/Lock';
+import { Tooltip } from '@react95/core/Tooltip';
 import { Cursor } from '@react95/core/Cursor';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DragEvent, MouseEvent, ReactElement } from 'react';
@@ -25,10 +27,11 @@ export type TaskGroup = { id: string; title: string; image: ReactElement; window
 type Start = { label: string; image: ReactElement; action: () => void };
 type Popup = { id: string; anchor: HTMLElement; hold: boolean };
 
-export function DesktopTaskbar({ user, groups, windowOrder, active, shortcuts, restore, minimize, context, panelContext, editProfile, onError, compact, onPin }: {
+export function DesktopTaskbar({ user, groups, windowOrder, active, shortcuts, restore, minimize, context, panelContext, editProfile, lockSession, onError, compact, onPin }: {
   user: Identity; groups: TaskGroup[]; windowOrder: string[]; active?: string; shortcuts: Start[];
   restore: (id: string) => void; minimize: (id: string) => void;
   context: (group: TaskGroup, x: number, y: number, windowId?: string) => void; editProfile: () => void;
+  lockSession: () => void;
   panelContext: (x: number, y: number) => void;
   onError: (message: string) => void; compact: boolean; onPin: (entries: ShortcutTarget[]) => void;
 }) {
@@ -245,12 +248,18 @@ export function DesktopTaskbar({ user, groups, windowOrder, active, shortcuts, r
     <TaskBar ref={bar} className="shell-taskbar" list={<Frame className="desktop-start-menu" bgColor="$material" boxShadow="$out">
       <Frame className="start-os" bgColor="$headerBackground" color="$headerText">{user.os || 'Linux'}</Frame>
       <Frame className="start-menu-content">
-        <Button className="start-profile" aria-label={t('Профиль пользователя')} onClick={editProfile}>
+        <Frame className="start-profile-row"><Button className="start-profile" aria-label={t('Профиль пользователя')} onClick={editProfile}>
           <Avatar src={user.avatar || undefined} alt={user.username} width="34px" height="34px">
             {user.avatar ? undefined : (user.displayName || user.username).slice(0, 2).toUpperCase()}
           </Avatar>
           <span className="start-profile-name">{user.displayName || user.username}</span>
         </Button>
+        <Tooltip text={t('Заблокировать сеанс')} tabIndex={-1}>
+          <Button className="start-lock" square aria-label={t('Заблокировать сеанс')} onClick={() => {
+            bar.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"][aria-expanded="true"]')?.click();
+            lockSession();
+          }}><Lock variant="16x16_4" aria-hidden="true"/></Button>
+        </Tooltip></Frame>
         <List className="desktop-start-list" aria-label={t('Пуск')}>
       {shortcuts.map(({ label, image, action }) => <List.Item key={label} className={Cursor.Pointer} icon={image} onClick={action}>
         {label}</List.Item>)}

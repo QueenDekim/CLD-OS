@@ -36,6 +36,8 @@ import { WebSessionFrame } from './workspace-state';
 import { NetworkStatus } from './network-status';
 import { MonitorWidgets, useMonitorWidgets, widgetTitles } from './monitor-widgets';
 import { escapeKeyboard } from './pointer-lock';
+import { Lock } from '@react95/icons/Lock';
+import { Screensaver, startScreensaver, useScreensaverIdle } from './screensaver';
 import './style.css';
 
 const shortcuts = {
@@ -103,7 +105,7 @@ function nativeViewportSize(window: NativeWindow, viewport: DesktopViewport): Na
 
 function Brand() { return <span className="brand"><Icon name="start" size={36}/><span>CLD<span className="brand-slash">/</span>OS</span></span>; }
 
-function Login({ onLogin }: { onLogin: (user: Identity) => void }) {
+function Login({ onLogin, lockedUser }: { onLogin: (user: Identity) => void; lockedUser?: Identity }) {
   useDesktopViewport(null);
   const { t } = useUi();
   const [pending, setPending] = useState(false);
@@ -119,16 +121,21 @@ function Login({ onLogin }: { onLogin: (user: Identity) => void }) {
   }
   return <main className={`desktop login-desktop ${Cursor.Auto}`}>
     <RetroFrame className="login-window window-frame">
-      <TitleBar className="title-bar" title={t('Вход в CLD/OS')} icon={<Icon name="computer" size={18}/>}/>
+      <TitleBar className="title-bar" title={t(lockedUser ? 'Сеанс заблокирован' : 'Вход в CLD/OS')}
+        icon={lockedUser ? <Lock variant="16x16_4"/> : <Icon name="computer" size={18}/>}/>
       <div className="login-content">
         <Brand/>
         <form onSubmit={submit}>
           <label htmlFor="username">{t('Пользователь Linux')}</label>
-          <TextInput id="username" name="username" autoComplete="username" required autoFocus fullWidth />
+          <TextInput id="username" name="username" autoComplete="username" value={lockedUser?.username}
+            readOnly={!!lockedUser} required autoFocus={!lockedUser} fullWidth/>
           <label htmlFor="password">{t('Пароль')}</label>
-          <TextInput id="password" name="password" type="password" autoComplete="current-password" required fullWidth />
+          <TextInput id="password" name="password" type="password" autoComplete="current-password" required
+            autoFocus={!!lockedUser} fullWidth/>
           {notice && <div className="status login-notice" role="alert">{t(notice)}</div>}
-          <div className="login-actions"><Button type="submit" disabled={pending}>{pending ? t('Вход…') : t('Войти')}</Button></div>
+          <div className="login-actions"><Button type="submit" disabled={pending}>
+            {t(pending ? 'Вход…' : lockedUser ? 'Разблокировать' : 'Войти')}
+          </Button></div>
         </form>
       </div>
     </RetroFrame>
@@ -265,8 +272,9 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
   </RetroFrame>;
 }
 
-function Desktop({ user, signOut, initialLayout, initialSession }: {
-  user: Identity; signOut: () => void; initialLayout: WindowLayout; initialSession: SessionLayout;
+function Desktop({ user, signOut, lock, locked, initialLayout, initialSession }: {
+  user: Identity; signOut: () => void; lock: () => Promise<void>; locked: boolean;
+  initialLayout: WindowLayout; initialSession: SessionLayout;
 }) {
   const { t, update, preferences } = useUi();
   const viewport = useDesktopViewport(preferences.taskbarHeight);
@@ -285,6 +293,26 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
   const storedSession = useRef('');
   const sessionSave = useRef<{ updated: number; windows: WindowSession }>();
   const saveTimer = useRef<ReturnType<typeof setTimeout>>();
+  const locking = useRef(false);
+  const [saver, setSaver] = useState<string>();
+  async function lockWorkspace() {
+    if (locked || locking.current) return;
+    locking.current = true;
+    try {
+      clearTimeout(saveTimer.current);
+      if (sessionSave.current) await rpc('window-session', { action: 'save', ...sessionSave.current }).catch(() => {});
+      await lock();
+    } catch (error) { notify(errorText(error)); }
+    finally { locking.current = false; }
+  }
+  useScreensaverIdle(!locked && !saver && !!preferences.screensaver.file, preferences.screensaver.minutes * 60_000, () => {
+    const { file, lock: protect } = preferences.screensaver;
+    if (!file) return;
+    void startScreensaver(file).then(token => {
+      setSaver(token);
+      if (protect) void lockWorkspace();
+    }, error => notify(errorText(error)));
+  });
   const positions = useRef(initialLayout.saved);
   const restoredPositions = useRef(initialLayout.live);
   const [apps, setApps] = useState<InstalledApp[]>([]);
@@ -958,7 +986,8 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
           onClick={() => forceClose(id, item.title)}><Icon name="remove" size={16}/></Button></Tooltip>
       </RetroFrame>)}
     </RetroFrame>}
-    <DesktopTaskbar user={{ ...user, ...profile }} compact={viewport.compact} editProfile={() => setEditingProfile(true)} active={top?.id}
+    <DesktopTaskbar user={{ ...user, ...profile }} compact={viewport.compact} editProfile={() => setEditingProfile(true)}
+      lockSession={() => void lockWorkspace()} active={top?.id}
       groups={[...taskGroups.values()]} windowOrder={windows.map(item => item.id)} onPin={pinPrograms}
       shortcuts={(['apps', 'store', 'files', 'terminal', 'system', 'settings', 'service', 'run', 'power'] as const)
         .filter(key => key !== 'service' || user.admin).map(key => ({
@@ -1002,24 +1031,37 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
         void rpc('chooser', { action: 'cancel', id }).then(() => setChoosers(current => current.filter(request => request.id !== id)),
           error => notify(errorText(error)));
       } }}/>}
+    {saver && <Screensaver token={saver} dismiss={() => setSaver(undefined)} onError={notify}/>}
   </main>;
 }
 
 function App() {
   const [user, setUser] = useState<Identity | null>();
+  const [locked, setLocked] = useState(false);
   const [layout, setLayout] = useState<{ user: Identity; windows: WindowLayout; session: SessionLayout }>();
   const [notice, setNotice] = useState('');
   useEffect(() => {
-    void request<Identity>('/api/me').then(setUser, error => {
+    void request<Identity>('/api/me').then(identity => {
+      setLocked(!!identity.locked);
+      setUser(identity);
+    }, error => {
       if (!(error instanceof ApiError && error.status === 401)) setNotice(errorText(error));
       setUser(null);
     });
-    const expired = () => setUser(null);
+    const expired = () => { setUser(null); setLocked(false); };
+    const verifyLock = () => {
+      void request<Identity>('/api/me').then(identity => { if (identity.locked) setLocked(true); }, () => {});
+    };
     addEventListener('cld-session-expired', expired);
-    return () => removeEventListener('cld-session-expired', expired);
+    addEventListener('cld-session-locked', verifyLock);
+    return () => {
+      removeEventListener('cld-session-expired', expired);
+      removeEventListener('cld-session-locked', verifyLock);
+    };
   }, []);
   useEffect(() => {
-    if (!user) return;
+    if (!user || user.locked || locked) return;
+    if (layout?.user === user) return;
     let active = true;
     void Promise.allSettled([rpc<WindowLayout>('window-positions', { action: 'list' }),
       rpc<SessionLayout>('window-session', { action: 'list' })]).then(([positions, session]) => {
@@ -1029,12 +1071,25 @@ function App() {
         session: session.status === 'fulfilled' ? session.value : {} });
     });
     return () => { active = false; };
-  }, [user]);
+  }, [user, locked, layout?.user]);
+  useEffect(() => {
+    if (!locked) return;
+    if (document.pointerLockElement) document.exitPointerLock();
+    if (document.fullscreenElement && document.fullscreenElement !== document.documentElement)
+      void document.exitFullscreen().catch(() => {});
+  }, [locked]);
   const account = user ? `${user.host}:${user.username}` : undefined;
   return <UiProvider key={account ?? 'login'} account={account}>
-    {user && layout?.user === user ? <Desktop user={user} initialLayout={layout.windows} initialSession={layout.session} signOut={() => {
-      void request('/api/logout', {}).then(() => setUser(null), error => setNotice(errorText(error)));
-    }}/> : user === null ? <Login onLogin={setUser}/> : <main className="desktop login-desktop"><Brand/></main>}
+    {user && layout?.user === user && <div hidden={locked}><Desktop user={user} locked={locked} initialLayout={layout.windows}
+      initialSession={layout.session} lock={async () => { await request('/api/lock', {}); setLocked(true); }} signOut={() => {
+        void request('/api/logout', {}).then(() => setUser(null), error => setNotice(errorText(error)));
+      }}/></div>}
+    {(user === null || (user && locked)) && <Login key={locked ? 'unlock' : 'login'} lockedUser={locked ? user ?? undefined : undefined}
+      onLogin={identity => {
+        setUser(current => current && !current.locked && current.workspace === identity.workspace ? current : identity);
+        setLocked(false);
+      }}/>}
+    {user !== null && !locked && (!user || layout?.user !== user) && <main className="desktop login-desktop"><Brand/></main>}
     {notice && <RetroFrame className="toast" role="alert">{notice}<Button square onClick={() => setNotice('')}>×</Button></RetroFrame>}
   </UiProvider>;
 }

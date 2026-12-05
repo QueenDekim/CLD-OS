@@ -36,6 +36,7 @@ from audio import Audio
 from chooser import FileChooser
 from cpu_metrics import cpu_snapshot
 from editable_focus import EditableFocus
+from screensavers import ScreenSavers
 from fonts import Fonts
 from mounts import DiskMetrics, mounted_media
 from disassembly import Listing
@@ -163,6 +164,7 @@ class Session:
         self.frame_pacing = application_pacing()
         self.exited_terminals = set()
         self.home = os.environ['HOME']
+        self.screensavers = ScreenSavers(directory, self.home)
         self.account_profile = AccountProfile(self.home)
         self.stream_settings = StreamSettings(self.home)
         self.icons = AppIcons(self.home)
@@ -713,6 +715,16 @@ class Session:
 
     def dispatch(self, data):
         operation, action = data['operation'], data.get('action')
+        if operation == 'screensaver':
+            if action == 'list':
+                return self.screensavers.list()
+            if action == 'start':
+                return self.screensavers.start(data['name'])
+            if action == 'frame':
+                return self.screensavers.frame(data['id'])
+            if action == 'stop':
+                return self.screensavers.stop(data['id'])
+            raise ValueError('Неизвестная операция с заставкой')
         if self.uploads.active:
             self.uploads.prune()
         if self.notifier:
@@ -979,6 +991,7 @@ class Session:
         return {'ok': process.returncode == 0, 'milliseconds': float(match[1]) if match else None}
 
     def close(self):
+        self.screensavers.close()
         self.journals.close_all()
         self.disks.close()
         for listing in self.disassemblies.values():
@@ -1046,8 +1059,10 @@ if __name__ == '__main__':
                               'admin': administrator(os.getuid())}})
                 while True:
                     terminal_fds = {fd: identifier for identifier, (_, fd) in session.terminals.items()}
-                    ready, _, _ = select.select([requests, *terminal_fds], [], [], .5 if session.launch_children else None)
+                    active = session.launch_children or session.screensavers.token
+                    ready, _, _ = select.select([requests, *terminal_fds], [], [], .5 if active else None)
                     session.reap_launch_children()
+                    session.screensavers.reap()
                     for fd in ready:
                         if fd != requests:
                             session.drain_terminal(terminal_fds[fd], fd)

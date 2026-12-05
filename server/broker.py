@@ -45,6 +45,7 @@ class Workspace:
         self.token = secrets.token_urlsafe(32)
         self.uid = account.pw_uid
         self.attached = False
+        self.locked = False
         self.stopped = False
         self.inhibitor = inhibit_idle()
         self.process = None
@@ -157,18 +158,31 @@ class Connection(socketserver.BaseRequestHandler):
                     if workspace.stopped or workspace.process.poll() is not None:
                         self.reply({'error': 'Сеанс завершён'})
                         return
+                    if data.get('action') != 'resume':
+                        workspace.locked = False
+                    identity = {'ok': workspace.identity, 'token': workspace.token, 'locked': workspace.locked}
                     if workspace.attached:
-                        self.reply({'ok': workspace.identity, 'token': workspace.token, 'attached': True})
+                        self.reply({**identity, 'attached': True})
                         return
                     workspace.attached = True
                 try:
                     self.request.settimeout(None)
-                    self.reply({'ok': workspace.identity, 'token': workspace.token})
+                    self.reply(identity)
                     while raw := stream.readline(LIMIT + 1):
                         if len(raw) > LIMIT or not raw.endswith(b'\n'):
                             break
                         request = json.loads(raw)
                         operation, action = request.get('operation'), request.get('action')
+                        if operation == 'lock-session':
+                            with self.server.lock:
+                                workspace.locked = True
+                            self.reply({'ok': None})
+                            continue
+                        if workspace.locked and (operation, action) not in (
+                                ('audio', 'close'), ('frame', 'release'), ('window', 'blur'), ('journal', 'close'),
+                                ('screensaver', 'frame'), ('screensaver', 'stop')):
+                            self.reply({'locked': True})
+                            continue
                         if operation == 'exit-session':
                             with self.server.lock:
                                 self.server.workspaces.pop(workspace.token, None)
