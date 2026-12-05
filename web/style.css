@@ -368,6 +368,7 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .screensaver > .launch-wait { position: absolute; inset: 0; height: auto; }
 .screensaver-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 7px 10px; align-items: center; margin-bottom: 10px; }
 .screensaver-settings > button { display: block; margin-top: 9px; }
+.screensaver-settings > :is([role="status"], [role="alert"]) { display: block; margin-top: 6px; }
 @media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
   :root { --taskbar-height: 36px; }
   .desk-window { min-width: 0; min-height: 0; height: min(485px, calc(var(--visible-height) - var(--taskbar-height) - 6px)); resize: none;
