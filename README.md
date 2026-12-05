@@ -78,6 +78,18 @@ Create shortcuts to apps, files, or folders by dragging to the desktop or using 
 
 The taskbar groups windows by application. Hover over a group or click it to choose a window. The **…** button lists groups that do not fit. Drag an application from **Programs** or an application shortcut from the desktop onto the taskbar to pin it. Explorer, Programs, and Terminal are pinned by default. The desktop includes an App Store shortcut. Change the taskbar height and choose icon-only buttons in **WebGUI Settings → Personalization**.
 
+**WebGUI Settings → Screen Saver** supports the original Windows 2000 Blank, Beziers, Marquee, Mystify and Starfield screen savers. The browser preloads the selected `.scr` and runs it locally through Berrry Wine. WebGPU presents the animation when available, with Canvas as the fallback. The settings include a preview, an idle delay, and an option to require the Linux password on resume. The lock next to the Start menu profile locks the workspace and keeps open windows. Automatic activation waits while a framed web app has keyboard focus. [Berrry Wine](https://github.com/vgrichina/berrry-wine)
+
+To see the CLD/OS version, host OS, kernel, and architecture, choose **WebGUI Settings → About → Details** or run `winver` from **Start → Run**.
+
+Build the browser runtime with Git and Node.js 22 or later. On the CLD/OS host, install 7-Zip and extract the stock screen savers from the English Windows 2000 SP4 network installer. The installation script checks the archive checksum before extracting the files. [Archived Microsoft download details](https://legacyupdate.net/download-center/download/4127/windows-2000-sp4-network-install-for-it-professionals)
+
+```sh
+node deploy/build-screensaver-runtime.mjs build/screensaver-runtime
+sudo apt install p7zip-full
+sudo sh deploy/install-windows2000-savers.sh /path/to/W2KSP4_EN.EXE build/screensaver-runtime
+```
+
 Right-click the taskbar to open **My Server**, go directly to **Personalization**, or choose a program to pin. **My Server** lists processes by owner, services, installed Debian packages, physical and virtual network adapters, disks, users, and groups. Select an owned process and choose a signal before confirming. CLD/OS administrators can change adapter state and edit local interactive accounts. The **Logs** tab and the service journal show new entries as they arrive, subject to the Linux account's journal permissions. Filter by message, source, or priority. Scrolling up pauses following, and scrolling to the bottom or selecting **Jump to end** resumes it.
 
 The XDG FileChooser portal opens the WebGUI Explorer for compatible file dialogs. Qt applications can use the corresponding `qt5-xdgdesktopportal-platformtheme` or `qt6-xdgdesktopportal-platformtheme` package. Applications with their own file browsers display those dialogs in their native windows.

@@ -767,7 +767,7 @@ export function PowerPane({ onLogout }: { onLogout: () => void }) {
   </form>;
 }
 
-export function RunPane({ onLaunch, instance }: { onLaunch: () => void; instance?: string }) {
+export function RunPane({ run, onLaunch, instance }: { run: (command: string) => Promise<void>; onLaunch: () => void; instance?: string }) {
   const { t } = useUi();
   const [command, setCommand] = useWindowState(instance, 'command', '');
   const [error, setError] = useState('');
@@ -776,7 +776,7 @@ export function RunPane({ onLaunch, instance }: { onLaunch: () => void; instance
     event.preventDefault();
     setBusy(true);
     setError('');
-    try { await rpc('run', { command }); onLaunch(); }
+    try { await run(command); onLaunch(); }
     catch (problem) { setError(errorText(problem)); }
     finally { setBusy(false); }
   }}>

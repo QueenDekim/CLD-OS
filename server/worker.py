@@ -662,8 +662,10 @@ class Session:
                                'breakdown': {name: value * 1024 for name, value in breakdown.items()}},
                     'disk': {'total': disk.total, 'used': disk.used}}
         if action == 'info':
+            kernel = os.uname()
             return {'host': socket.gethostname(), 'os': platform.freedesktop_os_release().get('PRETTY_NAME', 'Linux'),
-                    'kernel': os.uname().release, 'uptime': float(Path('/proc/uptime').read_text().split()[0]),
+                    'kernel': kernel.release, 'architecture': kernel.machine,
+                    'uptime': float(Path('/proc/uptime').read_text().split()[0]),
                     'load': list(os.getloadavg()), 'memory': '\n'.join(Path('/proc/meminfo').read_text().splitlines()[:5])}
         if action in INVENTORY:
             return INVENTORY[action]()

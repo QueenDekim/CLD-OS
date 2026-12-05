@@ -23,6 +23,7 @@ import type { DesktopViewport } from './viewport';
 import { DesktopIcons } from './desktop-icons';
 import { UiProvider, useUi } from './preferences';
 import { SettingsPane } from './settings';
+import { WinVer } from './winver';
 import { ServiceSettings } from './service-settings';
 import { StoreFrame, StorePane, supportsMedia } from './store';
 import type { DefaultPlayback, MediaFile } from './store';
@@ -36,12 +37,15 @@ import { WebSessionFrame } from './workspace-state';
 import { NetworkStatus } from './network-status';
 import { MonitorWidgets, useMonitorWidgets, widgetTitles } from './monitor-widgets';
 import { escapeKeyboard } from './pointer-lock';
+import { Lock } from '@react95/icons/Lock';
+import { Screensaver, useScreensaverIdle } from './screensaver';
 import './style.css';
 
 const shortcuts = {
   files: ['Проводник', 'explorer'], apps: ['Программы', 'apps'], terminal: ['Терминал', 'terminal'],
   system: ['Мой сервер', 'server'], run: ['Выполнить', 'run'], power: ['Завершение работы', 'power'],
   settings: ['Настройки WebGUI', 'settings'],
+  winver: ['WinVer', 'info'],
   service: ['Служба CLD/OS', 'services'],
   store: ['Магазин приложений', 'store'],
 } as const;
@@ -73,7 +77,7 @@ const positionKey = (group: string, slot: number) => JSON.stringify([group, slot
 const windowGroup = (id: string) => id.replace(/:instance:[a-f0-9-]{36}$/, '');
 const windowId = (current: DesktopWindow[], group: string) => current.some(item => item.id === group)
   ? `${group}:instance:${crypto.randomUUID()}` : group;
-const canResizeWindow = (item: DesktopWindow) => item.app !== 'starting' && item.app !== 'settings' && item.native?.resizable !== false;
+const canResizeWindow = (item: DesktopWindow) => !['starting', 'settings', 'winver'].includes(item.app) && item.native?.resizable !== false;
 
 function nativePositionGroup(window: NativeWindow) {
   const names = window.wmClass.filter(Boolean).map(name => name.toLowerCase().slice(0, 96));
@@ -103,7 +107,7 @@ function nativeViewportSize(window: NativeWindow, viewport: DesktopViewport): Na
 
 function Brand() { return <span className="brand"><Icon name="start" size={36}/><span>CLD<span className="brand-slash">/</span>OS</span></span>; }
 
-function Login({ onLogin }: { onLogin: (user: Identity) => void }) {
+function Login({ onLogin, lockedUser }: { onLogin: (user: Identity) => void; lockedUser?: Identity }) {
   useDesktopViewport(null);
   const { t } = useUi();
   const [pending, setPending] = useState(false);
@@ -119,16 +123,21 @@ function Login({ onLogin }: { onLogin: (user: Identity) => void }) {
   }
   return <main className={`desktop login-desktop ${Cursor.Auto}`}>
     <RetroFrame className="login-window window-frame">
-      <TitleBar className="title-bar" title={t('Вход в CLD/OS')} icon={<Icon name="computer" size={18}/>}/>
+      <TitleBar className="title-bar" title={t(lockedUser ? 'Сеанс заблокирован' : 'Вход в CLD/OS')}
+        icon={lockedUser ? <Lock variant="16x16_4"/> : <Icon name="computer" size={18}/>}/>
       <div className="login-content">
         <Brand/>
         <form onSubmit={submit}>
           <label htmlFor="username">{t('Пользователь Linux')}</label>
-          <TextInput id="username" name="username" autoComplete="username" required autoFocus fullWidth />
+          <TextInput id="username" name="username" autoComplete="username" value={lockedUser?.username}
+            readOnly={!!lockedUser} required autoFocus={!lockedUser} fullWidth/>
           <label htmlFor="password">{t('Пароль')}</label>
-          <TextInput id="password" name="password" type="password" autoComplete="current-password" required fullWidth />
+          <TextInput id="password" name="password" type="password" autoComplete="current-password" required
+            autoFocus={!!lockedUser} fullWidth/>
           {notice && <div className="status login-notice" role="alert">{t(notice)}</div>}
-          <div className="login-actions"><Button type="submit" disabled={pending}>{pending ? t('Вход…') : t('Войти')}</Button></div>
+          <div className="login-actions"><Button type="submit" disabled={pending}>
+            {t(pending ? 'Вход…' : lockedUser ? 'Разблокировать' : 'Войти')}
+          </Button></div>
         </form>
       </div>
     </RetroFrame>
@@ -265,8 +274,9 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
   </RetroFrame>;
 }
 
-function Desktop({ user, signOut, initialLayout, initialSession }: {
-  user: Identity; signOut: () => void; initialLayout: WindowLayout; initialSession: SessionLayout;
+function Desktop({ user, signOut, lock, locked, initialLayout, initialSession }: {
+  user: Identity; signOut: () => void; lock: () => Promise<void>; locked: boolean;
+  initialLayout: WindowLayout; initialSession: SessionLayout;
 }) {
   const { t, update, preferences } = useUi();
   const viewport = useDesktopViewport(preferences.taskbarHeight);
@@ -285,6 +295,28 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
   const storedSession = useRef('');
   const sessionSave = useRef<{ updated: number; windows: WindowSession }>();
   const saveTimer = useRef<ReturnType<typeof setTimeout>>();
+  const locking = useRef(false);
+  const [saver, setSaver] = useState(false);
+  const [preparedSaver, setPreparedSaver] = useState<string>();
+  const [saverProblem, setSaverProblem] = useState<{ file: string; message: string }>();
+  const saverFile = preferences.screensaver.file;
+  const saverReady = !!saverFile && preparedSaver === saverFile;
+  const wasUnlocked = useRef(false);
+  if (!locked) wasUnlocked.current = true;
+  async function lockWorkspace() {
+    if (locked || locking.current) return;
+    locking.current = true;
+    try {
+      clearTimeout(saveTimer.current);
+      if (sessionSave.current) await rpc('window-session', { action: 'save', ...sessionSave.current }).catch(() => {});
+      await lock();
+    } catch (error) { notify(errorText(error)); }
+    finally { locking.current = false; }
+  }
+  useScreensaverIdle(!locked && !saver && saverReady, preferences.screensaver.minutes * 60_000, () => {
+    setSaver(true);
+    if (preferences.screensaver.lock) void lockWorkspace();
+  });
   const positions = useRef(initialLayout.saved);
   const restoredPositions = useRef(initialLayout.live);
   const [apps, setApps] = useState<InstalledApp[]>([]);
@@ -825,7 +857,7 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
     const taskTitle = folder ? `${folder.split('/').filter(Boolean).at(-1) ?? '/'} — ${title}` : title;
     const image = <Icon name={item.icon} source={artwork(item)} size={16}/>;
     const target = app ? { kind: 'program' as const, target: app.id, label: app.name } :
-      item.app !== 'native' && item.app !== 'starting' && item.app !== 'web' ? shellPin(item.app) : undefined;
+      item.app !== 'native' && item.app !== 'starting' && item.app !== 'web' && item.app !== 'winver' ? shellPin(item.app) : undefined;
     const wmClass = identity.native?.wmClass.filter(Boolean).at(-1);
     const id = target ? shortcutId(target) : identity.app === 'web' ? windowGroup(identity.id) :
       wmClass ? `native:${wmClass.toLowerCase()}` : identity.native?.pid ? `native:pid:${identity.native.pid}` : identity.id;
@@ -925,14 +957,18 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
       {item.app === 'terminal' && item.terminal && <TerminalPane id={item.terminal} account={`${user.host}:${user.username}`}/>}
       {item.app === 'system' && <SystemPane user={{ ...user, ...profile }} instance={item.runtime} onProfile={setProfile}/>}
       {item.app === 'settings' && <SettingsPane home={user.home} instance={item.runtime} compact={viewport.compact}
-        personalizationRequest={item.personalizationRequest}/>}
+        personalizationRequest={item.personalizationRequest} showVersion={() => void open('winver')} screensaver={{
+          ready: saverReady, problem: saverProblem?.file === saverFile ? saverProblem.message : '', start: () => setSaver(true),
+        }}/>}
+      {item.app === 'winver' && <WinVer user={user} close={() => control(item, 'close')}/>}
       {item.app === 'starting' && <AppLoading message="Запуск программы…"
         retry={item.retryXWayland ? () => rpc<void>('launch-retry-xwayland', { id: item.id.slice('starting-'.length) })
           .catch(error => setProblem(errorText(error))) : undefined}/>}
       {item.app === 'service' && user.admin && <ServiceSettings/>}
       {item.app === 'store' && <StorePane launch={launch} changed={refreshApps}/>}
       {item.app === 'power' && <PowerPane onLogout={signOut}/>}
-      {item.app === 'run' && <RunPane instance={item.runtime} onLaunch={() => control(item, 'close')}/>}
+      {item.app === 'run' && <RunPane instance={item.runtime} onLaunch={() => control(item, 'close')}
+        run={command => /^winver(?:\.exe)?$/i.test(command.trim()) ? open('winver') : rpc<void>('run', { command })}/>}
       {item.url && item.runtime && item.store && <StoreFrame key={item.url} instance={item.runtime} appId={windowGroup(item.id).slice(4)} url={item.url}
         title={t(item.title)} home={user.home} visible={!item.hidden} active={item.id === top?.id} maximized={!!item.maximized}
         playback={item.playback} displayName={profile.displayName}
@@ -958,7 +994,8 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
           onClick={() => forceClose(id, item.title)}><Icon name="remove" size={16}/></Button></Tooltip>
       </RetroFrame>)}
     </RetroFrame>}
-    <DesktopTaskbar user={{ ...user, ...profile }} compact={viewport.compact} editProfile={() => setEditingProfile(true)} active={top?.id}
+    <DesktopTaskbar user={{ ...user, ...profile }} compact={viewport.compact} editProfile={() => setEditingProfile(true)}
+      lockSession={() => void lockWorkspace()} active={top?.id}
       groups={[...taskGroups.values()]} windowOrder={windows.map(item => item.id)} onPin={pinPrograms}
       shortcuts={(['apps', 'store', 'files', 'terminal', 'system', 'settings', 'service', 'run', 'power'] as const)
         .filter(key => key !== 'service' || user.admin).map(key => ({
@@ -1002,24 +1039,45 @@ function Desktop({ user, signOut, initialLayout, initialSession }: {
         void rpc('chooser', { action: 'cancel', id }).then(() => setChoosers(current => current.filter(request => request.id !== id)),
           error => notify(errorText(error)));
       } }}/>}
+    {saverFile && wasUnlocked.current && <Screensaver key={saverFile} file={saverFile} active={saver}
+      dismiss={() => setSaver(false)} onReady={ready => {
+        setPreparedSaver(ready ? saverFile : undefined);
+        if (ready) setSaverProblem(undefined);
+      }} onError={message => {
+        setSaverProblem({ file: saverFile, message });
+        if (saver) notify(message);
+        setSaver(false);
+      }}/>}
   </main>;
 }
 
 function App() {
   const [user, setUser] = useState<Identity | null>();
+  const [locked, setLocked] = useState(false);
   const [layout, setLayout] = useState<{ user: Identity; windows: WindowLayout; session: SessionLayout }>();
   const [notice, setNotice] = useState('');
   useEffect(() => {
-    void request<Identity>('/api/me').then(setUser, error => {
+    void request<Identity>('/api/me').then(identity => {
+      setLocked(!!identity.locked);
+      setUser(identity);
+    }, error => {
       if (!(error instanceof ApiError && error.status === 401)) setNotice(errorText(error));
       setUser(null);
     });
-    const expired = () => setUser(null);
+    const expired = () => { setUser(null); setLocked(false); };
+    const verifyLock = () => {
+      void request<Identity>('/api/me').then(identity => { if (identity.locked) setLocked(true); }, () => {});
+    };
     addEventListener('cld-session-expired', expired);
-    return () => removeEventListener('cld-session-expired', expired);
+    addEventListener('cld-session-locked', verifyLock);
+    return () => {
+      removeEventListener('cld-session-expired', expired);
+      removeEventListener('cld-session-locked', verifyLock);
+    };
   }, []);
   useEffect(() => {
-    if (!user) return;
+    if (!user || user.locked || locked) return;
+    if (layout?.user === user) return;
     let active = true;
     void Promise.allSettled([rpc<WindowLayout>('window-positions', { action: 'list' }),
       rpc<SessionLayout>('window-session', { action: 'list' })]).then(([positions, session]) => {
@@ -1029,12 +1087,25 @@ function App() {
         session: session.status === 'fulfilled' ? session.value : {} });
     });
     return () => { active = false; };
-  }, [user]);
+  }, [user, locked, layout?.user]);
+  useEffect(() => {
+    if (!locked) return;
+    if (document.pointerLockElement) document.exitPointerLock();
+    if (document.fullscreenElement && document.fullscreenElement !== document.documentElement)
+      void document.exitFullscreen().catch(() => {});
+  }, [locked]);
   const account = user ? `${user.host}:${user.username}` : undefined;
   return <UiProvider key={account ?? 'login'} account={account}>
-    {user && layout?.user === user ? <Desktop user={user} initialLayout={layout.windows} initialSession={layout.session} signOut={() => {
-      void request('/api/logout', {}).then(() => setUser(null), error => setNotice(errorText(error)));
-    }}/> : user === null ? <Login onLogin={setUser}/> : <main className="desktop login-desktop"><Brand/></main>}
+    {user && layout?.user === user && <div hidden={locked}><Desktop user={user} locked={locked} initialLayout={layout.windows}
+      initialSession={layout.session} lock={async () => { await request('/api/lock', {}); setLocked(true); }} signOut={() => {
+        void request('/api/logout', {}).then(() => setUser(null), error => setNotice(errorText(error)));
+      }}/></div>}
+    {(user === null || (user && locked)) && <Login key={locked ? 'unlock' : 'login'} lockedUser={locked ? user ?? undefined : undefined}
+      onLogin={identity => {
+        setUser(current => current && !current.locked && current.workspace === identity.workspace ? current : identity);
+        setLocked(false);
+      }}/>}
+    {user !== null && !locked && (!user || layout?.user !== user) && <main className="desktop login-desktop"><Brand/></main>}
     {notice && <RetroFrame className="toast" role="alert">{notice}<Button square onClick={() => setNotice('')}>×</Button></RetroFrame>}
   </UiProvider>;
 }

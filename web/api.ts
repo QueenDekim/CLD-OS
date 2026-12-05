@@ -1,5 +1,5 @@
 export type AccountProfile = { displayName: string; avatar: string | null; customAvatar: boolean };
-export type Identity = { username: string; home: string; host: string; workspace: string; os?: string; admin?: boolean } & AccountProfile;
+export type Identity = { username: string; home: string; host: string; workspace: string; os?: string; admin?: boolean; locked?: boolean } & AccountProfile;
 export type AppAuthor = { name: string; url: string };
 export type InstalledApp = { id: string; name: string; description: string; terminal: boolean; url?: string; icon?: string; wmClass?: string;
   store?: boolean; version?: string; categories?: string[]; author?: AppAuthor };
@@ -24,6 +24,7 @@ export async function request<T>(path: string, payload?: object, keepalive = fal
   });
   if (!response.ok) {
     if (response.status === 401 && path === '/api/rpc') window.dispatchEvent(new Event('cld-session-expired'));
+    if (response.status === 423) window.dispatchEvent(new Event('cld-session-locked'));
     throw new ApiError(response.status, await response.text());
   }
   return response.json();
@@ -97,6 +98,7 @@ export function subscribe<T>(feed: 'desktop' | 'mounts' | 'logs' | 'apps', consu
   parameters?: Record<string, string>) {
   const events = new EventSource(`/api/events/${feed}${parameters ? '?' + new URLSearchParams(parameters) : ''}`);
   events.onmessage = event => consume(JSON.parse(event.data));
+  events.addEventListener('session-locked', () => window.dispatchEvent(new Event('cld-session-locked')));
   events.addEventListener('problem', event => {
     if (feed === 'logs') events.close();
     problem?.(JSON.parse(event.data));

@@ -11,18 +11,53 @@ import { Dropdown } from '@react95/core/Dropdown';
 import { Winhlp324001 } from '@react95/icons/Winhlp324001';
 import { Button, Frame, TextInput } from './design';
 import { defaults, minimumStreamBitrate, useUi } from './preferences';
-import type { StreamQuality } from './preferences';
-import { errorText, rpc, toBase64 } from './api';
+import type { ScreensaverSettings, StreamQuality } from './preferences';
+import { errorText, request, rpc, toBase64 } from './api';
 import { Icon } from './icons';
 import { DesktopDialog, ErrorAlert } from './dialog';
 import { FilePicker } from './explorer';
 import { useWindowState } from './workspace-state';
 import { taskbarHeight } from './viewport';
-import { version as sourceVersion } from '../package.json';
+import { cldVersion } from './version';
 
-const version = import.meta.env.VITE_CLD_VERSION || sourceVersion;
 const wallpapers = [['default', 'Стандартные'], ['teal', 'Бирюзовые'], ['navy', 'Синие']] as const;
 type Graphics = { available: boolean; enabled: boolean };
+type ScreensaverPreview = { ready: boolean; problem: string; start: () => void };
+function ScreensaverPane({ ready, problem, start }: ScreensaverPreview) {
+  const { preferences, update, t } = useUi();
+  const settings = preferences.screensaver;
+  const [catalog, setCatalog] = useState<{ available: boolean; entries: { id: string; name: string }[] }>();
+  const [notice, setNotice] = useState('');
+  const [minutes, setMinutes] = useState(String(settings.minutes));
+  useEffect(() => { void request<NonNullable<typeof catalog>>('/api/screensavers').then(setCatalog, error => setNotice(errorText(error))); }, []);
+  const configure = (values: Partial<ScreensaverSettings>) => update({ screensaver: { ...settings, ...values } });
+  const entries = catalog?.entries ?? [];
+  const selected = entries.find(entry => entry.id === settings.file);
+  const disabled = !catalog?.available || !selected;
+  return <Fieldset className="screensaver-settings" legend={t('Заставка')}>
+    <Frame className="screensaver-fields">
+      <label htmlFor="screensaver-kind">{t('Вид заставки')}</label>
+      <Dropdown id="screensaver-kind" options={[t('Отключена'), ...entries.map(entry => entry.name)]} value={selected?.name ?? t('Отключена')}
+        disabled={!catalog?.available} onChange={event => configure({
+          file: entries.find(entry => entry.name === event.currentTarget.value)?.id ?? null,
+        })}/>
+      <label htmlFor="screensaver-delay">{t('Ожидание, мин.')}</label>
+      <TextInput id="screensaver-delay" type="number" min={1} max={120} value={minutes} disabled={disabled}
+        onChange={event => setMinutes(event.currentTarget.value)} onBlur={() => {
+          const value = /^\d+$/.test(minutes) ? Math.min(120, Math.max(1, Number(minutes))) : settings.minutes;
+          setMinutes(String(value));
+          configure({ minutes: value });
+        }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }}/>
+    </Frame>
+    <Checkbox label={t('Требовать пароль при выходе из заставки')} disabled={disabled} checked={settings.lock}
+      onChange={event => configure({ lock: event.currentTarget.checked })}/>
+    <Button disabled={disabled || !ready} onClick={start}>{t('Просмотр')}</Button>
+    {!disabled && !ready && !problem && <span role="status">{t('Подготовка заставки…')}</span>}
+    {catalog && !catalog.available && <span role="status">{t('Не установлен браузерный движок заставок')}</span>}
+    {catalog?.available && !entries.length && <span role="status">{t('Файлы заставок не установлены')}</span>}
+    {(notice || (!disabled && problem)) && <span role="alert">{t(notice || problem)}</span>}
+  </Fieldset>;
+}
 
 async function wallpaperPicture(file: File) {
   if (file.type === 'image/gif' || /\.gif$/i.test(file.name)) {
@@ -45,8 +80,9 @@ async function wallpaperPicture(file: File) {
   } finally { image.close(); }
 }
 
-export function SettingsPane({ home, instance, compact, personalizationRequest }: {
-  home: string; instance?: string; compact: boolean; personalizationRequest?: string;
+export function SettingsPane({ home, instance, compact, personalizationRequest, screensaver, showVersion }: {
+  home: string; instance?: string; compact: boolean; personalizationRequest?: string; screensaver: ScreensaverPreview;
+  showVersion: () => void;
 }) {
   const { preferences, update, t } = useUi();
   const quality = preferences.streamQuality;
@@ -124,7 +160,7 @@ export function SettingsPane({ home, instance, compact, personalizationRequest }
       window.dispatchEvent(new Event('cld-wallpapers'));
     } catch (error) { setProblem(errorText(error)); }
   }
-  const sections = ['Интерфейс', 'Персонализация', 'Стриминг', 'О программе'];
+  const sections = ['Интерфейс', 'Персонализация', 'Заставка', 'Стриминг', 'О программе'];
   const height = taskbarHeight(preferences.taskbarHeight, compact);
   return <Frame className="pane settings-pane tab-pane">
     {tabReady && <Tabs className="shell-tabs" key={preferences.language + (personalizationRequest ?? '')}
@@ -186,6 +222,7 @@ export function SettingsPane({ home, instance, compact, personalizationRequest }
             if (file && !uploading) void upload(file);
           }}>{t(uploading ? 'Загрузка…' : 'Перетащите PNG, JPEG, WebP или GIF сюда')}</Frame>
       </Frame></Tab>
+      <Tab title={t('Заставка')}><ScreensaverPane {...screensaver}/></Tab>
       <Tab title={t('Стриминг')}><Frame className="settings-gpu">
         <Frame className="stream-quality-fields">
           <label htmlFor="stream-depth">{t('Битность цвета')}</label>
@@ -208,9 +245,10 @@ export function SettingsPane({ home, instance, compact, personalizationRequest }
       </Frame></Tab>
       <Tab title={t('О программе')}><Frame className="settings-about">
         <Winhlp324001 variant="48x48_4" width={128} height={128} className="settings-about-logo" aria-hidden="true"/>
-        <strong className="settings-about-version"><a href="https://github.com/QueenDekim/CLD-OS/tree/main" target="_blank" rel="noreferrer">CLD/OS {version}</a></strong>
+        <strong className="settings-about-version"><a href="https://github.com/QueenDekim/CLD-OS/tree/main" target="_blank" rel="noreferrer">CLD/OS {cldVersion}</a></strong>
         <div>{t('Разработчик')} · <a href="https://github.com/QueenDekim" target="_blank" rel="noreferrer">Victor Collins (DekimDev)</a></div>
         <div>{t('Компоненты интерфейса')} · <a href="https://github.com/React95/React95" target="_blank" rel="noreferrer">React95</a></div>
+        <Button className="settings-about-more" onClick={showVersion}>{t('Подробнее')}</Button>
       </Frame></Tab>
     </Tabs>}
     <Frame className="settings-footer"><Button onClick={() => {
