@@ -42,14 +42,7 @@ const appCategories = [
   ['Game', 'Игры'], ['Graphics', 'Графика'], ['HealthFitness', 'Здоровье'], ['Network', 'Интернет'],
   ['Office', 'Офис'], ['Science', 'Наука'], ['Settings', 'Настройки'], ['System', 'Системные'], ['Utility', 'Стандартные программы'],
 ] as const;
-const groupsFor = (app: InstalledApp) => app.categories ?? ({
-  'store:media-player': ['AudioVideo'], 'store:internet-radio': ['AudioVideo'], 'store:paint': ['Graphics'],
-  'store:association-editor': ['Settings'], 'store:host-administration': ['System'],
-  'store:minesweeper': ['Game'], 'store:markdown-editor': ['Office'], 'store:function-plotter': ['Science'],
-  'store:klondike': ['Game'], 'store:freecell': ['Game'], 'store:irc-client': ['Network'], 'store:model-viewer': ['Graphics'],
-  'store:binary-editor': ['Development'],
-  'store:doom': ['Game'],
-}[app.id] ?? (app.store ? ['Utility'] : []));
+const groupsFor = (app: InstalledApp) => app.categories ?? [];
 
 export function Applications({ apps, onLaunch, onRefresh, onShortcut, onSudo, chooseLabel, onCancel, instance }: {
   apps: InstalledApp[]; onLaunch: (app: InstalledApp) => void; onRefresh: () => void;

@@ -6,9 +6,10 @@ LABEL org.opencontainers.image.title="CLD/OS" \
       org.opencontainers.image.version="${CLD_VERSION}"
 
 COPY cld-os.deb /tmp/cld-os.deb
-RUN apt-get update \
+RUN dpkg --add-architecture i386 \
+    && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ca-certificates sudo tini /tmp/cld-os.deb \
+        ca-certificates sudo tini wine wine64 wine32:i386 xvfb xauth /tmp/cld-os.deb \
     && rm -f /tmp/cld-os.deb \
     && rm -rf /var/lib/apt/lists/*
 

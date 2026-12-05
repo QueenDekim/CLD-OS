@@ -23,6 +23,8 @@ ICON_PATH = re.compile(r'(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.png')
 ICON_LIMIT = 128 * 1024
 ICON_SIGNATURES = {'image/png': b'\x89PNG\r\n\x1a\n', 'image/svg+xml': b'<svg '}
 RETIRED = {'host-administration', 'web-shortcuts', 'card-games'}
+CATEGORIES = frozenset(('AudioVideo', 'Development', 'Education', 'Game', 'Graphics', 'HealthFitness',
+                        'Network', 'Office', 'Science', 'Settings', 'System', 'Utility'))
 MAX_ARCHIVE = 128 * 1024 * 1024
 MAX_EXPANDED = 256 * 1024 * 1024
 MAX_FILES = 4096
@@ -56,6 +58,13 @@ def metadata(raw):
             APP_ID.fullmatch(identifier) and VERSION.fullmatch(version) and 0 < len(name) <= 100 and len(description) <= 500):
         raise ValueError('invalid app metadata')
     app = {'id': identifier, 'version': version, 'name': name, 'description': description}
+    if 'categories' in raw:
+        categories = raw['categories']
+        if (not isinstance(categories, list) or not categories or len(categories) > len(CATEGORIES)
+                or any(not isinstance(value, str) or value not in CATEGORIES for value in categories)
+                or len(categories) != len(set(categories))):
+            raise ValueError('invalid app categories')
+        app['categories'] = categories
     if 'author' in raw:
         author = raw['author']
         if not isinstance(author, dict):

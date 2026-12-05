@@ -48,6 +48,7 @@ start() {
         fi
         sleep 1
     done
+    docker exec "$name" sh -ec 'wine --version; command -v Xvfb; dpkg-query -W wine32:i386' >/dev/null
 }
 
 probe() {

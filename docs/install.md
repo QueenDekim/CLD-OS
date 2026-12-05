@@ -64,7 +64,7 @@ The standalone Wayland package is available as `https://cld-apt.dekimdev.ru/cld-
 
 Both `linux/amd64` images run CLD/OS on Debian 12. The container starts the gateway and PAM broker, then launches the selected headless graphics backend. Sign in with a Linux account inside the container. See the native installation above for managing host services through systemd.
 
-The container includes X11 utilities such as XClock, XEyes, XCalc, and XEdit in the Programs window. Use Docker Engine with Docker Compose v2. Docker uses the host's runtime defaults for capabilities, seccomp, and devices. The container has a writable filesystem, network access through Docker's bridge, and password-authenticated `sudo` for the desktop account by default. [Docker runtime options](https://docs.docker.com/engine/containers/run/#runtime-privilege-and-linux-capabilities)
+The container includes Wine for 32-bit and 64-bit Windows programs, Xvfb, and X11 utilities such as XClock, XEyes, XCalc, and XEdit. Use Docker Engine with Docker Compose v2. Docker uses the host's runtime defaults for capabilities, seccomp, and devices. The container has a writable filesystem, network access through Docker's bridge, and password-authenticated `sudo` for the desktop account by default. [Docker runtime options](https://docs.docker.com/engine/containers/run/#runtime-privilege-and-linux-capabilities)
 
 Set the desktop account when creating the container. Both image tags use the same variables.
 
