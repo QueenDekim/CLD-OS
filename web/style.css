@@ -322,7 +322,9 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .taskbar-count { flex-shrink: 0; margin-left: auto; font-size: 10px; font-weight: bold; }
 .taskbar-icon-only .taskbar-count { position: absolute; top: 1px; right: 2px; padding-inline: 1px;
   background: var(--r95-color-headerBackground); color: var(--r95-color-headerText); line-height: 1; }
-.taskbar-overflow { flex: 0 0 auto; font-weight: bold; }
+.taskbar-overflow { flex: 0 0 auto; }
+.taskbar-overflow-icon { display: block; width: 2px; height: 2px; background: currentColor;
+  box-shadow: -4px 0 currentColor, 4px 0 currentColor; }
 .taskbar-popup { position: fixed; left: 2px; bottom: calc(var(--viewport-bottom) + var(--taskbar-height) + 2px); z-index: 100020;
   padding: 4px; max-width: calc(100vw - 4px); max-height: calc(var(--viewport-height) - var(--taskbar-height) - 6px);
   overflow: auto; overscroll-behavior: contain; background: var(--r95-color-material); color: var(--r95-color-materialText); }

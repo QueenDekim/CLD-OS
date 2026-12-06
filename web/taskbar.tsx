@@ -300,7 +300,7 @@ export function DesktopTaskbar({ user, groups, windowOrder, active, shortcuts, r
           cancelPopupTimer();
           const anchor = event.currentTarget;
           setPopup(current => current?.id === 'overflow' ? undefined : { id: 'overflow', anchor, hold: true });
-        }}>…</Button>}
+        }}><span className="taskbar-overflow-icon" aria-hidden="true"/></Button>}
     </Frame>, slot)}
     {showPopup && createPortal(<Frame ref={popupBox} className="taskbar-popup" boxShadow="$out"
       aria-label={openedGroup?.title ?? t('Остальные приложения')} onPointerEnter={cancelPopupTimer} onPointerLeave={leavePopup}>
