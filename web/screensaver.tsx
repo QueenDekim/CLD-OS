@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import type { ScreenSaver, ScreenSaverAssets, ScreensaverId } from '@dekimdev/screensavers';
 import { useUi } from './preferences';
 
-const activity = ['pointerdown', 'pointermove', 'wheel', 'keydown', 'focusin'] as const;
+const activity = ['pointerdown', 'pointermove', 'wheel', 'keydown'] as const;
 let rendererImport: Promise<typeof import('@dekimdev/screensavers')> | undefined;
 let desktopCapture: Promise<typeof import('html2canvas')> | undefined;
 type PreparedSaver = { preset: ScreensaverId; Renderer: typeof ScreenSaver; assets?: ScreenSaverAssets };
@@ -67,19 +67,26 @@ export function useScreensaverIdle(enabled: boolean, delay: number, start: () =>
   callback.current = start;
   useEffect(() => {
     if (!enabled) return;
-    const reset = () => { lastActivity = performance.now(); };
-    let lastActivity = performance.now();
+    let deadline = Date.now() + delay;
+    const reset = () => { deadline = Date.now() + delay; };
+    const checkDeadline = () => {
+      if (Date.now() < deadline) return;
+      reset();
+      callback.current();
+    };
     const timer = window.setInterval(() => {
-      // Input inside a cross-origin frame cannot be observed by the desktop.
-      if (document.hidden || document.activeElement instanceof HTMLIFrameElement) return reset();
-      if (performance.now() - lastActivity >= delay) { reset(); callback.current(); }
+      // The desktop cannot observe input in an active cross-origin frame.
+      if (!document.hidden && document.hasFocus() && document.activeElement instanceof HTMLIFrameElement) return reset();
+      checkDeadline();
     }, 500);
     for (const event of activity) document.addEventListener(event, reset, { capture: true, passive: true });
-    document.addEventListener('visibilitychange', reset);
+    document.addEventListener('visibilitychange', checkDeadline);
+    window.addEventListener('focus', checkDeadline);
     return () => {
       window.clearInterval(timer);
       for (const event of activity) document.removeEventListener(event, reset, true);
-      document.removeEventListener('visibilitychange', reset);
+      document.removeEventListener('visibilitychange', checkDeadline);
+      window.removeEventListener('focus', checkDeadline);
     };
   }, [enabled, delay]);
 }
