@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, FormEvent, PointerEvent, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { createPortal } from 'react-dom';
 import { Cursor } from '@react95/core/Cursor';
 import { Tooltip } from '@react95/core/Tooltip';
 import { Button, TextInput, Frame as RetroFrame, TitleBar } from './design';
@@ -156,7 +157,8 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
   const frame = useRef<HTMLDivElement>(null);
   const [measured, setMeasured] = useState<NativeSize>();
   const drag = useRef<{ pointer: number; start: WindowPosition; shown: WindowPosition; original: WindowPosition }>();
-  const resize = useRef<{ x: number; y: number; size: NativeSize; scale: number }>();
+  const resize = useRef<{ pointer: number; x: number; y: number; size: NativeSize;
+    sizeAt: (dx: number, dy: number) => NativeSize }>();
   const requestResize = useRef(onResize);
   requestResize.current = onResize;
   const [draft, setDraft] = useState<NativeSize>();
@@ -166,11 +168,11 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
   const contentHeight = geometry && Math.round(geometry.height * scale);
   const windowWidth = contentWidth === undefined ? measured?.width ?? (viewport.compact ? viewport.width : 115) : contentWidth + chrome.width;
   const visibleHeight = contentHeight === undefined ? measured?.height ?? (viewport.compact ? viewport.height : 86) : contentHeight + chrome.height;
-  const fit = ({ x, y }: WindowPosition) => viewport.compact
-    ? { x: Math.max(0, Math.min(Math.round(x), viewport.width - windowWidth)),
-        y: Math.max(0, Math.min(Math.round(y), viewport.height - visibleHeight)) }
-    : { x: Math.max(62 - windowWidth, Math.min(Math.round(x), viewport.width - 62)),
-        y: Math.max(-6, Math.min(Math.round(y), viewport.height - Math.min(26, visibleHeight))) };
+  const fit = ({ x, y }: WindowPosition, width = windowWidth, height = visibleHeight) => viewport.compact
+    ? { x: Math.max(0, Math.min(Math.round(x), viewport.width - width)),
+        y: Math.max(0, Math.min(Math.round(y), viewport.height - height)) }
+    : { x: Math.max(62 - width, Math.min(Math.round(x), viewport.width - 62)),
+        y: Math.max(-6, Math.min(Math.round(y), viewport.height - Math.min(26, height))) };
   const shown = item.maximized ? { x: 0, y: 0 } : fit(item);
   const { x: left, y: top } = shown;
   const measure = !item.native && !item.maximized && !item.hidden;
@@ -189,16 +191,15 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
     const element = frame.current;
     if (!measure || !element) return;
     const update = () => {
-      const { offsetWidth: width, offsetHeight: height, style } = element;
+      const { offsetWidth: width, offsetHeight: height } = element;
       if (!width || !height) return;
       setMeasured(previous => previous?.width === width && previous.height === height ? previous : { width, height });
-      if (style.width && style.height) onShellResize(item.id, { width: parseFloat(style.width), height: parseFloat(style.height) });
     };
     const observer = new ResizeObserver(update);
     update();
     observer.observe(element);
     return () => observer.disconnect();
-  }, [measure, item.id, onShellResize]);
+  }, [measure, item.id]);
   const locked = !canResizeWindow(item);
   const beginDrag = (event: PointerEvent<HTMLDivElement>) => {
     if (item.maximized || event.button !== 0 || (event.target as HTMLElement).closest('button')) return;
@@ -210,6 +211,39 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
     const next = fit({ x: start.shown.x + event.clientX - start.start.x, y: start.shown.y + event.clientY - start.start.y });
     return { x: next.x === start.shown.x ? start.original.x : next.x, y: next.y === start.shown.y ? start.original.y : next.y };
   }
+  function resizeGesture() {
+    const native = item.native;
+    if (native) {
+      const size = geometry ?? native;
+      return { size, sizeAt: (dx: number, dy: number) =>
+        constrainSize(native, size.width + dx / scale, size.height + dy / scale) };
+    }
+    const element = frame.current;
+    if (!element) return;
+    const size = { width: element.offsetWidth, height: element.offsetHeight };
+    const style = getComputedStyle(element);
+    const minWidth = Math.min(size.width, parseFloat(style.minWidth) || 62);
+    const minHeight = Math.min(size.height, parseFloat(style.minHeight) || 46);
+    const maxWidth = Math.max(minWidth, viewport.width);
+    const maxHeight = Math.max(minHeight, viewport.height);
+    return { size, sizeAt: (dx: number, dy: number) => ({
+      width: Math.min(maxWidth, Math.max(minWidth, size.width + Math.round(dx))),
+      height: Math.min(maxHeight, Math.max(minHeight, size.height + Math.round(dy)))
+    }) };
+  }
+  const commitResize = (size: NativeSize, previous: NativeSize) => {
+    if (size.width === previous.width && size.height === previous.height) return;
+    if (item.native) onResize(size);
+    else onShellResize(item.id, size);
+  };
+  const outlinePosition = draft && !item.native ? fit(item, draft.width, draft.height) : shown;
+  const outline = draft && (item.native ? {
+    left, top,
+    width: Math.min(viewport.width - left, Math.round(draft.width * scale) + chrome.width),
+    height: Math.min(viewport.height - top, Math.round(draft.height * scale) + chrome.height)
+  } : {
+    left: outlinePosition.x, top: outlinePosition.y, ...draft
+  });
   const maximizeLabel = t(item.maximized ? 'Восстановить' : 'Развернуть');
   const title = item.native ? item.title : t(item.title);
   const Maximize = item.maximized ? TitleBar.Restore : TitleBar.Maximize;
@@ -246,31 +280,40 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
       </TitleBar.OptionsBox>
     </TitleBar>
     <div className="window-content">{children}</div>
-    {item.native?.resizable && !item.maximized && <Button className={`native-resize ${Cursor.NwseResize}`} aria-label={t('Изменить размер окна')}
+    {!locked && !item.maximized && <Button className={`window-resize ${Cursor.NwseResize}`} aria-label={t('Изменить размер окна')}
       onPointerDown={event => {
-        if (event.button !== 0 || !item.native) return;
-        resize.current = { x: event.clientX, y: event.clientY, size: geometry ?? item.native, scale };
+        if (event.button !== 0 || resize.current) return;
+        const gesture = resizeGesture();
+        if (!gesture) return;
+        resize.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, ...gesture };
         event.currentTarget.setPointerCapture(event.pointerId);
+        setDraft(gesture.size);
       }} onPointerMove={event => {
         const start = resize.current;
-        if (start && item.native) setDraft(constrainSize(item.native,
-          start.size.width + (event.clientX - start.x) / start.scale, start.size.height + (event.clientY - start.y) / start.scale));
+        if (start?.pointer === event.pointerId) setDraft(start.sizeAt(event.clientX - start.x, event.clientY - start.y));
       }} onPointerUp={event => {
         const start = resize.current;
-        if (start && item.native) {
-          onResize(constrainSize(item.native, start.size.width + (event.clientX - start.x) / start.scale,
-            start.size.height + (event.clientY - start.y) / start.scale));
-        }
-      }} onLostPointerCapture={() => { resize.current = undefined; setDraft(undefined); }}
+        if (start?.pointer !== event.pointerId) return;
+        resize.current = undefined;
+        setDraft(undefined);
+        commitResize(start.sizeAt(event.clientX - start.x, event.clientY - start.y), start.size);
+      }} onLostPointerCapture={event => {
+        if (resize.current?.pointer !== event.pointerId) return;
+        resize.current = undefined;
+        setDraft(undefined);
+      }}
       onKeyDown={event => {
-        if (!item.native || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+        if (resize.current || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+        const gesture = resizeGesture();
+        if (!gesture) return;
         event.preventDefault();
-        onResize(constrainSize(item.native, item.native.width + ({ ArrowLeft: -16, ArrowRight: 16 }[event.key] ?? 0),
-          item.native.height + ({ ArrowUp: -16, ArrowDown: 16 }[event.key] ?? 0)));
+        const step = item.native ? 16 * scale : 16;
+        commitResize(gesture.sizeAt(({ ArrowLeft: -step, ArrowRight: step }[event.key] ?? 0),
+          ({ ArrowUp: -step, ArrowDown: step }[event.key] ?? 0)), gesture.size);
       }}/>}
-    {draft && <div className="resize-outline" aria-hidden="true" style={{ left, top,
-      width: Math.min(viewport.width - left, Math.round(draft.width * scale) + chrome.width),
-      height: Math.min(viewport.height - top, Math.round(draft.height * scale) + chrome.height) }}/>}
+    {outline && createPortal(<div className={`resize-shield ${Cursor.NwseResize}`} aria-hidden="true">
+      <div className="resize-outline" style={outline}/>
+    </div>, document.body)}
   </RetroFrame>;
 }
 

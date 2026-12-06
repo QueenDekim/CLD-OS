@@ -45,7 +45,7 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .desk-window { position: absolute !important; display: flex !important; flex-direction: column; width: min(690px, calc(100vw - 20px));
   left: var(--window-x); top: var(--window-y); height: min(485px, calc(var(--visible-height) - 120px)); min-width: 260px; min-height: 155px;
   max-width: 100vw; max-height: calc(var(--visible-height) - var(--taskbar-height));
-  overflow: hidden; resize: both; box-shadow: 5px 6px 0 #10243355; }
+  overflow: hidden; box-shadow: 5px 6px 0 #10243355; }
 .desk-window[hidden] { display: none !important; }
 .desk-window[hidden][data-snapshot] { display: flex !important; opacity: 0; pointer-events: none; }
 .desk-window.terminal { width: min(745px, calc(100vw - 20px)); }
@@ -63,7 +63,7 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .caption-controls button { min-width: 21px; width: 21px; height: 21px; }
 .caption-controls button:disabled { opacity: .48; }
 .window-content { display: flex; flex: 1; min-height: 0; min-width: 0; padding: 5px; container-type: inline-size; }
-.native-resize { position: absolute; right: 0; bottom: 0; width: 13px; height: 13px; padding: 0; border: 0;
+.window-resize { position: absolute; right: 0; bottom: 0; width: 13px; height: 13px; padding: 0; border: 0;
   min-height: 0; min-width: 0; background: repeating-linear-gradient(135deg, transparent 0 2px, #757575 2px 3px, #eaeaea 3px 4px);
   touch-action: none; }
 .dialog-backdrop { position: fixed; inset: 0 0 auto; height: var(--viewport-height); z-index: 100020; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
@@ -141,7 +141,8 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .context-menu { position: fixed; z-index: 100040; max-width: min(260px, calc(100vw - 4px)); min-width: min(145px, calc(100vw - 4px)); margin: 0; }
 .context-menu ul { min-width: 145px; width: max-content; max-width: min(245px, calc(100vw - 4px)); }
 .context-menu [aria-disabled='true'] { color: #757575; cursor: default; }
-.resize-outline { position: fixed; z-index: 100001; pointer-events: none; border: 2px dashed #fff; outline: 1px solid #161616; }
+.resize-shield { position: fixed; inset: 0; z-index: 100001; touch-action: none; }
+.resize-outline { position: fixed; pointer-events: none; border: 2px dashed #fff; outline: 1px solid #161616; }
 .native-popup { position: fixed; z-index: 100005; pointer-events: auto; box-shadow: 1px 1px 3px #0006; touch-action: none; -webkit-touch-callout: none; }
 .taskbar-tray .tray-icon { min-width: 23px; min-height: 23px; width: 23px; height: 23px; padding: 0; background: transparent;
   border: 0; box-shadow: none; display: grid; place-items: center; }
