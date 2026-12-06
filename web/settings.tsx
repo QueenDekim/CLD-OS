@@ -9,10 +9,12 @@ import { Tab } from '@react95/core/Tab';
 import { Tooltip } from '@react95/core/Tooltip';
 import { Dropdown } from '@react95/core/Dropdown';
 import { Winhlp324001 } from '@react95/icons/Winhlp324001';
+import { screensaverPresets } from '@dekimdev/screensavers/presets';
+import type { ScreensaverId } from '@dekimdev/screensavers/presets';
 import { Button, Frame, TextInput } from './design';
 import { defaults, minimumStreamBitrate, useUi } from './preferences';
 import type { ScreensaverSettings, StreamQuality } from './preferences';
-import { errorText, request, rpc, toBase64 } from './api';
+import { errorText, rpc, toBase64 } from './api';
 import { Icon } from './icons';
 import { DesktopDialog, ErrorAlert } from './dialog';
 import { FilePicker } from './explorer';
@@ -23,23 +25,28 @@ import { cldVersion } from './version';
 const wallpapers = [['default', 'Стандартные'], ['teal', 'Бирюзовые'], ['navy', 'Синие']] as const;
 type Graphics = { available: boolean; enabled: boolean };
 type ScreensaverPreview = { ready: boolean; problem: string; start: () => void };
+const screensaverNames: Record<ScreensaverId, string> = {
+  blank: 'Чёрный экран', beziers: 'Кривые Безье', marquee: 'Бегущая строка',
+  mystify: 'Сплетение', starfield: 'Звёздное небо',
+  'pipes-3d': 'Трёхмерные трубы', 'maze-3d': 'Трёхмерный лабиринт', 'flying-windows': 'Летающие окна',
+  'text-3d': 'Трёхмерный текст', 'flying-objects-3d': 'Трёхмерные летающие объекты', 'flower-box-3d': 'Трёхмерный цветок',
+  'dangerous-creatures': 'Опасные существа', 'inside-your-computer': 'Внутри компьютера',
+  'leonardo-da-vinci': 'Леонардо да Винчи', science: 'Наука', nature: 'Природа',
+};
 function ScreensaverPane({ ready, problem, start }: ScreensaverPreview) {
   const { preferences, update, t } = useUi();
   const settings = preferences.screensaver;
-  const [catalog, setCatalog] = useState<{ available: boolean; entries: { id: string; name: string }[] }>();
-  const [notice, setNotice] = useState('');
   const [minutes, setMinutes] = useState(String(settings.minutes));
-  useEffect(() => { void request<NonNullable<typeof catalog>>('/api/screensavers').then(setCatalog, error => setNotice(errorText(error))); }, []);
   const configure = (values: Partial<ScreensaverSettings>) => update({ screensaver: { ...settings, ...values } });
-  const entries = catalog?.entries ?? [];
-  const selected = entries.find(entry => entry.id === settings.file);
-  const disabled = !catalog?.available || !selected;
+  const entries = screensaverPresets.map(({ id }) => ({ id, name: t(screensaverNames[id]) }));
+  const selected = entries.find(entry => entry.id === settings.preset);
+  const disabled = !selected;
   return <Fieldset className="screensaver-settings" legend={t('Заставка')}>
     <Frame className="screensaver-fields">
       <label htmlFor="screensaver-kind">{t('Вид заставки')}</label>
       <Dropdown id="screensaver-kind" options={[t('Отключена'), ...entries.map(entry => entry.name)]} value={selected?.name ?? t('Отключена')}
-        disabled={!catalog?.available} onChange={event => configure({
-          file: entries.find(entry => entry.name === event.currentTarget.value)?.id ?? null,
+        onChange={event => configure({
+          preset: entries.find(entry => entry.name === event.currentTarget.value)?.id ?? null,
         })}/>
       <label htmlFor="screensaver-delay">{t('Ожидание, мин.')}</label>
       <TextInput id="screensaver-delay" type="number" min={1} max={120} value={minutes} disabled={disabled}
@@ -48,14 +55,17 @@ function ScreensaverPane({ ready, problem, start }: ScreensaverPreview) {
           setMinutes(String(value));
           configure({ minutes: value });
         }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }}/>
+      {(settings.preset === 'marquee' || settings.preset === 'text-3d') && <>
+        <label htmlFor="screensaver-text">{t('Текст заставки')}</label>
+        <TextInput id="screensaver-text" maxLength={80} value={settings.preset === 'marquee' ? settings.text : settings.text3d}
+          onChange={event => configure({ [settings.preset === 'marquee' ? 'text' : 'text3d']: event.currentTarget.value })}/>
+      </>}
     </Frame>
     <Checkbox label={t('Требовать пароль при выходе из заставки')} disabled={disabled} checked={settings.lock}
       onChange={event => configure({ lock: event.currentTarget.checked })}/>
     <Button disabled={disabled || !ready} onClick={start}>{t('Просмотр')}</Button>
     {!disabled && !ready && !problem && <span role="status">{t('Подготовка заставки…')}</span>}
-    {catalog && !catalog.available && <span role="status">{t('Не установлен браузерный движок заставок')}</span>}
-    {catalog?.available && !entries.length && <span role="status">{t('Файлы заставок не установлены')}</span>}
-    {(notice || (!disabled && problem)) && <span role="alert">{t(notice || problem)}</span>}
+    {!disabled && problem && <span role="alert">{t(problem)}</span>}
   </Fieldset>;
 }
 

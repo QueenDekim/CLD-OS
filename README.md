@@ -78,17 +78,11 @@ Create shortcuts to apps, files, or folders by dragging to the desktop or using 
 
 The taskbar groups windows by application. Hover over a group or click it to choose a window. The **…** button lists groups that do not fit. Drag an application from **Programs** or an application shortcut from the desktop onto the taskbar to pin it. Explorer, Programs, and Terminal are pinned by default. The desktop includes an App Store shortcut. Change the taskbar height and choose icon-only buttons in **WebGUI Settings → Personalization**.
 
-**WebGUI Settings → Screen Saver** supports the original Windows 2000 Blank, Beziers, Marquee, Mystify and Starfield screen savers. The browser preloads the selected `.scr` and runs it locally through Berrry Wine. WebGPU presents the animation when available, with Canvas as the fallback. The settings include a preview, an idle delay, and an option to require the Linux password on resume. The lock next to the Start menu profile locks the workspace and keeps open windows. Automatic activation waits while a framed web app has keyboard focus. [Berrry Wine](https://github.com/vgrichina/berrry-wine)
+**WebGUI Settings → Screen Saver** offers sixteen presets, including Flying Windows, 3D Pipes, 3D Maze, 3D Text, 3D Flying Objects, 3D Flower Box, and five Microsoft Plus! effects. Marquee and 3D Text accept custom text. Science applies a moving lens to a snapshot of the workspace. CLD/OS preloads the React renderer and required media when a preset is selected. The 3D effects use WebGL 2, and WebGPU can present the browser-rendered frames when available. When **Require a password on resume** is enabled, the server locks the session as the idle screen saver starts. The password prompt appears when you move the pointer or press a key. The preview only shows the animation. Automatic activation waits while a framed web app has keyboard focus.
 
 To see the CLD/OS version, host OS, kernel, and architecture, choose **WebGUI Settings → About → Details** or run `winver` from **Start → Run**.
 
-Build the browser runtime with Git and Node.js 22 or later. On the CLD/OS host, install 7-Zip and extract the stock screen savers from the English Windows 2000 SP4 network installer. The installation script checks the archive checksum before extracting the files. [Archived Microsoft download details](https://legacyupdate.net/download-center/download/4127/windows-2000-sp4-network-install-for-it-professionals)
-
-```sh
-node deploy/build-screensaver-runtime.mjs build/screensaver-runtime
-sudo apt install p7zip-full
-sudo sh deploy/install-windows2000-savers.sh /path/to/W2KSP4_EN.EXE build/screensaver-runtime
-```
+CLD/OS temporarily uses the published `@dekimdev/screensavers` package. The standard `npm ci` and `npm run build` commands include the renderer and its media. [Screen saver package](https://www.npmjs.com/package/@dekimdev/screensavers)
 
 Right-click the taskbar to open **My Server**, go directly to **Personalization**, or choose a program to pin. **My Server** lists processes by owner, services, installed Debian packages, physical and virtual network adapters, disks, users, and groups. Select an owned process and choose a signal before confirming. CLD/OS administrators can change adapter state and edit local interactive accounts. The **Logs** tab and the service journal show new entries as they arrive, subject to the Linux account's journal permissions. Filter by message, source, or priority. Scrolling up pauses following, and scrolling to the bottom or selecting **Jump to end** resumes it.
 

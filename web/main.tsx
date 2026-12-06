@@ -38,7 +38,7 @@ import { NetworkStatus } from './network-status';
 import { MonitorWidgets, useMonitorWidgets, widgetTitles } from './monitor-widgets';
 import { escapeKeyboard } from './pointer-lock';
 import { Lock } from '@react95/icons/Lock';
-import { Screensaver, useScreensaverIdle } from './screensaver';
+import { captureSaverDesktop, Screensaver, useScreensaverIdle, useScreensaverRenderer } from './screensaver';
 import './style.css';
 
 const shortcuts = {
@@ -274,8 +274,9 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
   </RetroFrame>;
 }
 
-function Desktop({ user, signOut, lock, locked, initialLayout, initialSession }: {
+function Desktop({ user, signOut, lock, locked, setSaverVisible, initialLayout, initialSession }: {
   user: Identity; signOut: () => void; lock: () => Promise<void>; locked: boolean;
+  setSaverVisible: (visible: boolean) => void;
   initialLayout: WindowLayout; initialSession: SessionLayout;
 }) {
   const { t, update, preferences } = useUi();
@@ -296,13 +297,14 @@ function Desktop({ user, signOut, lock, locked, initialLayout, initialSession }:
   const sessionSave = useRef<{ updated: number; windows: WindowSession }>();
   const saveTimer = useRef<ReturnType<typeof setTimeout>>();
   const locking = useRef(false);
-  const [saver, setSaver] = useState(false);
-  const [preparedSaver, setPreparedSaver] = useState<string>();
-  const [saverProblem, setSaverProblem] = useState<{ file: string; message: string }>();
-  const saverFile = preferences.screensaver.file;
-  const saverReady = !!saverFile && preparedSaver === saverFile;
-  const wasUnlocked = useRef(false);
-  if (!locked) wasUnlocked.current = true;
+  const saverPreset = preferences.screensaver.preset;
+  const { prepared: preparedSaver, problem: saverProblem } = useScreensaverRenderer(saverPreset, locked);
+  const [saver, setSaver] = useState<typeof preparedSaver>();
+  const saverCurrent = useRef(preparedSaver);
+  saverCurrent.current = preparedSaver;
+  const saverPending = useRef(false);
+  const saverLock = useRef<Promise<void>>();
+  const desktopRef = useRef<HTMLElement>(null);
   async function lockWorkspace() {
     if (locked || locking.current) return;
     locking.current = true;
@@ -313,9 +315,30 @@ function Desktop({ user, signOut, lock, locked, initialLayout, initialSession }:
     } catch (error) { notify(errorText(error)); }
     finally { locking.current = false; }
   }
-  useScreensaverIdle(!locked && !saver && saverReady, preferences.screensaver.minutes * 60_000, () => {
-    setSaver(true);
-    if (preferences.screensaver.lock) void lockWorkspace();
+  async function startSaver(automatic = false) {
+    if (!preparedSaver || saverPending.current) return;
+    saverPending.current = true;
+    try {
+      let prepared = preparedSaver;
+      if (prepared.preset === 'science' && desktopRef.current) {
+        const desktop = await captureSaverDesktop(desktopRef.current);
+        if (saverCurrent.current !== preparedSaver) return;
+        prepared = { ...prepared, assets: { images: {}, desktop } };
+      }
+      setSaver(prepared);
+      setSaverVisible(true);
+      saverLock.current = automatic && preferences.screensaver.lock ? lockWorkspace() : undefined;
+    } catch { notify('Не удалось запустить заставку'); }
+    finally { saverPending.current = false; }
+  }
+  async function dismissSaver() {
+    await saverLock.current;
+    saverLock.current = undefined;
+    setSaver(undefined);
+    setSaverVisible(false);
+  }
+  useScreensaverIdle(!locked && !saver && !!preparedSaver, preferences.screensaver.minutes * 60_000, () => {
+    void startSaver(true);
   });
   const positions = useRef(initialLayout.saved);
   const restoredPositions = useRef(initialLayout.live);
@@ -893,7 +916,7 @@ function Desktop({ user, signOut, lock, locked, initialLayout, initialSession }:
       confirmText: 'Закрыть', confirm: () => void rpc('window', { id, action: 'force-close' }).catch(error => setProblem(errorText(error))) });
   }
   const widgets = monitors.items.length > 0 ? <MonitorWidgets layout={monitors} viewport={viewport}/> : undefined;
-  return <main className={`desktop ${Cursor.Auto}`}
+  return <main ref={desktopRef} className={`desktop ${Cursor.Auto}`}
     onContextMenu={event => {
       if (event.target !== event.currentTarget && !(event.target as Element).classList.contains('desktop-icons')) return;
       event.preventDefault();
@@ -958,7 +981,7 @@ function Desktop({ user, signOut, lock, locked, initialLayout, initialSession }:
       {item.app === 'system' && <SystemPane user={{ ...user, ...profile }} instance={item.runtime} onProfile={setProfile}/>}
       {item.app === 'settings' && <SettingsPane home={user.home} instance={item.runtime} compact={viewport.compact}
         personalizationRequest={item.personalizationRequest} showVersion={() => void open('winver')} screensaver={{
-          ready: saverReady, problem: saverProblem?.file === saverFile ? saverProblem.message : '', start: () => setSaver(true),
+          ready: !!preparedSaver, problem: saverProblem, start: () => { void startSaver(); },
         }}/>}
       {item.app === 'winver' && <WinVer user={user} close={() => control(item, 'close')}/>}
       {item.app === 'starting' && <AppLoading message="Запуск программы…"
@@ -1039,21 +1062,15 @@ function Desktop({ user, signOut, lock, locked, initialLayout, initialSession }:
         void rpc('chooser', { action: 'cancel', id }).then(() => setChoosers(current => current.filter(request => request.id !== id)),
           error => notify(errorText(error)));
       } }}/>}
-    {saverFile && wasUnlocked.current && <Screensaver key={saverFile} file={saverFile} active={saver}
-      dismiss={() => setSaver(false)} onReady={ready => {
-        setPreparedSaver(ready ? saverFile : undefined);
-        if (ready) setSaverProblem(undefined);
-      }} onError={message => {
-        setSaverProblem({ file: saverFile, message });
-        if (saver) notify(message);
-        setSaver(false);
-      }}/>}
+    {saver && <Screensaver {...saver} text={saver.preset === 'text-3d' ? preferences.screensaver.text3d : preferences.screensaver.text}
+      dismiss={() => void dismissSaver()} onError={() => { void dismissSaver(); notify('Не удалось запустить заставку'); }}/>}
   </main>;
 }
 
 function App() {
   const [user, setUser] = useState<Identity | null>();
   const [locked, setLocked] = useState(false);
+  const [saverVisible, setSaverVisible] = useState(false);
   const [layout, setLayout] = useState<{ user: Identity; windows: WindowLayout; session: SessionLayout }>();
   const [notice, setNotice] = useState('');
   useEffect(() => {
@@ -1064,7 +1081,7 @@ function App() {
       if (!(error instanceof ApiError && error.status === 401)) setNotice(errorText(error));
       setUser(null);
     });
-    const expired = () => { setUser(null); setLocked(false); };
+    const expired = () => { setUser(null); setLocked(false); setSaverVisible(false); };
     const verifyLock = () => {
       void request<Identity>('/api/me').then(identity => { if (identity.locked) setLocked(true); }, () => {});
     };
@@ -1096,11 +1113,11 @@ function App() {
   }, [locked]);
   const account = user ? `${user.host}:${user.username}` : undefined;
   return <UiProvider key={account ?? 'login'} account={account}>
-    {user && layout?.user === user && <div hidden={locked}><Desktop user={user} locked={locked} initialLayout={layout.windows}
+    {user && layout?.user === user && <div hidden={locked}><Desktop user={user} locked={locked} setSaverVisible={setSaverVisible} initialLayout={layout.windows}
       initialSession={layout.session} lock={async () => { await request('/api/lock', {}); setLocked(true); }} signOut={() => {
         void request('/api/logout', {}).then(() => setUser(null), error => setNotice(errorText(error)));
       }}/></div>}
-    {(user === null || (user && locked)) && <Login key={locked ? 'unlock' : 'login'} lockedUser={locked ? user ?? undefined : undefined}
+    {(user === null || (user && locked && !saverVisible)) && <Login key={locked ? 'unlock' : 'login'} lockedUser={locked ? user ?? undefined : undefined}
       onLogin={identity => {
         setUser(current => current && !current.locked && current.workspace === identity.workspace ? current : identity);
         setLocked(false);

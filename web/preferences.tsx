@@ -1,13 +1,25 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { screensaverPresets } from '@dekimdev/screensavers/presets';
+import type { ScreensaverId } from '@dekimdev/screensavers/presets';
 import { translate } from './locale';
 import { darkTheme } from './theme';
 
 export type StreamQuality = { fps: number; depth: number; bitrate: number; adaptive: boolean };
-export type ScreensaverSettings = { file: string | null; minutes: number; lock: boolean };
-const previousScreensavers: Record<string, string> = {
-  stars: 'ssstars.scr', pipes: 'sspipes.scr', marquee: 'ssmarque.scr', blank: 'scrnsave.scr',
+export type ScreensaverSettings = { preset: ScreensaverId | null; minutes: number; lock: boolean; text: string; text3d: string };
+const previousScreensavers: Record<string, ScreensaverId> = {
+  stars: 'starfield', orbit: 'starfield', ribbons: 'beziers', prism: 'mystify', message: 'marquee',
+  'scrnsave.scr': 'blank', 'ssbezier.scr': 'beziers', 'ssmyst.scr': 'mystify',
+  'ssmarque.scr': 'marquee', 'ssstars.scr': 'starfield',
+  'sspipes.scr': 'pipes-3d', pipes: 'pipes-3d', circuits: 'pipes-3d',
+  'ssmaze.scr': 'maze-3d',
 };
+
+function readScreensaverPreset(saved: { preset?: unknown; file?: unknown; kind?: unknown } | undefined): ScreensaverId | null {
+  const value = saved?.preset !== undefined ? saved.preset : saved?.file !== undefined ? saved.file : saved?.kind;
+  return screensaverPresets.find(item => item.id === value)?.id ??
+    (typeof value === 'string' && Object.hasOwn(previousScreensavers, value) ? previousScreensavers[value] : null);
+}
 export const minimumStreamBitrate = (adaptive: boolean) => adaptive ? 1000 : 256;
 
 function normalizeStreamQuality(quality: StreamQuality): StreamQuality {
@@ -30,7 +42,7 @@ export const defaults: Preferences = {
   language: 'ru', theme: 'light', text: 100, icons: 100, wallpaper: 'default', picture: '', explorer: 'icons', streamDebug: false,
   streamQuality: { fps: 30, depth: 24, bitrate: 6000, adaptive: false },
   taskbarIconsOnly: false, taskbarHeight: null,
-  screensaver: { file: null, minutes: 5, lock: true },
+  screensaver: { preset: null, minutes: 5, lock: true, text: 'Windows NT 5.0', text3d: 'OpenGL' },
   widgets: { cpu: false, memory: false, disk: false, http: false, icmp: false },
   probes: { http: '', icmp: '' },
 };
@@ -46,10 +58,11 @@ function read(key: string): Preferences {
         ? { [saved.probeType === 'icmp' ? 'icmp' : 'http']: saved.probeTarget } : {}), ...saved.probes },
       streamQuality: normalizeStreamQuality({ ...defaults.streamQuality, ...saved.streamQuality }),
       screensaver: {
-        file: typeof saved.screensaver?.file === 'string' ? saved.screensaver.file
-          : Object.hasOwn(previousScreensavers, saved.screensaver?.kind) ? previousScreensavers[saved.screensaver.kind] : null,
+        preset: readScreensaverPreset(saved.screensaver),
         minutes: Math.max(1, Math.min(120, Math.round(Number(saved.screensaver?.minutes)) || defaults.screensaver.minutes)),
         lock: saved.screensaver?.lock !== false,
+        text: typeof saved.screensaver?.text === 'string' ? saved.screensaver.text.slice(0, 80) : defaults.screensaver.text,
+        text3d: typeof saved.screensaver?.text3d === 'string' ? saved.screensaver.text3d.slice(0, 80) : defaults.screensaver.text3d,
       },
       taskbarIconsOnly: saved.taskbarIconsOnly === true,
       taskbarHeight: typeof saved.taskbarHeight === 'number' && Number.isFinite(saved.taskbarHeight)

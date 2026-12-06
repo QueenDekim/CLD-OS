@@ -1,10 +1,66 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import type { ScreenSaver, ScreenSaverAssets, ScreensaverId } from '@dekimdev/screensavers';
 import { useUi } from './preferences';
-import { errorText } from './api';
-import { AppLoading } from './app-loading';
 
 const activity = ['pointerdown', 'pointermove', 'wheel', 'keydown', 'focusin'] as const;
+let rendererImport: Promise<typeof import('@dekimdev/screensavers')> | undefined;
+let desktopCapture: Promise<typeof import('html2canvas')> | undefined;
+type PreparedSaver = { preset: ScreensaverId; Renderer: typeof ScreenSaver; assets?: ScreenSaverAssets };
+
+function preloadDesktopCapture() {
+  return desktopCapture ??= import('html2canvas').catch(error => {
+    desktopCapture = undefined;
+    throw error;
+  });
+}
+
+export async function captureSaverDesktop(desktop: HTMLElement) {
+  const { default: capture } = await preloadDesktopCapture();
+  const styles = new Map<string, string>();
+  for (const sheet of document.styleSheets) {
+    if (!sheet.href || sheet.disabled || !(sheet.ownerNode instanceof HTMLLinkElement)) continue;
+    try { styles.set(sheet.href, Array.from(sheet.cssRules, rule => rule.cssText).join('\n')); }
+    catch { /* Cross-origin styles are handled by the browser. */ }
+  }
+  return capture(desktop, {
+    logging: false,
+    scale: Math.min(devicePixelRatio, 2, 1920 / desktop.clientWidth, 1080 / desktop.clientHeight),
+    useCORS: true,
+    onclone(clone) {
+      for (const link of clone.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')) {
+        const css = styles.get(link.href);
+        if (css === undefined) continue;
+        const style = clone.createElement('style');
+        style.media = link.media;
+        style.textContent = css;
+        link.replaceWith(style);
+      }
+    },
+  });
+}
+
+export function useScreensaverRenderer(preset: ScreensaverId | null, locked: boolean) {
+  const [prepared, setPrepared] = useState<PreparedSaver>();
+  const [failure, setFailure] = useState<{ preset: ScreensaverId; message: string }>();
+  useEffect(() => {
+    if (!preset || locked || prepared?.preset === preset) return;
+    let active = true;
+    setFailure(undefined);
+    rendererImport ??= import('@dekimdev/screensavers').catch(error => {
+      rendererImport = undefined;
+      throw error;
+    });
+    void Promise.all([rendererImport, preset === 'science' ? preloadDesktopCapture() : undefined]).then(
+      ([module]) => { if (active) setPrepared({ preset, Renderer: module.ScreenSaver }); },
+      () => {
+        if (active) setFailure({ preset, message: 'Не удалось запустить заставку' });
+      },
+    );
+    return () => { active = false; };
+  }, [preset, locked, prepared?.preset]);
+  return { prepared: prepared?.preset === preset ? prepared : undefined, problem: failure?.preset === preset ? failure.message : '' };
+}
 
 export function useScreensaverIdle(enabled: boolean, delay: number, start: () => void) {
   const callback = useRef(start);
@@ -28,86 +84,42 @@ export function useScreensaverIdle(enabled: boolean, delay: number, start: () =>
   }, [enabled, delay]);
 }
 
-export function Screensaver({ file, active, dismiss, onReady, onError }: {
-  file: string; active: boolean; dismiss: () => void;
-  onReady: (ready: boolean) => void; onError: (message: string) => void;
+export function Screensaver({ Renderer, preset, text, dismiss, assets, onError }: PreparedSaver & {
+  text: string; dismiss: () => void; onError: () => void;
 }) {
   const { t } = useUi();
-  const frame = useRef<HTMLIFrameElement>(null);
-  const callbacks = useRef({ dismiss, onReady, onError });
-  callbacks.current = { dismiss, onReady, onError };
-  const [painted, setPainted] = useState(false);
-  const running = useRef(false);
+  const overlay = useRef<HTMLDivElement>(null);
+  const wakeUp = useRef(dismiss);
+  wakeUp.current = dismiss;
 
   useEffect(() => {
-    callbacks.current.onReady(false);
-    const controller = new AbortController();
-    const payload = fetch(`/api/screensavers/${encodeURIComponent(file)}`, { signal: controller.signal })
-      .then(async response => {
-        if (!response.ok) throw new Error(await response.text());
-        return response.arrayBuffer();
-      });
-    let sent = false;
-    function fail(message: string) {
-      callbacks.current.onReady(false);
-      callbacks.current.onError(message);
-    }
-    void payload.catch(error => { if (!controller.signal.aborted) fail(errorText(error)); });
-    const timeout = window.setTimeout(() => fail('Не удалось запустить заставку'), 20_000);
-    const message = (event: MessageEvent) => {
-      if (event.source !== frame.current?.contentWindow || event.origin !== 'null') return;
-      if (event.data?.screensaver === 'ready' && !sent) {
-        sent = true;
-        void payload.then(bytes => {
-          if (!controller.signal.aborted) frame.current?.contentWindow?.postMessage({ screensaver: 'prepare', file, bytes }, '*', [bytes]);
-        }).catch(() => {});
-      } else if (event.data?.screensaver === 'prepared') {
-        window.clearTimeout(timeout);
-        callbacks.current.onReady(true);
-      } else if (event.data?.screensaver === 'started') {
-        setPainted(true);
-      } else if (event.data?.screensaver === 'error') {
-        window.clearTimeout(timeout);
-        fail('Не удалось запустить заставку');
-      }
-    };
-    window.addEventListener('message', message);
-    return () => {
-      controller.abort();
-      window.clearTimeout(timeout);
-      window.removeEventListener('message', message);
-    };
-  }, [file]);
-
-  useEffect(() => {
-    if (!active) {
-      if (running.current) {
-        running.current = false;
-        callbacks.current.onReady(false);
-        frame.current?.contentWindow?.postMessage({ screensaver: 'stop' }, '*');
-      }
-      setPainted(false);
-      return;
-    }
-    running.current = true;
-    if (document.fullscreenElement && !document.fullscreenElement.contains(frame.current)) {
+    overlay.current?.focus({ preventScroll: true });
+    if (document.fullscreenElement && !document.fullscreenElement.contains(overlay.current)) {
       void document.exitFullscreen().catch(() => {});
     }
-    frame.current?.contentWindow?.postMessage({ screensaver: 'start' }, '*');
-    const started = performance.now();
+    let waking = false;
+    let location: [number, number] | undefined;
     const wake = (event: Event) => {
-      if (performance.now() - started < 300 && event.type === 'pointermove') return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      callbacks.current.dismiss();
+      if (waking || !event.isTrusted) return;
+      if (event instanceof PointerEvent && event.type === 'pointermove') {
+        const moved = location
+          ? location[0] !== event.screenX || location[1] !== event.screenY
+          : event.movementX !== 0 || event.movementY !== 0;
+        location = [event.screenX, event.screenY];
+        if (!moved) return;
+      }
+      if (event.type === 'pointerdown') return;
+      waking = true;
+      wakeUp.current();
     };
-    const events = ['pointerup', 'pointermove', 'keydown', 'wheel'];
+    const events = ['pointerdown', 'pointerup', 'pointermove', 'keydown', 'wheel'];
     for (const event of events) window.addEventListener(event, wake, { capture: true, passive: false });
     return () => { for (const event of events) window.removeEventListener(event, wake, true); };
-  }, [active]);
+  }, []);
 
-  return createPortal(<div className={`screensaver${active ? '' : ' screensaver-preload'}`} aria-hidden={!active}>
-    {active && !painted && <AppLoading message="Запуск заставки…"/>}
-    <iframe ref={frame} sandbox="allow-scripts" title={t('Заставка')} tabIndex={-1} src="/screensaver-runtime/index.html"/>
+  return createPortal(<div ref={overlay} className="screensaver" tabIndex={-1}>
+    <Renderer preset={preset} text={text} assets={assets} label={t('Заставка')} onError={onError}/>
   </div>, document.body);
 }

@@ -16,7 +16,6 @@ from urllib.parse import urlsplit
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSCloseCode, WSMsgType, web
 import store_packages as packages
-import screensavers
 from web_library import media_type
 from stream_quality import AdaptiveBitrate, StreamQuality
 from uploads import UPLOAD_CHUNK, UPLOAD_ID
@@ -233,34 +232,6 @@ async def lock_session(request):
             await asyncio.gather(*(close_stream(socket) for socket in list(session.streams.values())))
         await asyncio.shield(lock())
     return web.json_response(None)
-
-
-async def screensaver_catalog(request):
-    await session_for(request)
-    return web.json_response(screensavers.catalog())
-
-
-async def screensaver_executable(request):
-    await session_for(request)
-    path = screensavers.executable(request.match_info['name'])
-    if path is None:
-        raise web.HTTPNotFound()
-    return web.FileResponse(path, headers={'Content-Type': 'application/octet-stream',
-                                           'Content-Disposition': 'attachment'})
-
-
-async def screensaver_runtime(request):
-    root = screensavers.RUNTIME.resolve()
-    path = (root / request.match_info['file']).resolve()
-    if not path.is_relative_to(root) or not path.is_file():
-        raise web.HTTPNotFound()
-    return web.FileResponse(path, headers={
-        'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'no-cache' if path.suffix == '.html' else 'public, max-age=3600',
-        'Content-Security-Policy': "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; "
-                                   "connect-src 'self'; style-src 'self'; img-src 'self' data: blob:; "
-                                   "font-src 'self' data: blob:; frame-ancestors 'self'; base-uri 'none'",
-    })
 
 
 async def logout(request):
@@ -1194,9 +1165,6 @@ if __name__ == '__main__':
     app.cleanup_ctx.append(cleanup)
     app.add_routes([web.get('/', index), web.get('/health', health), web.get('/api/me', me),
                     web.post('/api/login', login), web.post('/api/logout', logout), web.post('/api/lock', lock_session), web.post('/api/rpc', rpc),
-                    web.get('/api/screensavers', screensaver_catalog),
-                    web.get('/api/screensavers/{name}', screensaver_executable),
-                    web.get('/screensaver-runtime/{file:.*}', screensaver_runtime),
                     web.get('/api/events/{feed}', events), web.get('/api/wallpapers/{identifier}', wallpaper),
                     web.get('/api/app-state/{instance}/{key}', application_state),
                     web.put('/api/app-state/{instance}/{key}', application_state),
