@@ -1116,23 +1116,37 @@ function App() {
   const [saverVisible, setSaverVisible] = useState(false);
   const [layout, setLayout] = useState<{ user: Identity; windows: WindowLayout; session: SessionLayout }>();
   const [notice, setNotice] = useState('');
+  const sessionRevision = useRef(0);
   useEffect(() => {
+    let active = true;
     void request<Identity>('/api/me').then(identity => {
+      if (!active) return;
       setLocked(!!identity.locked);
       setUser(identity);
     }, error => {
+      if (!active) return;
       if (!(error instanceof ApiError && error.status === 401)) setNotice(errorText(error));
       setUser(null);
     });
-    const expired = () => { setUser(null); setLocked(false); setSaverVisible(false); };
-    const verifyLock = () => {
-      void request<Identity>('/api/me').then(identity => { if (identity.locked) setLocked(true); }, () => {});
+    const verifySession = () => {
+      const revision = sessionRevision.current;
+      const current = () => active && revision === sessionRevision.current;
+      void request<Identity>('/api/me').then(identity => {
+        if (current() && identity.locked) setLocked(true);
+      }, error => {
+        if (!current() || !(error instanceof ApiError && error.status === 401)) return;
+        sessionRevision.current++;
+        setUser(null);
+        setLocked(false);
+        setSaverVisible(false);
+      });
     };
-    addEventListener('cld-session-expired', expired);
-    addEventListener('cld-session-locked', verifyLock);
+    addEventListener('cld-session-expired', verifySession);
+    addEventListener('cld-session-locked', verifySession);
     return () => {
-      removeEventListener('cld-session-expired', expired);
-      removeEventListener('cld-session-locked', verifyLock);
+      active = false;
+      removeEventListener('cld-session-expired', verifySession);
+      removeEventListener('cld-session-locked', verifySession);
     };
   }, []);
   useEffect(() => {
@@ -1158,10 +1172,14 @@ function App() {
   return <UiProvider key={account ?? 'login'} account={account}>
     {user && layout?.user === user && <div hidden={locked}><Desktop user={user} locked={locked} setSaverVisible={setSaverVisible} initialLayout={layout.windows}
       initialSession={layout.session} lock={async () => { await request('/api/lock', {}); setLocked(true); }} signOut={() => {
-        void request('/api/logout', {}).then(() => setUser(null), error => setNotice(errorText(error)));
+        void request('/api/logout', {}).then(() => {
+          sessionRevision.current++;
+          setUser(null);
+        }, error => setNotice(errorText(error)));
       }}/></div>}
     {(user === null || (user && locked && !saverVisible)) && <Login key={locked ? 'unlock' : 'login'} lockedUser={locked ? user ?? undefined : undefined}
       onLogin={identity => {
+        sessionRevision.current++;
         setUser(current => current && !current.locked && current.workspace === identity.workspace ? current : identity);
         setLocked(false);
       }}/>}
