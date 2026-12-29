@@ -74,6 +74,7 @@ export function useApplicationState(iframe: RefObject<HTMLIFrameElement>, origin
   const [restoring, setRestoring] = useState(0);
   useLayoutEffect(() => {
     if (origin === 'null' && !channel) return;
+    const temporary = new Map<string, unknown>();
     const pending = writes.current;
     let active = true;
     const target = channel ?? window;
@@ -86,6 +87,11 @@ export function useApplicationState(iframe: RefObject<HTMLIFrameElement>, origin
       if (!channel && (event.origin !== origin || event.source !== iframe.current?.contentWindow)) return;
       const { kind, key, value } = event.data ?? {};
       if (typeof key !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(key)) return;
+      if (!instance) {
+        if (kind === 'cld:load-state') reply({ kind, key, value: temporary.get(key) });
+        if (kind === 'cld:save-state' && (temporary.size < 32 || temporary.has(key))) temporary.set(key, value);
+        return;
+      }
       if (kind === 'cld:load-state') {
         if (channel) setRestoring(current => current + 1);
         reply({ kind: 'cld:state-loading', key });

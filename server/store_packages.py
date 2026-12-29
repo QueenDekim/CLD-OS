@@ -50,6 +50,21 @@ def validate_icon(data, content_type):
         raise ValueError('invalid icon asset')
 
 
+def credit_profile(profile):
+    if not isinstance(profile, dict):
+        raise ValueError('invalid credit profile')
+    label, url = profile.get('name'), profile.get('url')
+    if (not isinstance(label, str) or not label.strip() or len(label) > 100 or any(ord(char) < 32 for char in label)
+            or not isinstance(url, str) or not url.startswith('https://') or len(url) > 512
+            or '\\' in url or any(char.isspace() or ord(char) < 32 for char in url)):
+        raise ValueError('invalid credit profile')
+    parsed = urlsplit(url)
+    if (not parsed.hostname or parsed.username is not None or parsed.password is not None
+            or parsed.path in ('', '/') or parsed.query or parsed.fragment or parsed.port == 0):
+        raise ValueError('invalid credit profile')
+    return {'name': label, 'url': url}
+
+
 def metadata(raw):
     if not isinstance(raw, dict):
         raise ValueError('invalid app')
@@ -66,19 +81,12 @@ def metadata(raw):
             raise ValueError('invalid app categories')
         app['categories'] = categories
     if 'author' in raw:
-        author = raw['author']
-        if not isinstance(author, dict):
-            raise ValueError('invalid author')
-        label, url = author.get('name'), author.get('url')
-        if (not isinstance(label, str) or not label.strip() or len(label) > 100 or any(ord(char) < 32 for char in label)
-                or not isinstance(url, str) or not url.startswith('https://') or len(url) > 512
-                or '\\' in url or any(char.isspace() or ord(char) < 32 for char in url)):
-            raise ValueError('invalid author profile')
-        parsed = urlsplit(url)
-        if (not parsed.hostname or parsed.username is not None or parsed.password is not None
-                or parsed.path in ('', '/') or parsed.query or parsed.fragment or parsed.port == 0):
-            raise ValueError('invalid author profile')
-        app['author'] = {'name': label, 'url': url}
+        app['author'] = credit_profile(raw['author'])
+    if 'coauthors' in raw:
+        coauthors = raw['coauthors']
+        if not isinstance(coauthors, list) or not 1 <= len(coauthors) <= 16:
+            raise ValueError('invalid app coauthors')
+        app['coauthors'] = [credit_profile(profile) for profile in coauthors]
     if 'permissions' in raw:
         if raw['permissions'] not in ([], ['documents']):
             raise ValueError('invalid app permissions')

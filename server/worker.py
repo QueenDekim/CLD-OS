@@ -78,6 +78,81 @@ def run(*args, timeout=8):
     return result.stdout[:150000]
 
 
+def network_resources(endpoints):
+    resources = {}
+    # Use the session's mount namespace. Never probe hosts or mount a share on selection.
+    for row in Path('/proc/self/mountinfo').read_text(errors='replace').splitlines():
+        fields, _, tail = row.partition(' - ')
+        kind = tail.split()[0]
+        if kind in ('cifs', 'smb3', 'nfs', 'nfs4', 'fuse.sshfs', 'davfs', 'fuse.davfs', 'ceph', 'fuse.rclone', 'fuse.glusterfs'):
+            path = re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), fields.split()[4])
+            resources[path] = dict(name=Path(path).name, service=kind, path=path)
+    runtime = os.environ.get('XDG_RUNTIME_DIR')
+    if runtime:
+        try:
+            for share in (Path(runtime) / 'gvfs').iterdir():
+                protocol = share.name.partition(':')[0]
+                if protocol in ('smb-share', 'sftp', 'ftp', 'dav', 'davs', 'afp-volume', 'nfs'):
+                    resources[str(share)] = dict(name=share.name, service=protocol, path=str(share))
+        except OSError:
+            pass
+    if shutil.which('avahi-browse'):
+        try:
+            output = run('/usr/bin/avahi-browse', '-akprt', timeout=6)
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            output = ''
+        devices = {}
+        shares = {}
+        routes = {}
+        with contextlib.suppress(OSError, ValueError):
+            for row in Path('/proc/net/route').read_text().splitlines()[1:]:
+                fields = row.split()
+                if len(fields) >= 8 and fields[1] == '00000000':
+                    routes[fields[0]] = int(fields[6])
+        schemes = {'smb': 'smb', 'nfs': 'nfs', 'afpovertcp': 'afp', 'webdav': 'dav',
+                   'webdavs': 'davs', 'ftp': 'ftp', 'sftp-ssh': 'sftp'}
+        for line in output.splitlines():
+            parts = line.split(';')
+            if len(parts) < 6 or parts[0] not in ('+', '='):
+                continue
+            name, service = parts[3:5]
+            name = re.sub(rb'\\([0-9]{3})', lambda match: bytes([int(match[1]) % 256]),
+                          name.encode()).decode(errors='replace')
+            protocol = service.split('.')[0].lstrip('_')
+            if not name or not protocol or protocol.startswith('services'):
+                continue
+            if protocol not in schemes:
+                devices.setdefault(name, set()).add(protocol.upper())
+                continue
+            key = (name, protocol)
+            shares.setdefault(key, None)
+            if parts[0] != '=' or len(parts) < 9 or not parts[8].isdigit():
+                continue
+            address = parts[7]
+            if ':' in address:
+                if address.startswith('fe80:'):
+                    continue
+                address = '[' + address + ']'
+            interface = parts[1]
+            rank = (interface in routes, -routes.get(interface, 0),
+                    not interface.startswith(('br-', 'docker', 'veth', 'virbr', 'lo')), not address.startswith('['))
+            if not shares[key] or rank > shares[key][0]:
+                shares[key] = (rank, address, int(parts[8]))
+        for name, protocols in devices.items():
+            resources[(name, None)] = dict(name=name, service=', '.join(sorted(protocols)))
+        for (name, protocol), endpoint in shares.items():
+            item = dict(name=name, storage=True, service=protocol.upper())
+            if endpoint:
+                _, address, port = endpoint
+                token = os.urandom(16).hex()
+                endpoints[token] = (schemes[protocol], address, port)
+                item.update(token=token, address=address)
+            resources[(name, protocol)] = item
+        while len(endpoints) > 1024:
+            del endpoints[next(iter(endpoints))]
+    return sorted(resources.values(), key=lambda item: item['name'].casefold())
+
+
 def file_path(data, key='path'):
     path = Path(data[key])
     if not path.is_absolute():
@@ -133,6 +208,7 @@ def move_entry(source, destination):
 class Session:
     def __init__(self, directory):
         self.directory = directory
+        self.network_endpoints = {}
         backend = WaylandGraphics if Path(__file__).with_name('cld-wayland-keyboard').is_file() else Graphics
         self.graphics = backend(directory)
         self.audio = Audio(directory)
@@ -145,6 +221,7 @@ class Session:
         self.uploads = Uploads()
         self.live_positions = {}
         self.terminals = {}
+        self.studio_shells = {}
         self.jobs = {}
         self.journals = JournalFeeds()
         self.pings = {}
@@ -466,7 +543,38 @@ class Session:
                                               env={**os.environ, **self.frame_pacing}))
 
     def files(self, action, data):
+        if action == 'network':
+            return network_resources(self.network_endpoints)
+        if action == 'connect-share':
+            endpoint = self.network_endpoints.get(data.get('token'))
+            if not endpoint:
+                raise ValueError('Обновите список сетевых ресурсов')
+            if endpoint[0] != 'smb' or data.get('folder'):
+                if not Path('/dev/fuse').exists() or not Path('/usr/libexec/gvfsd-fuse').exists():
+                    raise ValueError('Для подключения требуются gvfs-backends, gvfs-fuse и /dev/fuse')
+                self.display()
+            params = {key: data.get(key, '') for key in ('username', 'password', 'domain', 'folder')}
+            if any(not isinstance(value, str) or len(value) > 2048 for value in params.values()):
+                raise ValueError('Некорректные параметры подключения')
+            try:
+                result = subprocess.run(['/usr/bin/python3', '-I', str(Path(__file__).with_name('network_share.py'))],
+                                        input=json.dumps(dict(params, endpoint=endpoint)), capture_output=True,
+                                        text=True, timeout=15)
+            except subprocess.TimeoutExpired:
+                raise ValueError('Время ожидания подключения истекло') from None
+            if result.returncode:
+                raise ValueError('Не удалось подключить сетевой ресурс')
+            return json.loads(result.stdout.strip().splitlines()[-1])
         path = file_path(data)
+        if action == 'counts':
+            folders = files = 0
+            with os.scandir(path) as iterator:
+                for entry in iterator:
+                    if entry.is_dir():
+                        folders += 1
+                    else:
+                        files += 1
+            return {'files': files, 'folders': folders}
         if action == 'list':
             entries = []
             with os.scandir(path) as iterator:
@@ -485,6 +593,15 @@ class Session:
                         record['mime'] = Gio.content_type_get_mime_type(kind)
                     entries.append(record)
             return sorted(entries, key=lambda row: (not row['directory'], row['name'].casefold()))
+        if action == 'preview':
+            offset, length = data.get('offset', 0), data.get('length', 0)
+            if not isinstance(offset, int) or not isinstance(length, int) or not 0 <= offset < 32 * 1024**2 or not 0 < length <= 1024**2:
+                raise ValueError('Недопустимый диапазон предпросмотра')
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            with os.fdopen(fd, 'rb') as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise ValueError('Выберите обычный файл')
+                return encode(os.pread(stream.fileno(), length, offset))
         if action == 'read':
             fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
             with os.fdopen(fd, 'rb') as stream:
@@ -559,9 +676,42 @@ class Session:
             finally:
                 Path(temporary).unlink(missing_ok=True)
 
-    def terminal(self, action, data):
+    def studio_shell(self, action, data):
+        from studio import WorkingTree
+        if action == 'studio-open':
+            key = data['project']
+            if not isinstance(key, str) or not re.fullmatch('[a-z0-9][a-z0-9-]{0,62}', key):
+                raise ValueError('Invalid Studio project')
+            for identifier, workspace in self.studio_shells.items():
+                if workspace.project == key and identifier in self.terminals:
+                    return identifier
+            if len(self.studio_shells) >= 12:
+                raise ValueError('Too many Studio terminals')
+            workspace = WorkingTree(self.directory, data['folder'], data['files'])
+            try:
+                identifier = self.terminal('open', {}, workspace.path)
+            except Exception:
+                workspace.close()
+                raise
+            workspace.project = key
+            self.studio_shells[identifier] = workspace
+            return identifier
+        identifier = data['id']
+        workspace = self.studio_shells[identifier]
+        if action == 'studio-active':
+            return identifier in self.terminals
+        if action == 'studio-sync':
+            return workspace.sync(data['files'])
+        if action == 'studio-close':
+            if identifier in self.terminals:
+                self.terminal('close', data)
+            self.studio_shells.pop(identifier).close()
+            return None
+        raise ValueError('Unknown Studio operation')
+
+    def terminal(self, action, data, cwd=None):
         if action == 'list':
-            return list(self.terminals)
+            return [key for key in self.terminals if key not in self.studio_shells]
         if action == 'open':
             if len(self.terminals) >= 12:
                 raise RuntimeError('Открыто слишком много терминалов')
@@ -572,6 +722,9 @@ class Session:
                 try:
                     os.environ.update(TERM='xterm-256color', COLORTERM='truecolor')
                     os.environ.update(self.frame_pacing)
+                    if cwd is not None:
+                        os.chdir(cwd)
+                        os.environ['PWD'] = str(cwd)
                     shell = os.environ['SHELL']
                     os.execv(shell, [shell, '-i'])
                 finally:
@@ -888,6 +1041,8 @@ class Session:
                 return self.uploads.cancel(identifier)
             raise ValueError('Неизвестное действие с загрузкой')
         if operation == 'terminal':
+            if action in ('studio-open', 'studio-sync', 'studio-active', 'studio-close'):
+                return self.studio_shell(action, data)
             return self.terminal(action, data)
         if operation == 'system':
             return self.system(action, data)
@@ -991,6 +1146,8 @@ class Session:
         self.uploads.close()
         self.audio.close()
         self.media.close()
+        for identifier in list(self.studio_shells):
+            self.studio_shell("studio-close", {"id": identifier})
         for identifier in list(self.terminals):
             self.terminal('close', {'id': identifier})
         for process, output in self.jobs.values():

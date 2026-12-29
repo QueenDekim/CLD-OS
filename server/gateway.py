@@ -9,17 +9,21 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from pwd import getpwnam
 import re
+import sqlite3
 import ssl
 import time
 from urllib.parse import urlsplit
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSCloseCode, WSMsgType, web
 import store_packages as packages
+import studio
 from web_library import media_type
 from stream_quality import AdaptiveBitrate, StreamQuality
 from uploads import UPLOAD_CHUNK, UPLOAD_ID
 from workspace_state import CHUNK, INSTANCE, KEY, SNAPSHOT_LIMIT
+from yandex_music_service import AUDIO_PATH, CAPABILITY, MusicSession, relay_audio
 
 
 LIMIT = 8 * 1024 * 1024
@@ -48,7 +52,8 @@ class Session:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     streams: dict = field(default_factory=dict)
     subscriptions: int = 0
-    shared_media: dict = field(default_factory=dict)
+    media_handles: set = field(default_factory=set)
+    music: MusicSession = field(default_factory=MusicSession)
     probes: dict = field(default_factory=dict)
     probe_slots: dict = field(default_factory=lambda: {kind: asyncio.Semaphore(4) for kind in ('http', 'icmp')})
 
@@ -58,7 +63,17 @@ class Session:
                 raise SessionLocked(text='Сеанс заблокирован')
             try:
                 async with asyncio.timeout(20):
+                    if data.get('operation') == 'lock-session':
+                        # Serialize revocation with open/read so no handle crosses the lock boundary.
+                        for token in self.media_handles:
+                            await send(self.reader, self.writer, {'operation': 'media', 'action': 'release', 'id': token})
+                        self.media_handles.clear()
                     response = await send(self.reader, self.writer, data)
+                    if data.get('operation') == 'media' and 'ok' in response:
+                        if data.get('action') == 'open':
+                            self.media_handles.add(response['ok']['token'])
+                        elif data.get('action') == 'release':
+                            self.media_handles.discard(data['id'])
             except (TimeoutError, OSError, ValueError):
                 self.writer.close()
                 raise web.HTTPServiceUnavailable(text='Системный сеанс недоступен')
@@ -102,9 +117,21 @@ async def security(request, handler):
         return web.Response(status=exc.status, text=exc.text)
 
 
+def app_origin(request):
+    return next((value for value in ORIGINS if urlsplit(value).netloc == request.host), ORIGIN)
+
+
 async def headers(request, response):
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['Referrer-Policy'] = 'no-referrer'
+    if request.path.startswith('/store-apps/_studio/'):
+        policy = "; media-src blob:; connect-src blob:" if request.query.get('documents') == '1' else ''
+        response.headers['Content-Security-Policy'] = (
+            "sandbox allow-scripts; default-src 'none'; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
+            "font-src data:; img-src data: blob:; base-uri 'none'; frame-ancestors 'self'" + policy)
+        response.headers['Access-Control-Allow-Origin'] = '*'
+        response.headers['Cache-Control'] = 'no-store'
+        return
     if request.path.startswith('/store-apps/'):
         app_headers(request, response)
         return
@@ -176,7 +203,12 @@ async def attach(data):
                 current.locked = result.get('locked', False)
                 return token, current
             raise web.HTTPServiceUnavailable(text='Сеанс переподключается')
-        current = SESSIONS[token] = Session(reader, writer, result['ok'], locked=result.get('locked', False))
+        user = result['ok']
+        account = getpwnam(user['username'])
+        name = hashlib.sha256(account.pw_name.encode()).hexdigest()[:20]
+        credentials = packages.PACKAGES / '.yandex-music' / f'{account.pw_uid}-{name}.json'
+        current = SESSIONS[token] = Session(reader, writer, user, locked=result.get('locked', False),
+                                            music=MusicSession(credentials))
         writer = None
         return token, current
     except (TimeoutError, OSError, ValueError, KeyError):
@@ -270,11 +302,6 @@ async def rpc(request):
     if data.get('operation') == 'upload' and data.get('action') not in ('start', 'finish', 'cancel'):
         raise web.HTTPBadRequest(text='Недопустимая операция загрузки')
     result = await applications(session) if data.get('operation') == 'apps' else await asyncio.shield(session.call(data))
-    if data.get('operation') == 'media':
-        if data['action'] == 'open':
-            share_media(session, result)
-        elif data['action'] == 'release':
-            session.shared_media.pop(data.get('id'), None)
     return web.json_response(result)
 
 
@@ -339,6 +366,30 @@ async def check_probe(session, action, target):
             await asyncio.shield(session.call({**operation, 'action': 'close'}))
 
 
+async def project_action(session, data):
+    name = hashlib.sha256(session.user['username'].encode()).hexdigest()
+    folder = packages.PACKAGES / '.studio' / name
+    try:
+        return await asyncio.to_thread(studio.execute, folder, data)
+    except (OSError, sqlite3.Error):
+        if data.get('action') == 'apps':
+            return []
+        raise web.HTTPServiceUnavailable(text='Studio storage is unavailable') from None
+    except (ValueError, RecursionError) as error:
+        raise web.HTTPBadRequest(text=str(error)) from None
+
+
+async def studio_api(request):
+    session = await session_for(request)
+    if request.method == 'GET':
+        data = {'action': 'run', 'id': request.match_info['id']}
+    else:
+        data = await request.json()
+        if not isinstance(data, dict):
+            raise web.HTTPBadRequest()
+    return web.json_response(await project_action(session, data))
+
+
 async def applications(session):
     result = await asyncio.shield(session.call({'operation': 'apps'}))
     result.extend(web_applications())
@@ -352,6 +403,7 @@ async def applications(session):
             except ValueError:
                 continue
     result.extend(await installed_apps(session))
+    result.extend(await project_action(session, {'action': 'apps'}))
     return sorted(result, key=lambda app: app['name'].casefold())
 
 
@@ -418,7 +470,7 @@ async def store_icon(request):
 
 def needs_file_permission_update(app):
     # First releases of the bundled apps to declare the file access they use.
-    first = {'media-player': (1, 2, 8), 'binary-editor': (1, 2, 3), 'doom': (1, 2, 3),
+    first = {'media-player': (1, 2, 11), 'binary-editor': (1, 2, 3), 'doom': (1, 2, 3),
              'markdown-editor': (1, 1, 3), 'model-viewer': (1, 0, 4), 'notepad': (1, 0, 7), 'paint': (1, 0, 7)}
     minimum = first.get(app['id'])
     return minimum is not None and packages.version_key(app) < minimum
@@ -442,7 +494,6 @@ async def default_media(session, path):
             if not manifest.get('mediaHandler'):
                 continue
             file = await asyncio.shield(session.call({'operation': 'media', 'action': 'open', 'path': path}))
-            share_media(session, file)
             return {'app': store_app_entry(manifest), 'file': file}
     return None
 
@@ -523,8 +574,37 @@ async def run_store_app(request):
                               **({'webUrl': target} if target else {})})
 
 
+async def yandex_music_command(request):
+    session = await session_for(request)
+    try:
+        data = await request.json()
+    except ValueError:
+        raise web.HTTPBadRequest(text='Invalid Yandex Music request') from None
+    if not isinstance(data, dict):
+        raise web.HTTPBadRequest(text='Invalid Yandex Music request')
+    try:
+        async with asyncio.timeout(25):
+            return web.json_response(await session.music.command(data))
+    except TimeoutError:
+        raise web.HTTPGatewayTimeout(text='Yandex Music did not respond in time') from None
+
+
+async def yandex_music_audio(request):
+    key = request.match_info['key']
+    if not CAPABILITY.fullmatch(key):
+        raise web.HTTPNotFound()
+    for session in SESSIONS.values():
+        if session.locked or session.writer.is_closing():
+            continue
+        if url := session.music.audio_url(key):
+            return await relay_audio(request, url, session.music.audio_slots,
+                                     lambda: not session.locked and not session.writer.is_closing()
+                                     and session.music.audio_url(key) == url)
+    raise web.HTTPNotFound()
+
+
 def app_headers(request, response):
-    origin = next((value for value in ORIGINS if urlsplit(value).netloc == request.host), ORIGIN)
+    origin = app_origin(request)
     identifier = request.match_info.get('id')
     version = request.match_info.get('version')
     scope = f"{origin}/store-apps/{identifier}/{version}/" if (identifier and version and
@@ -542,16 +622,24 @@ def app_headers(request, response):
     executable = " 'wasm-unsafe-eval'" if identifier == 'doom' else ''
     media = 'https: blob:' if identifier == 'internet-radio' else "'none'"
     if 'documents' in request.get('store_manifest', {}).get('permissions', []):
-        media = f'{media} {origin}/api/store/media/' if media != "'none'" else f'{origin}/api/store/media/'
+        if media == "'none'":
+            media = 'blob:'
+        extra = extra.replace('; connect-src ', '; connect-src blob: ', 1)
     # The nested game document has an opaque ancestor, so its URL cannot be listed in frame-ancestors.
     ancestors = '' if identifier == 'doom' and request.match_info.get('filename') == 'game.html' else f'; frame-ancestors {origin}'
+    artwork = ''
+    if identifier == 'yandex-music-95':
+        artwork = (' https://avatars.yandex.net https://avatars.mds.yandex.net https://music-avatars.music.yandex.net'
+                   ' https://raw.githubusercontent.com/fcensor-data/')
+        media = origin + AUDIO_PATH
+    popup = ' allow-popups allow-popups-to-escape-sandbox' if identifier == 'yandex-music-95' else ''
     response.headers['Access-Control-Allow-Origin'] = '*'
     response.headers['Content-Security-Policy'] = (
-        "sandbox allow-scripts allow-downloads allow-forms allow-pointer-lock; default-src 'none'; "
+        f"sandbox allow-scripts allow-downloads allow-forms allow-pointer-lock{popup}; default-src 'none'; "
         f"script-src {scope}{executable}; style-src {scope} 'unsafe-inline'; "
-        f"img-src {scope} data: blob:; font-src {scope} data: blob:; media-src {media}{extra}; "
+        f"img-src {scope} data: blob:{artwork}; font-src {scope} data: blob:; media-src {media}{extra}; "
         f"object-src 'none'; base-uri 'none'; form-action 'none'{ancestors}")
-    response.headers['Cache-Control'] = 'public, max-age=31536000, immutable' if response.status < 400 else 'no-store'
+    response.headers['Cache-Control'] = 'public, max-age=31536000, immutable' if response.status < 400 and not request.path.endswith('.html') else 'no-store'
 
 
 async def store_asset(request):
@@ -571,24 +659,11 @@ async def store_asset(request):
     return web.FileResponse(path)
 
 
-def share_media(session, file):
-    session.shared_media[file['token']] = None
-    while len(session.shared_media) > 32:
-        session.shared_media.pop(next(iter(session.shared_media)))
-
-
 async def media(request):
     identifier = request.match_info['identifier']
     if not re.fullmatch(r'[A-Za-z0-9_-]{32}', identifier):
         raise web.HTTPNotFound()
-    shared = request.path.startswith('/api/store/media/')
-    if shared:
-        session = next((current for current in SESSIONS.values() if identifier in current.shared_media
-                        and not current.locked and not current.writer.is_closing()), None)
-        if session is None:
-            raise web.HTTPNotFound()
-    else:
-        session = await session_for(request)
+    session = await session_for(request)
     try:
         async with asyncio.timeout(65):
             while True:
@@ -617,7 +692,7 @@ async def media(request):
             raise web.HTTPRequestRangeNotSatisfiable(headers={'Content-Range': f'bytes */{size}'})
         status = 206
     response = web.StreamResponse(status=status, headers={'Accept-Ranges': 'bytes', 'Content-Type': info['type'],
-        'Content-Length': str(stop - start), 'Cross-Origin-Resource-Policy': 'cross-origin' if shared else 'same-site'})
+        'Content-Length': str(stop - start), 'Cross-Origin-Resource-Policy': 'same-origin'})
     if status == 206:
         response.headers['Content-Range'] = f'bytes {start}-{stop - 1}/{size}'
     await response.prepare(request)
@@ -1171,8 +1246,12 @@ if __name__ == '__main__':
                     web.post('/api/upload/{identifier}', upload_chunk),
                     web.get('/api/font/{identifier}', font), web.get('/api/media/{identifier}', media),
                     web.get('/api/store', store), web.post('/api/store', store),
+                    web.post('/api/studio', studio_api), web.get('/api/studio/run/{id}', studio_api),
+                    web.static('/store-apps/_studio/', DIST / 'studio', follow_symlinks=False),
                     web.get('/api/store/icon/{id}/{version}', store_icon),
-                    web.get('/api/store/run/{id}', run_store_app), web.get('/api/store/media/{identifier}', media),
+                    web.get('/api/store/run/{id}', run_store_app),
+                    web.post('/api/store/yandex-music', yandex_music_command),
+                    web.get(AUDIO_PATH + '{key}', yandex_music_audio, allow_head=False),
                     web.get('/store-apps/{id}/{version}/{filename:.+}', store_asset),
                     web.get('/api/stream/{kind}/{identifier}', stream), web.static('/assets', DIST / 'assets')])
     web.run_app(app, host=bind, port=int(os.getenv('CLD_PORT', '8080')), ssl_context=context, access_log=None)

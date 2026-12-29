@@ -22,6 +22,8 @@ install -d "$stage/DEBIAN" "$stage/usr/lib/cld-os" "$stage/usr/share/cld-os/web"
     "$stage/usr/share/xdg-desktop-portal/portals" "$stage/usr/bin" build
 cp -R dist/. "$stage/usr/share/cld-os/web/"
 install -m 0644 server/*.py "$stage/usr/lib/cld-os/"
+python3 -m pip install --disable-pip-version-check --no-compile --no-deps --only-binary=:all: --require-hashes \
+    --target "$stage/usr/lib/cld-os/vendor" -r deploy/yandex-music.requirements.txt
 install -m 0755 deploy/cld-os "$stage/usr/bin/cld-os"
 install -m 0755 deploy/init-local-tls.sh deploy/npm-proxy.sh "$stage/usr/lib/cld-os/"
 printf '%s\n' "$version" > "$stage/usr/lib/cld-os/VERSION"
@@ -68,7 +70,7 @@ printf '%s\n' /etc/cld-os/cld-os.env /etc/cld-os/web-apps.json /etc/pam.d/cld-os
 printf '%s\n' "Package: $package" "Version: $version" "Architecture: $arch" \
     'Maintainer: CLD/OS' 'Section: x11' 'Priority: optional' \
     "Conflicts: $alternative" "Replaces: $alternative" \
-    "Depends: adduser, openssl, passwd, systemd, python3 (>= 3.11), python3-aiohttp, python3-gi, gir1.2-glib-2.0, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, gir1.2-atspi-2.0, at-spi2-core, librsvg2-common, python3-pil, python3-xlib, libpam0g, libx11-6, dbus-bin, xterm, iproute2, procps, util-linux, xfonts-base, pulseaudio, pulseaudio-utils, libopus0, ffmpeg, fontconfig, python3-fonttools, python3-fontforge, xdg-desktop-portal, $toolkit, $graphical" \
-    'Recommends: sudo, packagekit, iputils-ping, libgl1-mesa-dri, mangohud, qt5-xdgdesktopportal-platformtheme, qt6-xdgdesktopportal-platformtheme, xdg-desktop-portal-gtk' \
+    "Depends: adduser, openssl, passwd, systemd, python3 (>= 3.11), python3-aiohttp, python3-smbc, python3-gi, gir1.2-glib-2.0, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, gir1.2-atspi-2.0, at-spi2-core, librsvg2-common, python3-pil, python3-xlib, libpam0g, libx11-6, dbus-bin, xterm, iproute2, procps, util-linux, xfonts-base, pulseaudio, pulseaudio-utils, libopus0, ffmpeg, fontconfig, python3-fonttools, python3-fontforge, xdg-desktop-portal, $toolkit, $graphical" \
+    'Recommends: sudo, avahi-utils, gvfs-backends, gvfs-fuse, packagekit, iputils-ping, libgl1-mesa-dri, mangohud, qt5-xdgdesktopportal-platformtheme, qt6-xdgdesktopportal-platformtheme, xdg-desktop-portal-gtk' \
     "Description: Web desktop for Linux $description" > "$stage/DEBIAN/control"
 dpkg-deb --root-owner-group --build "$stage" "build/${package}_${version}_${arch}.deb"

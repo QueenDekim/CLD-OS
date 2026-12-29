@@ -28,7 +28,7 @@ function normalizeStreamQuality(quality: StreamQuality): StreamQuality {
 
 export type Preferences = {
   language: 'ru' | 'en'; theme: 'light' | 'dark'; text: number; icons: number;
-  wallpaper: 'default' | 'teal' | 'navy' | 'custom'; picture: string; wallpaperId?: string; explorer: 'icons' | 'details';
+  wallpaper: 'default' | 'teal' | 'navy' | 'custom'; picture: string; wallpaperId?: string; explorer: 'icons' | 'details'; explorerPreview: boolean;
   streamDebug: boolean;
   streamQuality: StreamQuality;
   taskbarIconsOnly: boolean;
@@ -39,7 +39,7 @@ export type Preferences = {
 };
 
 export const defaults: Preferences = {
-  language: 'ru', theme: 'light', text: 100, icons: 100, wallpaper: 'default', picture: '', explorer: 'icons', streamDebug: false,
+  language: 'ru', theme: 'light', text: 100, icons: 100, wallpaper: 'default', picture: '', explorer: 'icons', explorerPreview: false, streamDebug: false,
   streamQuality: { fps: 30, depth: 24, bitrate: 6000, adaptive: false },
   taskbarIconsOnly: false, taskbarHeight: null,
   screensaver: { preset: null, minutes: 5, lock: true, text: 'Windows NT 5.0', text3d: 'OpenGL' },

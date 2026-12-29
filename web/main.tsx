@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, FormEvent, PointerEvent, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createPortal } from 'react-dom';
@@ -26,6 +26,7 @@ import { UiProvider, useUi } from './preferences';
 import { SettingsPane } from './settings';
 import { WinVer } from './winver';
 import { ServiceSettings } from './service-settings';
+import { MediaLocked } from './private-media';
 import { StoreFrame, StorePane, supportsMedia } from './store';
 import type { DefaultPlayback, MediaFile } from './store';
 import { DesktopDialog, ErrorAlert } from './dialog';
@@ -42,7 +43,9 @@ import { Lock } from '@react95/icons/Lock';
 import { captureSaverDesktop, Screensaver, useScreensaverIdle, useScreensaverRenderer } from './screensaver';
 import './style.css';
 
+const Studio = lazy(() => import('./studio'));
 const shortcuts = {
+  studio: ['CLD/OS Studio', 'script'],
   files: ['Проводник', 'explorer'], apps: ['Программы', 'apps'], terminal: ['Терминал', 'terminal'],
   system: ['Мой сервер', 'server'], run: ['Выполнить', 'run'], power: ['Завершение работы', 'power'],
   settings: ['Настройки WebGUI', 'settings'],
@@ -60,7 +63,7 @@ type Launch = { id: string; title: string; window?: number; error?: string; retr
 type Closing = { title: string; started: number };
 type DesktopEvent = { windows: NativeWindow[]; choosers: Chooser[]; launches: Launch[]; closing?: [number, Closing][] };
 type DesktopWindow = {
-  id: string; title: string; icon: IconName; app: Shortcut | 'native' | 'web' | 'starting';
+  id: string; title: string; icon: IconName; app: Shortcut | 'native' | 'web' | 'starting' | 'debugger';
   x: number; y: number; z: number; positionGroup: string; positionSlot: number; hidden?: boolean; maximized?: boolean;
   native?: NativeWindow; terminal?: string; url?: string; restore?: NativeSize;
   frameSize?: NativeSize; shellSize?: NativeSize; artwork?: string; launchApp?: string; retryXWayland?: boolean;
@@ -386,6 +389,9 @@ function Desktop({ user, signOut, lock, locked, setSaverVisible, initialLayout, 
   const positions = useRef(initialLayout.saved);
   const restoredPositions = useRef(initialLayout.live);
   const [apps, setApps] = useState<InstalledApp[]>([]);
+  const [debugTarget, setDebugTarget] = useState<HTMLDivElement | null>(null);
+  const dockDebugger = useRef<() => void>();
+  const studioClose = useRef<((close: () => void) => void)>();
   const [mounts, setMounts] = useState<MountedMedia[]>([]);
   const [notice, notify] = useState('');
   const desktopShortcuts = useDesktopShortcuts(account, notify);
@@ -440,6 +446,12 @@ function Desktop({ user, signOut, lock, locked, setSaverVisible, initialLayout, 
     }
     return initial;
   });
+  useLayoutEffect(() => {
+    if (!locked) return;
+    mediaAttempt.current++;
+    playingToken.current = undefined;
+    setWindows(items => items.map(item => item.playback ? { ...item, playback: undefined } : item));
+  }, [locked]);
   const [blurredWindow, setBlurredWindow] = useState<string>();
   const front = windows.reduce<DesktopWindow | undefined>((current, item) => !item.hidden && (!current || item.z > current.z) ? item : current, undefined);
   const top = front?.id === blurredWindow ? undefined : front;
@@ -454,7 +466,7 @@ function Desktop({ user, signOut, lock, locked, setSaverVisible, initialLayout, 
       (app === 'native' || app === 'terminal' || app === 'web') && !restored[app]);
     const open = new Map<string, OpenWindow>(pending);
     for (const { id, app, x, y, z, hidden, maximized, restore, shellSize, playback, location, runtime } of windows) {
-      if (app === 'starting') continue;
+      if (app === 'starting' || app === 'debugger') continue;
       open.set(id, { app, x, y, z, hidden, maximized, restore, shellSize, playback, location, runtime });
     }
     const value = JSON.stringify(Object.fromEntries(open));
@@ -643,7 +655,8 @@ function Desktop({ user, signOut, lock, locked, setSaverVisible, initialLayout, 
     setWindows(current => current.some(item => item.id === app)
       ? current.map(item => item.id === app ? { ...item, location: location ?? item.location, hidden: false,
         personalizationRequest: personalizationRequest ?? item.personalizationRequest, z: ++order.current } : item)
-      : [...current, { ...makeWindow(current, app, title, icon, app), location, personalizationRequest }]);
+      : [...current, { ...makeWindow(current, app, title, icon, app), location, personalizationRequest,
+        ...(app === 'studio' && { maximized: true }) }]);
   }
 
   function focus(id: string) {
@@ -672,6 +685,11 @@ function Desktop({ user, signOut, lock, locked, setSaverVisible, initialLayout, 
       return;
     }
     if (action === 'close') {
+      if (item.app === 'debugger') { dockDebugger.current?.(); return; }
+      if (item.app === 'studio' && studioClose.current) {
+        studioClose.current(() => setWindows(current => current.filter(win => win.id !== item.id && win.app !== 'debugger')));
+        return;
+      }
       if (item.playback) {
         if (item.playback.token === playingToken.current) playingToken.current = undefined;
         void rpc('media', { action: 'release', id: item.playback.token }).catch(() => {});
@@ -747,7 +765,7 @@ function Desktop({ user, signOut, lock, locked, setSaverVisible, initialLayout, 
         await rpc('media', { action: 'retain', id: target.file.token });
         if (playingToken.current) void rpc('media', { action: 'release', id: playingToken.current }).catch(() => {});
         playingToken.current = target.file.token;
-        launch(target.app, { ...target.file, path });
+        launch(target.app, { ...target.file, path, mediaId: crypto.randomUUID() });
       } else void rpc('media', { action: 'release', id: target.file.token }).catch(() => {});
       return;
     }
@@ -923,7 +941,7 @@ function Desktop({ user, signOut, lock, locked, setSaverVisible, initialLayout, 
     const taskTitle = folder ? `${folder.split('/').filter(Boolean).at(-1) ?? '/'} — ${title}` : title;
     const image = <Icon name={item.icon} source={artwork(item)} size={16}/>;
     const target = app ? { kind: 'program' as const, target: app.id, label: app.name } :
-      item.app !== 'native' && item.app !== 'starting' && item.app !== 'web' && item.app !== 'winver' ? shellPin(item.app) : undefined;
+      item.app !== 'native' && item.app !== 'starting' && item.app !== 'web' && item.app !== 'winver' && item.app !== 'debugger' ? shellPin(item.app) : undefined;
     const wmClass = identity.native?.wmClass.filter(Boolean).at(-1);
     const id = target ? shortcutId(target) : identity.app === 'web' ? windowGroup(identity.id) :
       wmClass ? `native:${wmClass.toLowerCase()}` : identity.native?.pid ? `native:pid:${identity.native.pid}` : identity.id;
@@ -1032,9 +1050,27 @@ function Desktop({ user, signOut, lock, locked, setSaverVisible, initialLayout, 
           .catch(error => setProblem(errorText(error))) : undefined}/>}
       {item.app === 'service' && user.admin && <ServiceSettings/>}
       {item.app === 'store' && <StorePane launch={launch} changed={refreshApps}/>}
+      {item.app === 'debugger' && <div className="studio-debug-window" ref={setDebugTarget}/>}
+      {item.app === 'studio' && <Suspense fallback={<AppLoading message="Загрузка…"/>}>
+        <Studio launch={launch} refresh={refreshApps} username={user.username} home={user.home} closeHandler={studioClose}
+          debuggerWindow={{ target: debugTarget, dock: dockDebugger,
+            focus: () => focus('studio-debug'),
+            close: () => {
+              setWindows(items => items.filter(win => win.app !== 'debugger'));
+              focus(item.id);
+            },
+            open: width => setWindows(items => {
+              if (items.some(win => win.app === 'debugger')) return items;
+              const size = { width: Math.min(viewport.width, Math.max(420, width + 16)), height: Math.min(viewport.height, 620) };
+              return [...items, { ...makeWindow(items, 'studio-debug', t('Отладка') + ' — CLD/OS Studio', 'script', 'debugger'),
+                x: Math.max(0, viewport.width - size.width - 18), y: Math.max(0, (viewport.height - size.height) / 2),
+                shellSize: size }];
+            }) }}/>
+      </Suspense>}
       {item.app === 'power' && <PowerPane onLogout={signOut}/>}
       {item.app === 'run' && <RunPane instance={item.runtime} onLaunch={() => control(item, 'close')}
-        run={command => /^winver(?:\.exe)?$/i.test(command.trim()) ? open('winver') : rpc<void>('run', { command })}/>}
+        run={command => /^studio$/i.test(command.trim()) ? open('studio')
+          : /^winver(?:\.exe)?$/i.test(command.trim()) ? open('winver') : rpc<void>('run', { command })}/>}
       {item.url && item.runtime && item.store && <StoreFrame key={item.url} instance={item.runtime} appId={windowGroup(item.id).slice(4)} url={item.url}
         title={t(item.title)} home={user.home} visible={!item.hidden} active={item.id === top?.id} maximized={!!item.maximized}
         playback={item.playback} displayName={profile.displayName}
@@ -1063,7 +1099,7 @@ function Desktop({ user, signOut, lock, locked, setSaverVisible, initialLayout, 
     <DesktopTaskbar user={{ ...user, ...profile }} compact={viewport.compact} editProfile={() => setEditingProfile(true)}
       lockSession={() => void lockWorkspace()} active={top?.id}
       groups={[...taskGroups.values()]} windowOrder={windows.map(item => item.id)} onPin={pinPrograms}
-      shortcuts={(['apps', 'store', 'files', 'terminal', 'system', 'settings', 'service', 'run', 'power'] as const)
+      shortcuts={(['apps', 'store', 'studio', 'files', 'terminal', 'system', 'settings', 'service', 'run', 'power'] as const)
         .filter(key => key !== 'service' || user.admin).map(key => ({
         label: t(shortcuts[key][0]), image: <Icon name={shortcuts[key][1]} size={24}/>, action: () => void open(key),
       }))}
@@ -1170,13 +1206,13 @@ function App() {
   }, [locked]);
   const account = user ? `${user.host}:${user.username}` : undefined;
   return <UiProvider key={account ?? 'login'} account={account}>
-    {user && layout?.user === user && <div hidden={locked}><Desktop user={user} locked={locked} setSaverVisible={setSaverVisible} initialLayout={layout.windows}
+    {user && layout?.user === user && <div hidden={locked}><MediaLocked.Provider value={locked}><Desktop user={user} locked={locked} setSaverVisible={setSaverVisible} initialLayout={layout.windows}
       initialSession={layout.session} lock={async () => { await request('/api/lock', {}); setLocked(true); }} signOut={() => {
         void request('/api/logout', {}).then(() => {
           sessionRevision.current++;
           setUser(null);
         }, error => setNotice(errorText(error)));
-      }}/></div>}
+      }}/></MediaLocked.Provider></div>}
     {(user === null || (user && locked && !saverVisible)) && <Login key={locked ? 'unlock' : 'login'} lockedUser={locked ? user ?? undefined : undefined}
       onLogin={identity => {
         sessionRevision.current++;

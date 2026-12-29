@@ -82,6 +82,44 @@ export function NativeOverlay({ popups, origin, scale, send, dismiss, anchor }: 
   </div>, document.body);
 }
 
+function TrayArtwork({ source }: { source?: string }) {
+  const { preferences } = useUi();
+  const host = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const node = host.current!;
+    const icon = node.querySelector('img');
+    const tray = node.closest('.taskbar-tray');
+    node.style.backgroundColor = '';
+    if (!icon || !tray) return;
+    function measure() {
+      if (!icon?.naturalWidth || !tray) return;
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 20;
+      const ctx = canvas.getContext('2d')!;
+      ctx.fillStyle = getComputedStyle(tray).backgroundColor;
+      ctx.fillRect(0, 0, 1, 1);
+      const luminance = (pixels: Uint8ClampedArray, i: number) =>
+        (.2126 * pixels[i] + .7152 * pixels[i+1] + .0722 * pixels[i+2]) / 255;
+      const bg = luminance(ctx.getImageData(0, 0, 1, 1).data, 0);
+      ctx.clearRect(0, 0, 20, 20);
+      ctx.drawImage(icon, 0, 0, 20, 20);
+      let pixels;
+      try { pixels = ctx.getImageData(0, 0, 20, 20).data; } catch { return; }
+      let visible = 0, contrast = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        const alpha = pixels[i+3] / 255;
+        visible += alpha;
+        contrast += alpha * Math.abs(luminance(pixels, i) - bg);
+      }
+      node.style.backgroundColor = contrast < visible * .31 ? (bg > .5 ? '#404040' : '#eee') : '';
+    }
+    if (icon.complete) measure();
+    icon.addEventListener('load', measure);
+    return () => icon.removeEventListener('load', measure);
+  }, [source, preferences.theme]);
+  return <span className="tray-artwork" ref={host}><Icon name="application" source={source} size={20}/></span>;
+}
+
 export function NativeTray() {
   const [state, setState] = useState<TrayState>({ icons: [], popups: [] });
   const [anchor, setAnchor] = useState<Point>();
@@ -128,7 +166,7 @@ export function NativeTray() {
           children: entry.children && commands(entry.children),
           action: () => { void rpc('tray', { action: 'item', id, item: entry.id }).catch(() => {}); } });
       }
-      if (result?.menu.length) setMenu({ x: bounds.left, y: bounds.top, title, commands: commands(result.menu) });
+      if (result?.menu?.length) setMenu({ x: bounds.left, y: bounds.top, title, commands: commands(result.menu) });
     }, () => {});
   }
   const first = state.popups[0];
@@ -136,8 +174,8 @@ export function NativeTray() {
     {state.icons.map(icon => <Button key={icon.id} className="tray-icon" title={icon.title} aria-label={icon.title}
       onClick={event => invoke(icon.id, icon.title, 1, event.currentTarget)}
       onAuxClick={event => { if (event.button === 1) invoke(icon.id, icon.title, 2, event.currentTarget); }} onContextMenu={event => {
-        event.preventDefault(); invoke(icon.id, icon.title, 3, event.currentTarget);
-      }}><Icon name="application" source={icon.icon} size={20}/></Button>)}
+        event.preventDefault(); event.stopPropagation(); invoke(icon.id, icon.title, 3, event.currentTarget);
+      }}><TrayArtwork source={icon.icon}/></Button>)}
     {anchor && first && <NativeOverlay popups={state.popups} scale={1}
       origin={{ x: anchor.x - first.x, y: anchor.y - first.y - first.height }}
       send={data => {

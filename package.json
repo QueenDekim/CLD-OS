@@ -1,12 +1,13 @@
 {
   "name": "cld-os",
-  "version": "1.16.8",
+  "version": "1.16.14",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && vite build"
   },
   "dependencies": {
+    "@babel/parser": "7.28.5",
     "@dekimdev/screensavers": "0.1.1",
     "@react95/core": "10.4.8",
     "@react95/icons": "2.14.0",
@@ -15,12 +16,16 @@
     "@xterm/addon-fit": "0.10.0",
     "@xterm/addon-serialize": "0.13.0",
     "@xterm/xterm": "5.5.0",
+    "fflate": "0.8.3",
+    "monaco-editor": "0.52.2",
+    "pdfjs-dist": "5.7.284",
     "react": "18.3.1",
     "react-dom": "18.3.1"
   },
   "devDependencies": {
     "@types/react": "18.3.28",
     "@types/react-dom": "18.3.7",
+    "esbuild": "0.25.12",
     "html2canvas": "1.4.1",
     "typescript": "5.9.3",
     "vite": "6.4.3"

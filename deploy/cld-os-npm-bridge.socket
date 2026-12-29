@@ -1,9 +1,8 @@
 [Unit]
 Description=CLD/OS upstream for the Docker-hosted Nginx Proxy Manager
-Requires=docker.service
-After=docker.service
 
 [Socket]
+# The Docker bridge address may not exist when sockets.target starts.
 FreeBind=yes
 
 [Install]

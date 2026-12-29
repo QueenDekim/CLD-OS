@@ -18,6 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: true
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -42,7 +43,7 @@ jobs:
           mkdir -p build
           docker run --rm -v "$PWD:/src" -w /src -e CLD_VERSION -e SOURCE_DATE_EPOCH debian:12-slim sh -ec '
             apt-get update -qq
-            apt-get install -y --no-install-recommends gcc libc6-dev libpam0g-dev dpkg-dev pkg-config xserver-xorg-dev libwayland-dev libwayland-bin libxkbcommon-dev
+            apt-get install -y --no-install-recommends ca-certificates gcc libc6-dev libpam0g-dev dpkg-dev pkg-config python3-pip xserver-xorg-dev libwayland-dev libwayland-bin libxkbcommon-dev
             sh deploy/build-deb.sh x11
             sh deploy/build-deb.sh wayland
           '
