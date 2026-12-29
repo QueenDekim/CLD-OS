@@ -10,7 +10,7 @@ import { errorText, rpc, uploadFile } from './api';
 import type { FileEntry } from './api';
 import { ContextMenu } from './context-menu';
 import type { MenuItem, MenuState } from './context-menu';
-import { Button, Frame, TextInput } from './design';
+import { Button, Frame, PanelToggle, TextInput } from './design';
 import { DesktopDialog, ErrorAlert } from './dialog';
 import type { DialogRequest } from './dialog';
 import { Icon, fileIcon } from './icons';
@@ -670,8 +670,8 @@ export function Files({ home, picker, onShortcut, onOpen, onOpenWith, location, 
         onClick={() => network ? back() : navigate(parent(path), path)}><Icon name="up" size={16}/></Button></Tooltip>
       <label htmlFor={addressId}>{t('Адрес')}</label>
       <TextInput id={addressId} value={shareRoot ? '//' + shareRoot.server.name : network ? t('Сеть') : address} readOnly={network} onChange={event => setAddress(event.target.value)} fullWidth />
-      <Button className="preview-toggle" square disabled={network} active={preview} aria-pressed={preview} aria-label={t('Предпросмотр')}
-        title={t('Предпросмотр') + ' (Alt+P)'} onClick={() => setPreview(!preview)}><Icon name="image" size={16}/></Button>
+      <PanelToggle disabled={network} active={preview} aria-label={t('Предпросмотр')}
+        title={t('Предпросмотр') + ' (Alt+P)'} onClick={() => setPreview(!preview)}><Icon name="image" size={16}/></PanelToggle>
     </form>
     <Frame className={`explorer-body fill${preview ? ' with-preview' : ''}`} style={{ '--tree-size': treeWidth + 'px', '--preview-size': previewWidth + 'px' } as React.CSSProperties}>
       <Frame className="inset explorer-tree" aria-label={t('Папки')}>

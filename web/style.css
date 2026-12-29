@@ -540,9 +540,9 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .network-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(9em, 100%), 1fr)); gap: 8px 4px; }
 .network-grid .explorer-item { height: auto; min-height: 74px; }
 .network-grid small { max-width: 100%; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.explorer-address .preview-toggle { box-sizing: border-box; flex: 0 0 25px; width: 25px; height: 25px; padding: 0;
+.cld-button.square.panel-toggle { box-sizing: border-box; flex: 0 0 25px; width: 25px; height: 25px; padding: 0;
   display: inline-flex; align-items: center; justify-content: center; border: 0; }
-.explorer-address .preview-toggle.pressed { box-shadow: var(--r95-shadow-in); }
+.cld-button.square.panel-toggle.pressed { box-shadow: var(--r95-shadow-in); }
 .tray-artwork { display: grid; place-items: center; width: 22px; height: 22px; }
 
 .share-dialog { width: min(350px, 80vw); overflow-wrap: anywhere; }

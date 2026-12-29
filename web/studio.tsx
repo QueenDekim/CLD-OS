@@ -17,7 +17,7 @@ import { DebugDock, type DebugWindow, StudioOutput, LogBuffer, type Preview } fr
 import probe from './studio-probe.js?raw';
 import { New } from '@react95/icons/New';
 import { zipSync, strToU8 } from 'fflate';
-import { Button, Frame, TextInput, TitleBar } from './design';
+import { Button, Frame, PanelToggle, TextInput, TitleBar } from './design';
 import { DesktopDialog } from './dialog';
 import { Icon } from './icons';
 import { request, errorText, rpc, toBase64 } from './api';
@@ -734,8 +734,8 @@ export default function Studio({ username, home, launch, refresh, closeHandler, 
         onClick={() => { setLog(true); saveAction.current(true); }}><Icon name="run" size={16}/><span>{tr('Запуск', 'Run')} (F5)</span></Button>
       <Button disabled={!active} title={tr('Отладка', 'Debug')} onClick={debug}><Icon name="processes" size={16}/><span>{tr('Отладка', 'Debug')}</span></Button>
       <Frame className="studio-spacer"/>
-      <Button active={sidebar} title={tr('Дерево проекта', 'Project tree')} onClick={() => setSidebar(!sidebar)}><Icon name="explorer" size={16}/></Button>
-      <Button active={log} title={tr('Вывод', 'Output')} onClick={() => setLog(!log)}><Icon name="log" size={16}/></Button>
+      <PanelToggle active={sidebar} title={tr('Дерево проекта', 'Project tree')} onClick={() => setSidebar(!sidebar)}><Icon name="explorer" size={16}/></PanelToggle>
+      <PanelToggle active={log} title={tr('Вывод', 'Output')} onClick={() => setLog(!log)}><Icon name="log" size={16}/></PanelToggle>
     </Frame>
     {quick !== undefined && <Frame className="studio-quick" boxShadow="$out" bgColor="$material"
       onBlur={(event: React.FocusEvent) => { if (!event.currentTarget.contains(event.relatedTarget)) setQuick(undefined); }}>

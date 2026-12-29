@@ -11,6 +11,12 @@ export function Button({ type = 'button', active, square, className, ...props }:
   return <RetroButton type={type} className={`cld-button ${props.disabled ? Cursor.NotAllowed : Cursor.Pointer} ${active ? 'pressed' : ''} ${square ? 'square' : ''} ${className ?? ''}`} {...props}/>;
 }
 
+export function PanelToggle({ active, title, ...props }:
+  ButtonHTMLAttributes<HTMLButtonElement> & { active: boolean; title: string }) {
+  return <Button aria-label={title} {...props} title={title} square className="panel-toggle"
+    active={active} aria-pressed={active}/>;
+}
+
 export function TextInput({ fullWidth, className, ...props }:
   InputHTMLAttributes<HTMLInputElement> & { fullWidth?: boolean }) {
   return <Input className={`cld-input ${Cursor.Text} ${fullWidth ? 'full-width' : ''} ${className ?? ''}`} {...props}/>;
