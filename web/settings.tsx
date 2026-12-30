@@ -11,7 +11,7 @@ import { Dropdown } from '@react95/core/Dropdown';
 import { Winhlp324001 } from '@react95/icons/Winhlp324001';
 import { screensaverPresets } from '@dekimdev/screensavers/presets';
 import type { ScreensaverId } from '@dekimdev/screensavers/presets';
-import { Button, Frame, TextInput } from './design';
+import { Button, Frame, PanelToggle, TextInput } from './design';
 import { defaults, minimumStreamBitrate, useUi } from './preferences';
 import type { ScreensaverSettings, StreamQuality } from './preferences';
 import { errorText, rpc, toBase64 } from './api';
@@ -251,17 +251,17 @@ export function SettingsPane({ home, instance, compact, personalizationRequest, 
           </Frame>
         </Fieldset>
         <Frame className="wallpaper-gallery" aria-label={t('Обои рабочего стола')}>
-          {wallpapers.map(([id, label]) => <Button key={id} className="wallpaper-choice" aria-pressed={preferences.wallpaper === id}
+          {wallpapers.map(([id, label]) => <PanelToggle key={id} className="wallpaper-choice" square={false} title={t(label)}
             active={preferences.wallpaper === id} onClick={() => update({ wallpaper: id })}>
-            <span className={`wallpaper-preview wallpaper-${id}`} aria-hidden="true"/>{t(label)}
-          </Button>)}
+            <span className={`wallpaper-preview wallpaper-${id}`} aria-hidden="true"/><span>{t(label)}</span>
+          </PanelToggle>)}
           {[...(preferences.picture ? [{ id: '', name: '' }] : []), ...pictures].map(({ id, name }, index) => <Frame key={id} className="wallpaper-item">
-            <Button className="wallpaper-choice" aria-pressed={preferences.wallpaper === 'custom' && (preferences.wallpaperId ?? '') === id}
+            <PanelToggle className="wallpaper-choice" square={false} title={name || `${t('Свои обои')} ${index + 1}`}
               active={preferences.wallpaper === 'custom' && (preferences.wallpaperId ?? '') === id}
               onClick={() => update({ wallpaper: 'custom', wallpaperId: id || undefined })}>
               <img className="wallpaper-preview" src={id ? `/api/wallpapers/${id}?preview=1` : preferences.picture} alt="" loading="lazy"/>
-              <span title={name || undefined}>{name || `${t('Свои обои')} ${index + 1}`}</span>
-            </Button>
+              <span>{name || `${t('Свои обои')} ${index + 1}`}</span>
+            </PanelToggle>
             <Frame className="wallpaper-tools">
               <Tooltip text={t('Переименовать обои')} tabIndex={-1}><Button square aria-label={t('Переименовать обои')}
                 onClick={() => setRenaming({ id, name })}><Icon name="rename" size={16}/></Button></Tooltip>

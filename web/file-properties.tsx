@@ -143,8 +143,8 @@ export function FileProperties({ entry, refresh, close }: { entry: FileEntry; re
         })}</Fieldset>
         <p>{info.permissions[0]}{[...'rwxrwxrwx'].map((char, i) => mode & (256 >> i) ? char : '-').join('')} · {mode.toString(8).padStart(3, '0')}</p>
       </Frame></Tab>,
-      <Tab key="3" title={tr('Подробно', 'Details')}><Frame className="prop-page">
-        <Frame className="prop-details" bgColor="$inputBackground" color="$materialText" boxShadow="$in">
+      <Tab key="3" title={tr('Подробно', 'Details')}><Frame className="prop-page prop-details-page">
+        <Frame className="prop-details" tabIndex={0} role="region" aria-label={tr('Подробно', 'Details')} bgColor="$inputBackground" color="$materialText" boxShadow="$in">
           <dl><dt>{tr('Свойство', 'Property')}</dt><dd>{tr('Значение', 'Value')}</dd>{fields.filter(([,v]) => v != null).map(([key, value]) => <Row key={key} label={key} value={value}/>)}</dl></Frame>
       </Frame></Tab>,
       info.icon && <Tab key="4" title={tr('Настройка', 'Customize')}><Frame className="prop-page">

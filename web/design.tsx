@@ -11,9 +11,9 @@ export function Button({ type = 'button', active, square, className, ...props }:
   return <RetroButton type={type} className={`cld-button ${props.disabled ? Cursor.NotAllowed : Cursor.Pointer} ${active ? 'pressed' : ''} ${square ? 'square' : ''} ${className ?? ''}`} {...props}/>;
 }
 
-export function PanelToggle({ active, title, ...props }:
-  ButtonHTMLAttributes<HTMLButtonElement> & { active: boolean; title: string }) {
-  return <Button aria-label={title} {...props} title={title} square className="panel-toggle"
+export function PanelToggle({ active, title, square = true, className = '', ...props }:
+  ButtonHTMLAttributes<HTMLButtonElement> & { active: boolean; title: string; square?: boolean }) {
+  return <Button aria-label={title} {...props} title={title} square={square} className={`panel-toggle ${className}`}
     active={active} aria-pressed={active}/>;
 }
 

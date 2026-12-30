@@ -1,3 +1,4 @@
+import { terminalThemes } from './theme';
 import { Button, Frame, TextInput } from './design';
 import { Checkbox } from '@react95/core/Checkbox';
 import { RadioButton } from '@react95/core/RadioButton';
@@ -234,9 +235,12 @@ export function TerminalPane({ id, account }: { id: string; account: string }) {
     }
   }, [preferences.text]);
   useEffect(() => {
+    if (terminalRef.current) terminalRef.current.options.theme = terminalThemes[preferences.theme];
+  }, [preferences.theme]);
+  useEffect(() => {
     const element = box.current!;
     const terminal = new Terminal({ fontFamily: 'Consolas, monospace', fontSize: Math.round(14 * preferences.text / 100), cursorBlink: true,
-      theme: { background: '#13232e', foreground: '#d5eddf', cursor: '#c8f4cc' } });
+      theme: terminalThemes[preferences.theme] });
     const fit = new FitAddon();
     const serializer = new SerializeAddon();
     terminal.loadAddon(fit);

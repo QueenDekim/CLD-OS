@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { screensaverPresets } from '@dekimdev/screensavers/presets';
 import type { ScreensaverId } from '@dekimdev/screensavers/presets';
 import { translate } from './locale';
-import { darkTheme } from './theme';
+import { darkTheme, night } from './theme';
 
 export type StreamQuality = { fps: number; depth: number; bitrate: number; adaptive: boolean };
 export type ScreensaverSettings = { preset: ScreensaverId | null; minutes: number; lock: boolean; text: string; text3d: string };
@@ -46,7 +46,7 @@ export type Preferences = {
 
 export const defaults: Preferences = {
   startOrder: [...startKeys], startHidden: [], programsMenu: true,
-  accent: { light: '#000080', dark: '#273d75' },
+  accent: { light: '#000080', dark: night.headerBackground },
   language: 'ru', theme: 'light', text: 100, icons: 100, wallpaper: 'default', picture: '', explorer: 'icons', explorerPreview: false, streamDebug: false,
   streamQuality: { fps: 30, depth: 24, bitrate: 6000, adaptive: false },
   taskbarIconsOnly: false, taskbarHeight: null,
@@ -63,7 +63,8 @@ function read(key: string): Preferences {
     return { ...defaults, ...saved,
       startOrder: [...new Set<StartKey>([...(saved.startOrder ?? []).filter((id: StartKey) => startKeys.includes(id)), ...startKeys])],
       startHidden: startKeys.filter(id => saved.startHidden?.includes(id)),
-      accent: { ...defaults.accent, ...saved.accent },
+      accent: { ...defaults.accent, ...saved.accent,
+        ...(saved.accent?.dark === '#273d75' && !saved.accentVersion ? { dark: defaults.accent.dark } : {}) },
       widgets: { ...defaults.widgets, ...saved.widgets },
       probes: { ...defaults.probes, ...(typeof saved.probeTarget === 'string'
         ? { [saved.probeType === 'icmp' ? 'icmp' : 'http']: saved.probeTarget } : {}), ...saved.probes },
@@ -90,7 +91,7 @@ export function UiProvider({ account, children }: { account?: string; children: 
     const next = { ...current.current, ...values };
     if (values.streamQuality) next.streamQuality = normalizeStreamQuality(values.streamQuality);
     try {
-      localStorage.setItem(key, JSON.stringify(next));
+      localStorage.setItem(key, JSON.stringify({ ...next, accentVersion: 2 }));
       if (values.language) localStorage.setItem('cld-ui:login', JSON.stringify({ language: values.language }));
     } catch { return false; }
     current.current = next;
@@ -118,7 +119,9 @@ export function UiProvider({ account, children }: { account?: string; children: 
     if (/^#[0-9a-f]{6}$/i.test(color)) {
       style.setProperty('--cld-accent', color);
       const [r, g, b] = color.slice(1).match(/../g)!.map(x => parseInt(x, 16));
-      style.setProperty('--cld-caption', r * 299 + g * 587 + b * 114 > 144000 ? '#000' : '#fff');
+      const linear = (v: number) => v <= 10 ? v / 3294.6 : ((v / 255 + .055) / 1.055) ** 2.4;
+      const luminance = .2126 * linear(r) + .7152 * linear(g) + .0722 * linear(b);
+      style.setProperty('--cld-caption', luminance > .179 ? '#000' : '#fff');
     }
   }, [preferences.theme, preferences.accent]);
   return <Ui.Provider value={{ preferences, update, t: text => translate(preferences.language, text) }}>{children}</Ui.Provider>;

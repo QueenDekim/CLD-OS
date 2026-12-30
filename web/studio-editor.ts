@@ -1,4 +1,6 @@
 /// <reference types="vite/client" />
+import { useLayoutEffect } from 'react';
+import { night } from './theme';
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.api';
 import 'monaco-editor/esm/vs/editor/contrib/dnd/browser/dnd';
 import 'monaco-editor/esm/vs/editor/contrib/find/browser/findController';
@@ -24,6 +26,30 @@ import iconNames from 'virtual:studio-icons';
 import { assetUrl, imports, runnable } from './studio-modules';
 
 export { monaco };
+
+// Monaco shares the active colour scheme across all editors on the page.
+for (const dark of [false, true]) {
+  monaco.editor.defineTheme(dark ? 'cld95-dark' : 'cld95-light', {
+    base: dark ? 'vs-dark' : 'vs', inherit: true, rules: [],
+    colors: dark ? {
+      'editor.background': night.inputBackground, 'editor.foreground': night.materialText,
+      'editor.selectionBackground': '#205853', 'editor.inactiveSelectionBackground': '#344745',
+      'editorGutter.background': night.inputBackgroundDisabled, 'editorLineNumber.foreground': night.materialTextDisabled,
+      'editorLineNumber.activeForeground': night.anchor, 'editor.lineHighlightBackground': '#242b2b',
+      'editorCursor.foreground': night.anchor,
+    } : {
+      'editor.selectionBackground': '#accfff', 'editor.inactiveSelectionBackground': '#d4e5fa',
+      'editorGutter.background': '#e5e5e5', 'editor.lineHighlightBackground': '#f2f6ff',
+    },
+  });
+}
+
+export function useEditorTheme(theme: 'light' | 'dark') {
+  useLayoutEffect(() => {
+    monaco.editor.setTheme('cld95-' + theme);
+  }, [theme]);
+}
+
 export type Files = Record<string, string | { base64: string }>;
 export type Models = Map<string, monaco.editor.ITextModel>;
 window.MonacoEnvironment = {

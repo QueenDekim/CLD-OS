@@ -24,7 +24,7 @@ import { request, errorText, rpc, toBase64 } from './api';
 import type { InstalledApp } from './api';
 import { useUi } from './preferences';
 import { runnable } from './studio-modules';
-import { monaco, compile, createModel, entryPoint, setEntry } from './studio-editor';
+import { monaco, useEditorTheme, compile, createModel, entryPoint, setEntry } from './studio-editor';
 import type { Files, Models } from './studio-editor';
 import template from '../store/web-apps-sdk/tools/template/app.tsx?raw';
 import html from '../store/web-apps-sdk/tools/template/index.html?raw';
@@ -98,6 +98,7 @@ export default function Studio({ username, home, launch, refresh, closeHandler, 
   const [name, setName] = useState('');
   const [dialogError, setDialogError] = useState('');
   const host = useRef<HTMLDivElement>(null);
+  useEditorTheme(preferences.theme);
   const editor = useRef<monaco.editor.IStandaloneCodeEditor>();
   const root = useRef('');
   const models = useRef<Models>(new Map());
@@ -209,16 +210,7 @@ export default function Studio({ username, home, launch, refresh, closeHandler, 
       models.current.clear();
     };
   }, []);
-  useEffect(() => {
-    const dark = preferences.theme === 'dark';
-    monaco.editor.defineTheme('cld95', {
-      base: dark ? 'vs-dark' : 'vs', inherit: true, rules: [],
-      colors: { 'editor.selectionBackground': dark ? '#405886' : '#accfff',
-        'editor.inactiveSelectionBackground': dark ? '#37455b' : '#d4e5fa', 'editorGutter.background': dark ? '#343744' : '#e5e5e5',
-        'editor.lineHighlightBackground': dark ? '#242939' : '#f2f6ff' },
-    });
-    monaco.editor.setTheme('cld95');
-  }, [preferences.theme]);
+
 
   useLayoutEffect(() => {
     const pane = host.current?.parentElement;

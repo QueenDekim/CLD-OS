@@ -1,24 +1,14 @@
 import { assignInlineVars } from '@vanilla-extract/dynamic';
 import { contract } from '@react95/core/contract';
-import { tokens as dark } from '@react95/core/themes/tokens/modernDark';
+import { darkTokens, night } from '../store/web-apps-sdk/src/theme';
 
-export const darkTheme = assignInlineVars(contract, {
-  ...dark,
-  colors: {
-    ...dark.colors,
-    anchor: '#a8c9ff',
-    anchorVisited: '#dfb6f5',
-    canvas: '#262831',
-    canvasText: '#eef0f5',
-    material: '#383b45',
-    materialText: '#f0f1f5',
-    materialTextInvert: '#17202c',
-    materialTextDisabled: '#aaaebb',
-    headerText: '#fff',
-    headerNotActiveText: '#d3d6df',
-    headerBackground: '#273d75',
-    headerNotActiveBackground: '#54596a',
-    inputBackground: '#262831',
-    progress: '#8eb5ff',
-  },
-});
+export { night };
+export const darkTheme = assignInlineVars(contract, darkTokens);
+
+export const terminalThemes = {
+  light: { background: '#13232e', foreground: '#d5eddf', cursor: '#c8f4cc' },
+  dark: { background: night.canvas, foreground: night.canvasText, cursor: night.anchor,
+    selectionBackground: night.headerBackground, selectionForeground: night.headerText,
+    blue: '#80bfff', green: '#83d7a2', red: '#ff938b', yellow: '#edcf87', cyan: night.anchor,
+    magenta: '#d7aff8', brightBlack: '#8b9697' },
+};

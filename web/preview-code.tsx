@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
-import { createModel, monaco } from './studio-editor';
+import { createModel, monaco, useEditorTheme } from './studio-editor';
 import { useUi } from './preferences';
 import 'monaco-editor/esm/vs/basic-languages/cpp/cpp.contribution';
 import 'monaco-editor/esm/vs/basic-languages/csharp/csharp.contribution';
@@ -23,6 +23,7 @@ import 'monaco-editor/esm/vs/basic-languages/bat/bat.contribution';
 export default function Code({ name, text }: { name: string; text: string }) {
   const box = useRef<HTMLDivElement>(null);
   const { preferences } = useUi();
+  useEditorTheme(preferences.theme);
   useLayoutEffect(() => {
     const model = createModel('/preview/' + crypto.randomUUID() + '/', name, text);
     const editor = monaco.editor.create(box.current!, {

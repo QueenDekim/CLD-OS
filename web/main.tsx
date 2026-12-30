@@ -42,6 +42,7 @@ import { MonitorWidgets, useMonitorWidgets, widgetTitles } from './monitor-widge
 import { escapeKeyboard } from './pointer-lock';
 import { Lock } from '@react95/icons/Lock';
 import { captureSaverDesktop, Screensaver, useScreensaverIdle, useScreensaverRenderer } from './screensaver';
+import '../store/web-apps-sdk/src/controls.css';
 import './style.css';
 
 const Studio = lazy(() => import('./studio'));
