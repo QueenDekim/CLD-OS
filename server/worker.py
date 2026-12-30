@@ -56,6 +56,7 @@ from Xlib.error import DisplayError, XError
 
 gi.require_version('Gio', '2.0')
 from gi.repository import Gio, GLib
+import explorer_info
 from associations import associations
 
 FILE_LIMIT = 4 * 1024 * 1024
@@ -566,6 +567,20 @@ class Session:
                 raise ValueError('Не удалось подключить сетевой ресурс')
             return json.loads(result.stdout.strip().splitlines()[-1])
         path = file_path(data)
+        if action == 'properties':
+            return explorer_info.properties(path)
+        if action == 'verify-signature':
+            return explorer_info.verify(path)
+        if action == 'totals':
+            return explorer_info.totals(path)
+        if action in ('share', 'unshare'):
+            return explorer_info.share(path, data)
+        if action == 'folder-icon':
+            icon = data.get('icon')
+            if not path.is_dir() or icon not in explorer_info.ICONS:
+                raise ValueError('Invalid folder icon')
+            os.setxattr(path, explorer_info.ICON, icon.encode('ascii'), follow_symlinks=False)
+            return
         if action == 'counts':
             folders = files = 0
             with os.scandir(path) as iterator:
@@ -588,7 +603,9 @@ class Session:
                         continue
                     record = {'name': os.fsencode(entry.name).decode(errors='replace'), 'path': entry.path,
                               'directory': directory, 'size': info.st_size, 'mode': stat.filemode(info.st_mode)}
-                    if not directory:
+                    if directory:
+                        record['folderIcon'] = explorer_info.folder_icon(entry.path)
+                    else:
                         kind, _ = Gio.content_type_guess(entry.name, None)
                         record['mime'] = Gio.content_type_get_mime_type(kind)
                     entries.append(record)
@@ -651,7 +668,9 @@ class Session:
             mode = data['mode']
             if not isinstance(mode, str) or len(mode) != 3 or any(digit not in '01234567' for digit in mode):
                 raise ValueError('Введите три восьмеричные цифры, например 640')
-            path.chmod(int(mode, 8))
+            if path.is_symlink():
+                raise ValueError('Symbolic link')
+            path.chmod((path.stat().st_mode & 0o7000) | int(mode, 8))
         else:
             raise ValueError('Неизвестная файловая операция')
 
@@ -880,6 +899,34 @@ class Session:
                 self.exited_terminals.discard(pid)
         if operation == 'apps':
             return self.apps()
+        if operation == 'program-package':
+            self.refresh_applications()
+            app = self.applications.get(data['id'])
+            if not isinstance(app, Gio.DesktopAppInfo):
+                raise ValueError('Программа не найдена')
+            package = explorer_info.package_for(app)
+            if action == 'remove':
+                if package != data.get('package'):
+                    raise ValueError('Источник установки изменился')
+                if package['source'] in ('portable', 'AppImage', 'launcher'):
+                    if package['source'] != 'launcher':
+                        Gio.File.new_for_path(package['target']).trash(None)
+                    Gio.File.new_for_path(app.get_filename()).trash(None)
+                    return {}
+                if package['source'] in ('steam', 'wine'):
+                    command = ('steam steam://uninstall/' + package['target']
+                               if package['source'] == 'steam' else 'wine uninstaller')
+                    self.launch_command({'command': command})
+                    return {}
+                if package['source'] == 'pipx':
+                    explorer_info.command('pipx', 'uninstall', '--', package['target'])
+                    return {}
+                if package['source'] == 'flatpak-user':
+                    explorer_info.command('flatpak', 'uninstall', '--user', '-y', '--', package['target'])
+                    return {}
+                return service_admin({'action': 'tool', 'payload': {
+                    'section': 'packages', 'action': 'remove', **package}})
+            return package
         if operation == 'open-with':
             return self.file_applications(file_path(data))
         if operation == 'viewport':

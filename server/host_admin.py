@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import sys
 from uuid import uuid4
 from urllib.error import HTTPError
@@ -66,8 +67,24 @@ def target(payload, pattern):
     return value
 
 
+# The container runs a persistent administrator service without systemd.
+_container_jobs = {}
+
+
 def package_job(*args):
     unit = f'cld-package-{uuid4().hex[:12]}'
+    if not Path('/run/systemd/system').exists() and args[0] == '/usr/bin/apt-get' and args[1] == 'remove':
+        for key, (process, log) in list(_container_jobs.items()):
+            if process.poll() is not None and len(_container_jobs) >= 16:
+                _container_jobs.pop(key, None)
+                log.close()
+        if len(_container_jobs) >= 16:
+            raise ValueError('Too many package jobs')
+        log = tempfile.TemporaryFile()
+        process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                   env={**os.environ, 'DEBIAN_FRONTEND': 'noninteractive'})
+        _container_jobs[unit] = (process, log)
+        return {'job': unit}
     execute('systemd-run', '--quiet', '--no-block', f'--unit={unit}', '--setenv=DEBIAN_FRONTEND=noninteractive',
             '--property=TimeoutStartSec=15min', '--', *args)
     return {'text': f'Package operation queued in {unit}.service', 'job': unit}
@@ -336,7 +353,14 @@ def run_host_admin(payload, uid=0):
     section, action = payload['section'], payload['action']
     if action == 'job':
         unit = target(payload, r'cld-package-[a-f0-9]{12}')
-        return {'text': execute('journalctl', '--no-pager', '-n', '100', '-u', f'{unit}.service')[-20000:], 'job': unit}
+        if unit in _container_jobs:
+            process, log = _container_jobs[unit]
+            code = process.poll()
+            return {'state': 'active' if code is None else 'failed' if code else 'inactive',
+                    'text': os.pread(log.fileno(), 20000, max(0, os.fstat(log.fileno()).st_size - 20000)).decode(errors='replace'),
+                    'job': unit}
+        state = execute('systemctl', 'is-active', f'{unit}.service', allow_failure=True)
+        return {'state': state.strip(), 'text': execute('journalctl', '--no-pager', '-n', '100', '-u', f'{unit}.service')[-20000:], 'job': unit}
     if section in ('services', 'mail'):
         services = SERVICES if section == 'services' else MAIL_SERVICES
         if action == 'list':
@@ -591,7 +615,7 @@ exec /usr/bin/apt-get install -y "$@"
                         'flatpak': (*command, 'uninstall', *scope, '-y', '--', name),
                         'flatpak-user': (*command, 'uninstall', *scope, '-y', '--', name),
                         'pipx': (*command, 'uninstall', name)}
-            if source == 'apt' and name.split(':')[0].rstrip('+-') == 'cld-os':
+            if source == 'apt' and name.split(':')[0].rstrip('+-') in ('cld-os', 'cld-os-wayland'):
                 raise ValueError('Remove CLD/OS using APT on the host')
             if purge and source == 'apt':
                 return package_job('/usr/bin/apt-get', 'purge', '-y', '--', name)

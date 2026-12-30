@@ -1,10 +1,27 @@
 import { Modal } from '@react95/core/Modal';
 import { Alert } from '@react95/core/Alert';
 import { createPortal } from 'react-dom';
-import { useState } from 'react';
+import { createContext, useContext, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Button, Frame, TextInput, TitleBar } from './design';
 import { useUi } from './preferences';
+
+export const DialogStack = createContext<React.MutableRefObject<number> | null>(null);
+
+function FloatingWindow({ children }: { children: ReactNode }) {
+  const order = useContext(DialogStack);
+  const layer = useRef<HTMLDivElement>(null);
+  function raise() {
+    if (layer.current && order && Number(layer.current.style.zIndex) !== order.current)
+      layer.current.style.zIndex = String(++order.current);
+  }
+  useLayoutEffect(raise, [order]);
+  return createPortal(<div className="dialog-backdrop" ref={layer}
+    onPointerDown={raise}
+    onFocus={raise} onKeyDown={event => event.stopPropagation()}>
+    {children}
+  </div>, (order && document.querySelector('main.desktop:not(.login-desktop)')) || document.body);
+}
 
 export type DialogRequest = {
   title: string;
@@ -25,22 +42,22 @@ export function DesktopDialog({ request, close }: { request?: DialogRequest; clo
 
 export function ErrorAlert({ message, close }: { message: string; close: () => void }) {
   const { t } = useUi();
-  return createPortal(<Frame className="dialog-backdrop error-backdrop">
-    <Alert aria-modal="true" title={t('Ошибка')} className="desktop-dialog desktop-error" type="error" height="auto"
-      message={t(message)} hasWindowButton={false} dragOptions={{ disabled: true, defaultPosition: { x: 0, y: 0 } }}
+  return <FloatingWindow>
+    <Alert aria-modal="false" title={t('Ошибка')} className="desktop-dialog desktop-error" type="error" height="auto"
+      message={t(message)} hasWindowButton={false} dragOptions={{ bounds: 'parent', cancel: 'button', defaultPosition: { x: 0, y: 0 } }}
       titleBarOptions={<TitleBar.Close aria-label={t('Закрыть')} onClick={close}/>}
       buttons={[{ value: 'OK', onClick: close }]} onKeyDown={event => {
         if (event.key === 'Escape') { event.stopPropagation(); close(); }
       }}/>
-  </Frame>, document.body);
+  </FloatingWindow>;
 }
 
 function DialogWindow({ request, close }: { request: DialogRequest; close: () => void }) {
   const { t } = useUi();
   const [value, setValue] = useState(request.initial ?? '');
-  return createPortal(<Frame className="dialog-backdrop">
-    <Modal role="dialog" aria-modal="true" className="desktop-dialog" title={t(request.title)} hasWindowButton={false}
-      dragOptions={{ disabled: true }} titleBarOptions={<TitleBar.Close aria-label={t('Закрыть')} onClick={close}/>}
+  return <FloatingWindow>
+    <Modal role="dialog" aria-modal="false" className="desktop-dialog" title={t(request.title)} hasWindowButton={false}
+      dragOptions={{ bounds: 'parent', cancel: 'button' }} titleBarOptions={<TitleBar.Close aria-label={t('Закрыть')} onClick={close}/>}
       onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); close(); } }}>
       <Modal.Content className="desktop-dialog-content">
         {request.hideActions ? request.children : <form className="dialog-form" onSubmit={event => {
@@ -57,5 +74,5 @@ function DialogWindow({ request, close }: { request: DialogRequest; close: () =>
         </form>}
       </Modal.Content>
     </Modal>
-  </Frame>, document.body);
+  </FloatingWindow>;
 }

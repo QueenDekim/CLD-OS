@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useContext, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Dropdown } from '@react95/core/Dropdown';
 import { ProgressBar } from '@react95/core/ProgressBar';
 import { Tree } from '@react95/core/Tree';
@@ -7,6 +7,7 @@ import { Tooltip } from '@react95/core/Tooltip';
 import { useId } from 'react';
 import type { Dispatch, DragEvent, MouseEvent, PointerEvent, SetStateAction } from 'react';
 import { errorText, rpc, uploadFile } from './api';
+import { PropertyLauncher } from './file-properties';
 import type { FileEntry } from './api';
 import { ContextMenu } from './context-menu';
 import type { MenuItem, MenuState } from './context-menu';
@@ -534,15 +535,27 @@ export function Files({ home, picker, onShortcut, onOpen, onOpenWith, location, 
       ? `${question} ${t('Содержимое папок тоже будет удалено.')}` : question,
       confirmText: 'Удалить', confirm: () => void applyFiles(files, entry => rpc('files', { action: 'delete', path: entry.path, recursive: entry.directory })) });
   }
-  function permissions(entry: FileEntry) {
-    setDialog({ title: 'Свойства', message: `${entry.name} · ${entry.directory ? 'Папка' : formatSize(entry.size)} · ${entry.mode}`,
-      label: 'Режим доступа', initial: [...entry.mode.slice(1, 10).matchAll(/.../g)].map(([triad]) =>
-        (Number(triad[0] === 'r') * 4 + Number(triad[1] === 'w') * 2 + Number(triad[2] !== '-')).toString()).join(''),
-      confirm: mode => void mutate('chmod', entry.path, { mode }) });
-  }
+  const permissions = useContext(PropertyLauncher);
 
-  const create: MenuItem = { label: 'Новая папка', icon: <Icon name="folder" size={16}/>,
-    action: () => requestName('Новая папка', '', name => void mutate('mkdir', join(name))) };
+  function newFile(label: string, icon: import('./icons').IconName, suffix = ''): MenuItem {
+    return { label, icon: <Icon name={icon} size={16}/>, action: () => requestName(label, '', name => {
+      const file = suffix && !name.toLowerCase().endsWith(suffix) ? name + suffix : name;
+      let content = '';
+      if (suffix === '.png') {
+        const canvas = document.createElement('canvas');
+        canvas.width = 800; canvas.height = 600;
+        const ctx = canvas.getContext('2d')!;
+        ctx.fillStyle = 'white'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+        content = canvas.toDataURL('image/png').split(',')[1];
+      }
+      void mutate('write', join(file), { content });
+    }) };
+  }
+  const create: MenuItem = { label: 'Создать', children: [
+    { label: 'Новая папка', icon: <Icon name="folder" size={16}/>,
+      action: () => requestName('Новая папка', '', name => void mutate('mkdir', join(name))) },
+    newFile('Текстовый документ', 'text', '.txt'), newFile('Изображение PNG', 'image', '.png'), newFile('Файл', 'file'),
+  ] };
   const pasteHere: MenuItem = { label: 'Вставить', icon: <Icon name="paste" size={16}/>, disabled: !clipboard, action: () => paste() };
   const uploadFileMenu: MenuItem = { label: 'Загрузить файл', icon: <Icon name="upload" size={16}/>, action: upload };
   const views: MenuState['commands'] = [
@@ -737,7 +750,7 @@ export function Files({ home, picker, onShortcut, onOpen, onOpenWith, location, 
           onContextMenu={event => picker ? event.preventDefault() : context(event, entry)} onKeyDown={event => {
             if (event.key === 'Enter') { event.preventDefault(); open(entry); }
           }}>
-          <span className="explorer-name"><Icon name={fileIcon(entry.name, entry.directory)} size={details ? 17 : 32}/><span>{entry.name}</span></span>
+          <span className="explorer-name"><Icon name={entry.folderIcon || fileIcon(entry.name, entry.directory)} size={details ? 17 : 32}/><span>{entry.name}</span></span>
           {details && <><span>{entry.directory ? '' : formatSize(entry.size)}</span><span>{t(entry.directory ? 'Папка' : 'Файл')}</span><code>{entry.mode}</code></>}
         </Button></ItemTip>}/>
         {selection.marquee}

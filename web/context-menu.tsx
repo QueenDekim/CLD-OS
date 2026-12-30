@@ -60,7 +60,7 @@ export function ContextMenu({ menu, close }: { menu?: MenuState; close: () => vo
 
   function render(commands: MenuState['commands']) {
     return commands.map((command, index) => command === 'divider' ? <List.Divider key={index}/> :
-      <List.Item key={index} icon={command.icon ?? <svg aria-hidden="true" width="16" height="16"/>} className={command.disabled ? Cursor.NotAllowed : Cursor.Pointer}
+      <List.Item key={index} icon={<span className="menu-icon">{command.icon}</span>} className={command.disabled ? Cursor.NotAllowed : Cursor.Pointer}
         aria-disabled={command.disabled || undefined}
         onMouseEnter={(event: MouseEvent<HTMLElement>) => { if (!compact && command.children?.length) placeSubmenu(event.currentTarget); }}
         onKeyDown={(event: ReactKeyboardEvent<HTMLElement>) => {

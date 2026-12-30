@@ -15,6 +15,7 @@ import { Button, Frame, TextInput } from './design';
 import { defaults, minimumStreamBitrate, useUi } from './preferences';
 import type { ScreensaverSettings, StreamQuality } from './preferences';
 import { errorText, rpc, toBase64 } from './api';
+import { shortcuts } from './shortcuts';
 import { Icon } from './icons';
 import { DesktopDialog, ErrorAlert } from './dialog';
 import { FilePicker } from './explorer';
@@ -90,6 +91,43 @@ async function wallpaperPicture(file: File) {
   } finally { image.close(); }
 }
 
+const palette = [
+  '000000','800000','008000','808000','000080','800080','008080','808080',
+  'c0c0c0','ff0000','00ff00','ffff00','0000ff','ff00ff','00ffff','ffffff',
+  '400000','804000','004000','004040','000040','400040','400080','273d75',
+  'ff8080','ffc080','ffff80','80ff80','80ffff','8080ff','ff80c0','ff80ff',
+  '804040','ff8000','808040','408080','0080ff','004080','804080','404040',
+  '800040','ff0040','80ff00','00ff80','0080c0','8000ff','c080ff','ff0080',
+];
+
+function AccentPicker({ theme, close }: { theme: 'light' | 'dark'; close: () => void }) {
+  const { preferences, update, t } = useUi();
+  const [color, setColor] = useState(preferences.accent[theme]);
+  return <DesktopDialog close={close} request={{
+    title: theme === 'light' ? 'Акцент светлой темы' : 'Акцент тёмной темы',
+    confirmText: 'OK', confirm: () => update({ accent: { ...preferences.accent, [theme]: color } }),
+    children: <>
+      <Fieldset legend={t('Основные цвета')}>
+        <Frame className="accent-palette">{palette.map(hex =>
+          <Button className="accent-chip" key={hex} aria-label={'#' + hex} aria-pressed={color === '#' + hex}
+            onClick={() => setColor('#' + hex)}><span style={{ backgroundColor: '#' + hex }}/></Button>)}</Frame>
+      </Fieldset>
+      <Frame className="accent-channels">
+        <Frame className="sample" style={{ backgroundColor: color }}/> <span>{color.toUpperCase()}</span>
+        {['Красный', 'Зелёный', 'Синий'].map((name, i) => {
+          const index = i * 2 + 1;
+          const value = parseInt(color.slice(index, index + 2), 16);
+          return <div key={name} style={{ display: 'contents' }}>
+            <span>{t(name)}</span><Range aria-label={t(name)} min={0} max={255} step={1} value={value}
+              onChange={event => setColor(color.slice(0, index) + Number(event.target.value).toString(16).padStart(2, '0') + color.slice(index + 2))}/>
+            <span>{value}</span>
+          </div>;
+        })}
+      </Frame>
+    </>,
+  }}/>;
+}
+
 export function SettingsPane({ home, instance, compact, personalizationRequest, screensaver, showVersion }: {
   home: string; instance?: string; compact: boolean; personalizationRequest?: string; screensaver: ScreensaverPreview;
   showVersion: () => void;
@@ -116,6 +154,7 @@ export function SettingsPane({ home, instance, compact, personalizationRequest, 
   }, [personalizationRequest, tabReady]);
   const [pictures, setPictures] = useState<{ id: string; name: string }[]>([]);
   const [problem, setProblem] = useState('');
+  const [accentTheme, pickAccent] = useState<'light' | 'dark'>();
   const [picker, setPicker] = useState(false);
   const [removing, setRemoving] = useState<string>();
   const [renaming, setRenaming] = useState<{ id: string; name: string }>();
@@ -170,7 +209,7 @@ export function SettingsPane({ home, instance, compact, personalizationRequest, 
       window.dispatchEvent(new Event('cld-wallpapers'));
     } catch (error) { setProblem(errorText(error)); }
   }
-  const sections = ['Интерфейс', 'Персонализация', 'Заставка', 'Стриминг', 'О программе'];
+  const sections = ['Интерфейс', 'Персонализация', 'Пуск', 'Заставка', 'Стриминг', 'О программе'];
   const height = taskbarHeight(preferences.taskbarHeight, compact);
   return <Frame className="pane settings-pane tab-pane">
     {tabReady && <Tabs className="shell-tabs" key={preferences.language + (personalizationRequest ?? '')}
@@ -195,6 +234,12 @@ export function SettingsPane({ home, instance, compact, personalizationRequest, 
         </Fieldset>
       </Frame></Tab>
       <Tab title={t('Персонализация')}><Frame className="wallpaper-panel">
+        <Frame className="accent-settings">{(['light', 'dark'] as const).map(theme =>
+          <label key={theme}>{t(theme === 'light' ? 'Акцент светлой темы' : 'Акцент тёмной темы')}
+            <Button className="accent-chip" aria-label={t(theme === 'light' ? 'Акцент светлой темы' : 'Акцент тёмной темы')}
+              onClick={() => pickAccent(theme)}><span style={{ backgroundColor: preferences.accent[theme] }}/></Button></label>)}
+          <Button onClick={() => update({ accent: defaults.accent })}>{t('Сбросить')}</Button>
+        </Frame>
         <Fieldset className="taskbar-settings" legend={t('Панель задач')}>
           <Checkbox label={t('Только значки')} checked={preferences.taskbarIconsOnly}
             onChange={event => update({ taskbarIconsOnly: event.currentTarget.checked })}/>
@@ -232,6 +277,22 @@ export function SettingsPane({ home, instance, compact, personalizationRequest, 
             if (file && !uploading) void upload(file);
           }}>{t(uploading ? 'Загрузка…' : 'Перетащите PNG, JPEG, WebP или GIF сюда')}</Frame>
       </Frame></Tab>
+      <Tab title={t('Пуск')}><Frame className="start-config">
+        <Fieldset legend={t('Программы')}>
+          <RadioButton name="programs" checked={preferences.programsMenu} onChange={() => update({ programsMenu: true })}>{t('Подменю')}</RadioButton>
+          <RadioButton name="programs" checked={!preferences.programsMenu} onChange={() => update({ programsMenu: false })}>{t('Ярлык')}</RadioButton>
+        </Fieldset>
+        {preferences.startOrder.map((id, i, order) => <Frame key={id} className="start-setting">
+          <Checkbox label={t(shortcuts[id][0])} checked={!preferences.startHidden.includes(id)}
+            onChange={event => update({ startHidden: event.currentTarget.checked ? preferences.startHidden.filter(k => k !== id) : [...preferences.startHidden, id] })}/>
+          {[-1, 1].map(offset => <Button key={offset} disabled={!order[i + offset]} onClick={() => {
+            const next = [...order];
+            next.splice(i + offset, 0, ...next.splice(i, 1));
+            update({ startOrder: next });
+          }}>{t(offset < 0 ? 'Вверх' : 'Вниз')}</Button>)}
+        </Frame>)}
+        <Button onClick={() => update({ startHidden: [], startOrder: defaults.startOrder, programsMenu: true })}>{t('Сбросить')}</Button>
+      </Frame></Tab>
       <Tab title={t('Заставка')}><ScreensaverPane {...screensaver}/></Tab>
       <Tab title={t('Стриминг')}><Frame className="settings-gpu">
         <Frame className="stream-quality-fields">
@@ -268,6 +329,7 @@ export function SettingsPane({ home, instance, compact, personalizationRequest, 
     {picker && <FilePicker home={home} picker={{ id: 'wallpaper', title: 'Выбрать обои', accept: 'Установить как обои',
       filters: [[t('Изображения'), [[1, 'image/*']]]], cancel: () => setPicker(false),
       choose: async ([path]) => { await savePicture({ path }); setPicker(false); } }}/>}
+    {accentTheme && <AccentPicker theme={accentTheme} close={() => pickAccent(undefined)}/>}
     <DesktopDialog close={() => setRemoving(undefined)} request={removing !== undefined ? { title: 'Удалить обои',
       message: removing ? 'Удалить эти обои с сервера?' : 'Удалить эти обои?', confirmText: 'Удалить', confirm: () => void remove(removing) } : undefined}/>
     <DesktopDialog close={() => setRenaming(undefined)} request={renaming ? { title: 'Переименовать обои',

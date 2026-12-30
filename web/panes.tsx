@@ -1,4 +1,5 @@
 import { Button, Frame, TextInput } from './design';
+import { Checkbox } from '@react95/core/Checkbox';
 import { RadioButton } from '@react95/core/RadioButton';
 import { Tabs } from '@react95/core/Tabs';
 import { Tab } from '@react95/core/Tab';
@@ -9,10 +10,12 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SerializeAddon } from '@xterm/addon-serialize';
 import '@xterm/xterm/css/xterm.css';
-import { errorText, rpc, stream, toBase64 } from './api';
+import { inputKey } from './keyboard-layout';
+import { webHandlers } from './associations';
+import { errorText, request, rpc, stream, toBase64 } from './api';
 import type { InstalledApp, NativeSize, NativeWindow, PopupSurface } from './api';
 import { Icon, applicationIcon } from './icons';
-import { DesktopDialog, ErrorAlert } from './dialog';
+import { DesktopDialog } from './dialog';
 import type { DialogRequest } from './dialog';
 import { NativeOverlay } from './native-overlays';
 import { ContextMenu } from './context-menu';
@@ -37,16 +40,88 @@ function surfaceView(canvas: HTMLCanvasElement) {
 }
 
 
-const appCategories = [
-  ['AudioVideo', 'Мультимедиа'], ['Development', 'Разработка'], ['Education', 'Образование'],
-  ['Game', 'Игры'], ['Graphics', 'Графика'], ['HealthFitness', 'Здоровье'], ['Network', 'Интернет'],
-  ['Office', 'Офис'], ['Science', 'Наука'], ['Settings', 'Настройки'], ['System', 'Системные'], ['Utility', 'Стандартные программы'],
-] as const;
-const groupsFor = (app: InstalledApp) => app.categories ?? [];
+import { programGroups } from './program-groups';
 
-export function Applications({ apps, onLaunch, onRefresh, onShortcut, onSudo, chooseLabel, onCancel, instance }: {
+export function RemovalPane({ app, onRefresh, close }: {
+  app: InstalledApp; onRefresh: () => void; close: () => void;
+}) {
+  const { t } = useUi();
+  const [plan, setPlan] = useState<{ source: string; portable: boolean; confirmText: string; remove: () => Promise<unknown> }>();
+  const [failure, setFailure] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    async function resolve() {
+      let source: string;
+      let portable = false;
+      let confirmText = 'Удалить';
+      let remove: () => Promise<unknown>;
+      if (app.id.startsWith('store:')) {
+        source = t('Магазин приложений');
+        remove = () => request('/api/store', { action: 'remove', id: app.id.slice(6) });
+      } else if (app.id.startsWith('studio:')) {
+        source = 'CLD/OS Studio';
+        const id = app.id.slice(7);
+        const { revision } = await request<{ revision: number }>('/api/studio', { action: 'open', id });
+        remove = () => request('/api/studio', { action: 'uninstall', id, revision });
+      } else if (app.id.startsWith('web:personal:')) {
+        source = t('Ярлык');
+        remove = async () => {
+          await rpc('desktop-shortcuts', { action: 'remove', id: 'shortcut:web:' + app.url });
+          window.dispatchEvent(new Event('cld-shortcuts-updated'));
+        };
+      } else {
+        const pkg = await rpc<{ source: string; target: string; removals?: string[] }>('program-package', { id: app.id });
+        source = pkg.source + ' · ' + (pkg.removals?.join(', ') || pkg.target);
+        if (pkg.source === 'portable' || pkg.source === 'AppImage') {
+          portable = pkg.source === 'portable';
+          source = (portable ? t('Папка приложения вместе с данными') : 'AppImage') + ' → ' + t('Корзина') + '\n' + pkg.target;
+          confirmText = 'В корзину';
+        } else if (pkg.source === 'launcher') {
+          source = t('Будет удалён только ярлык. Файлы программы останутся на диске.') + '\n' + pkg.target;
+          confirmText = 'Удалить ярлык';
+        } else if (pkg.source === 'steam' || pkg.source === 'wine') {
+          source = t('Откроется штатный деинсталлятор') + ' · ' + pkg.source;
+          confirmText = 'Продолжить';
+        }
+        remove = async () => {
+          const result = await rpc<{ job?: string; missing?: string }>('program-package', { id: app.id, action: 'remove', package: pkg });
+          if (result.missing) throw Error(result.missing);
+          if (!result.job) return;
+          for (let i = 0; i < 90; i++) {
+            await new Promise(resolve => setTimeout(resolve, 2000));
+            const status = await rpc<{ state: string; text: string }>('host-admin', {
+              payload: { section: 'packages', action: 'job', target: result.job } });
+            if (status.state === 'failed') throw Error(status.text.slice(-550));
+            if (status.state === 'inactive') return;
+          }
+          throw Error(result.job);
+        };
+      }
+      if (!cancelled) setPlan({ source, portable, confirmText, remove });
+    }
+    void resolve().catch(error => { if (!cancelled) setFailure(errorText(error)); });
+    return () => { cancelled = true; };
+  }, [app]);
+  const [accepted, accept] = useState(false);
+  return <Frame className="removal-pane">
+    <div role="status">{failure || (busy ? t('Удаление…') : plan
+      ? (plan.confirmText === 'Удалить' ? t('Удалить') + ' «' + app.name + '»?' : app.name) + '\n' + plan.source : t('Определение источника установки…'))}</div>
+    {plan?.portable && !busy && !failure && <Checkbox label={t('Переместить всё содержимое папки')}
+      checked={accepted} onChange={event => accept(event.currentTarget.checked)}/>}
+    <Frame className="dialog-actions">
+      {plan && !busy && !failure && <Button disabled={plan.portable && !accepted} onClick={() => {
+        setBusy(true);
+        void plan.remove().then(() => { onRefresh(); close(); }, error => setFailure(errorText(error)));
+      }}>{t(plan.confirmText)}</Button>}
+      <Button onClick={close}>{t(failure || busy ? 'Закрыть' : 'Отмена')}</Button>
+    </Frame>
+  </Frame>;
+}
+
+export function Applications({ apps, onLaunch, onRefresh, onRemove, onShortcut, onSudo, chooseLabel, onCancel, instance }: {
   apps: InstalledApp[]; onLaunch: (app: InstalledApp) => void; onRefresh: () => void;
-  onShortcut?: (target: ShortcutTarget) => void; onSudo?: (app: InstalledApp) => void; chooseLabel?: string;
+  onRemove?: (app: InstalledApp) => void; onShortcut?: (target: ShortcutTarget) => void; onSudo?: (app: InstalledApp) => void; chooseLabel?: string;
   onCancel?: () => void; instance?: string;
 }) {
   const { t } = useUi();
@@ -55,15 +130,13 @@ export function Applications({ apps, onLaunch, onRefresh, onShortcut, onSudo, ch
   const [group, setGroup, groupReady] = useWindowState(instance, 'group', 'all');
   const [menu, setMenu] = useState<MenuState>();
   const close = useCallback(() => setMenu(undefined), []);
-  const other = (app: InstalledApp) => !appCategories.some(([id]) => groupsFor(app).includes(id));
-  const available = appCategories.filter(([id]) => apps.some(app => groupsFor(app).includes(id)));
-  const groups: (readonly [string, string])[] = [['all', 'Все'], ...available, ...(apps.some(other) ? [['other', 'Прочие'] as const] : [])];
-  const active = groups.find(([id]) => id === group) ?? groups[0];
-  const filtered = apps.filter(app => (active[0] === 'all' || (active[0] === 'other' ? other(app) : groupsFor(app).includes(active[0]))) &&
+  const groups = programGroups(apps);
+  const active = groups.find(({ id }) => id === group) ?? groups[0];
+  const filtered = active.entries.filter(app =>
     `${app.name} ${app.id}`.toLowerCase().includes(search.trim().toLowerCase()));
   const chosen = chooseLabel && filtered.find(app => app.id === selection);
   function listing() {
-    return <VirtualSystemList key={active[0] + '|' + search} className="app-list" label={t('Программы')} rows={filtered}
+    return <VirtualSystemList key={active.id + '|' + search} className="app-list" label={t('Программы')} rows={filtered}
       rowKey={app => app.id} rowHeight={52} columnWidth={220} empty={t(search ? 'Ничего не найдено' : 'Установленные приложения появятся здесь')}
       render={app => {
         const shortcut: ShortcutTarget = { kind: 'program', target: app.id, label: app.name };
@@ -79,6 +152,9 @@ export function Applications({ apps, onLaunch, onRefresh, onShortcut, onSudo, ch
               action: () => onSudo(app) }] : []),
             ...(onShortcut ? [{ label: 'Создать ярлык на рабочем столе', icon: <Icon name="shortcut" size={16}/>,
               action: () => onShortcut(shortcut) }] : []),
+            ...(!chooseLabel && (!app.url || app.store || app.id.startsWith('web:personal:')) ? [{
+              label: 'Удалить', icon: <Icon name="remove" size={16}/>, action: () => onRemove?.(app),
+            }] : []),
           ] });
         }}><Icon name={applicationIcon(app)} source={app.icon} size={30}/><span><strong>{app.name}</strong><small>{app.description || app.id}</small></span></Button>;
       }}/>;
@@ -86,9 +162,9 @@ export function Applications({ apps, onLaunch, onRefresh, onShortcut, onSudo, ch
   return <section className="pane tab-pane">
     <div className="control-strip"><TextInput aria-label={t('Поиск программ')} placeholder={t('Найти программу')} value={search}
       onChange={event => setSearch(event.target.value)} fullWidth/><Button onClick={onRefresh}>{t('Обновить')}</Button></div>
-    {groupReady && <Tabs key={groups.map(([, label]) => t(label)).join('|')} className="shell-tabs" aria-label={t('Группы программ')} defaultActiveTab={t(active[1])}
-      onChange={label => { setGroup(groups.find(([, name]) => t(name) === label)?.[0] ?? 'all'); select(null); }}>
-      {groups.map(([id, title]) => <Tab key={id} title={t(title)}>{id === active[0] && listing()}</Tab>)}
+    {groupReady && <Tabs key={groups.map(({ label }) => t(label)).join('|')} className="shell-tabs" aria-label={t('Группы программ')} defaultActiveTab={t(active.label)}
+      onChange={label => { setGroup(groups.find(item => t(item.label) === label)?.id ?? 'all'); select(null); }}>
+      {groups.map(({ id, label: title }) => <Tab key={id} title={t(title)}>{id === active.id && listing()}</Tab>)}
     </Tabs>}
     <div className="status">{t(`Программ: ${filtered.length}`)}</div>
     {chooseLabel && <Frame className="dialog-actions"><Button disabled={!chosen} onClick={() => { if (chosen) onLaunch(chosen); }}>
@@ -107,8 +183,8 @@ export function OpenWithDialog({ path, close, choose }: {
   useEffect(() => {
     let current = true;
     setNotice('');
-    void rpc<InstalledApp[]>('open-with', { path }).then(apps => {
-      if (current) setResult(apps);
+    void Promise.all([rpc<InstalledApp[]>('open-with', { path }), webHandlers()]).then(([apps, web]) => {
+      if (current) setResult([...web, ...apps]);
     }, error => {
       if (current) setNotice(errorText(error));
     });
@@ -200,6 +276,12 @@ export function TerminalPane({ id, account }: { id: string; account: string }) {
     const keys = terminal.onData(data => send({ action: 'write', data: toBase64(new TextEncoder().encode(data)) }));
     pasteRef.current = text => terminal.paste(text);
     terminal.attachCustomKeyEventHandler(event => {
+      const key = inputKey(event);
+      if (key !== event.key) {
+        event.preventDefault();
+        if (event.type === 'keydown') terminal.input(key, true);
+        return false;
+      }
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return true;
       if (event.code === 'KeyC' && (terminal.hasSelection() || event.shiftKey || event.metaKey)) {
         if (event.type === 'keydown' && !event.repeat) { event.preventDefault(); void copy(); }
@@ -706,6 +788,9 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
         const point = clickPosition(event.clientX, event.clientY); const button = event.deltaY < 0 ? 4 : 5;
         send({ ...point, button, down: true }); send({ ...point, button, down: false });
       }} onKeyDown={event => {
+        if (event.metaKey && event.code === 'Space') {
+          return;
+        }
         if ((event.ctrlKey || event.metaKey) && event.code === 'KeyV') {
           return;
         }
@@ -714,8 +799,13 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
           if (!event.repeat) copy();
           return;
         }
-        event.preventDefault(); send({ action: 'key', key: event.key, code: event.code, down: true });
-      }} onKeyUp={event => { event.preventDefault(); send({ action: 'key', key: event.key, code: event.code, down: false }); }}
+        if (!['Alt', 'Shift', 'Control', 'Meta'].includes(event.key)) event.preventDefault();
+        send({ action: 'key', key: inputKey(event.nativeEvent), code: event.code, down: true });
+      }} onKeyUp={event => {
+        if (event.metaKey && event.code === 'Space') return;
+        if (!['Alt', 'Shift', 'Control', 'Meta'].includes(event.key)) event.preventDefault();
+        send({ action: 'key', key: inputKey(event.nativeEvent), code: event.code, down: false });
+      }}
       onCopy={event => { if (navigator.clipboard) { event.preventDefault(); copy(); } }}
       onPaste={event => { event.preventDefault(); paste(event.clipboardData.getData('text/plain')); }}/>
     {keyboard.bridge}

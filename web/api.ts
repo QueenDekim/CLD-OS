@@ -1,7 +1,7 @@
 export type AccountProfile = { displayName: string; avatar: string | null; customAvatar: boolean };
 export type Identity = { username: string; home: string; host: string; workspace: string; os?: string; admin?: boolean; locked?: boolean } & AccountProfile;
 export type AppAuthor = { name: string; url: string };
-export type InstalledApp = { id: string; name: string; description: string; terminal: boolean; url?: string; icon?: string; wmClass?: string;
+export type InstalledApp = { permissions?: string[]; mediaHandler?: boolean; id: string; name: string; description: string; terminal: boolean; url?: string; icon?: string; wmClass?: string;
   store?: boolean; version?: string; categories?: string[]; author?: AppAuthor; coauthors?: AppAuthor[] };
 export type NativeSize = { width: number; height: number };
 export type NativeWindow = NativeSize & {
@@ -12,7 +12,7 @@ export type NativeWindow = NativeSize & {
 };
 export type PopupSurface = NativeSize & { id: number; x: number; y: number; icon: string };
 export type TrayState = { icons: { id: number | string; title: string; icon?: string }[]; popups: PopupSurface[] };
-export type FileEntry = { name: string; path: string; directory: boolean; size: number; mode: string; mime?: string };
+export type FileEntry = { folderIcon?: import('./icons').IconName; name: string; path: string; directory: boolean; size: number; mode: string; mime?: string };
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }

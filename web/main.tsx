@@ -13,7 +13,7 @@ import { AccountProfileDialog } from './account-profile';
 import { AppLoading } from './app-loading';
 import { Icon, applicationIcon, fileIcon } from './icons';
 import type { IconName } from './icons';
-import { Applications, NativePane, OpenWithDialog, PowerPane, RunPane, TerminalPane } from './panes';
+import { Applications, RemovalPane, NativePane, OpenWithDialog, PowerPane, RunPane, TerminalPane } from './panes';
 import { SystemPane } from './system-pane';
 import { FilePicker, Files } from './explorer';
 import type { Chooser, ExplorerClipboard } from './explorer';
@@ -29,7 +29,8 @@ import { ServiceSettings } from './service-settings';
 import { MediaLocked } from './private-media';
 import { StoreFrame, StorePane, supportsMedia } from './store';
 import type { DefaultPlayback, MediaFile } from './store';
-import { DesktopDialog, ErrorAlert } from './dialog';
+import { FileProperties, PropertyLauncher } from './file-properties';
+import { DesktopDialog, DialogStack, ErrorAlert } from './dialog';
 import type { DialogRequest } from './dialog';
 import { shortcutId, useDesktopShortcuts } from './desktop-shortcuts';
 import type { ShortcutTarget } from './desktop-shortcuts';
@@ -44,15 +45,7 @@ import { captureSaverDesktop, Screensaver, useScreensaverIdle, useScreensaverRen
 import './style.css';
 
 const Studio = lazy(() => import('./studio'));
-const shortcuts = {
-  studio: ['CLD/OS Studio', 'script'],
-  files: ['Проводник', 'explorer'], apps: ['Программы', 'apps'], terminal: ['Терминал', 'terminal'],
-  system: ['Мой сервер', 'server'], run: ['Выполнить', 'run'], power: ['Завершение работы', 'power'],
-  settings: ['Настройки WebGUI', 'settings'],
-  winver: ['WinVer', 'info'],
-  service: ['Служба CLD/OS', 'services'],
-  store: ['Магазин приложений', 'store'],
-} as const;
+import { shortcuts } from './shortcuts';
 type Shortcut = keyof typeof shortcuts;
 const shellPin = (key: Shortcut): ShortcutTarget => ({ kind: 'program', target: `shell:${key}`, label: shortcuts[key][0] });
 type WindowPosition = { x: number; y: number };
@@ -63,11 +56,13 @@ type Launch = { id: string; title: string; window?: number; error?: string; retr
 type Closing = { title: string; started: number };
 type DesktopEvent = { windows: NativeWindow[]; choosers: Chooser[]; launches: Launch[]; closing?: [number, Closing][] };
 type DesktopWindow = {
-  id: string; title: string; icon: IconName; app: Shortcut | 'native' | 'web' | 'starting' | 'debugger';
+  id: string; title: string; icon: IconName; app: Shortcut | 'native' | 'web' | 'starting' | 'debugger' | 'properties' | 'uninstall';
+  removal?: InstalledApp;
+  property?: import('./api').FileEntry;
   x: number; y: number; z: number; positionGroup: string; positionSlot: number; hidden?: boolean; maximized?: boolean;
   native?: NativeWindow; terminal?: string; url?: string; restore?: NativeSize;
   frameSize?: NativeSize; shellSize?: NativeSize; artwork?: string; launchApp?: string; retryXWayland?: boolean;
-  store?: boolean; playback?: DefaultPlayback;
+  store?: boolean; documentPath?: string; playback?: DefaultPlayback;
   location?: { path: string };
   personalizationRequest?: string;
   runtime?: string;
@@ -81,7 +76,7 @@ const positionKey = (group: string, slot: number) => JSON.stringify([group, slot
 const windowGroup = (id: string) => id.replace(/:instance:[a-f0-9-]{36}$/, '');
 const windowId = (current: DesktopWindow[], group: string) => current.some(item => item.id === group)
   ? `${group}:instance:${crypto.randomUUID()}` : group;
-const canResizeWindow = (item: DesktopWindow) => !['starting', 'settings', 'winver'].includes(item.app) && item.native?.resizable !== false;
+const canResizeWindow = (item: DesktopWindow) => !['starting', 'settings', 'winver', 'uninstall'].includes(item.app) && item.native?.resizable !== false;
 
 function nativePositionGroup(window: NativeWindow) {
   const names = window.wmClass.filter(Boolean).map(name => name.toLowerCase().slice(0, 96));
@@ -254,8 +249,10 @@ function Frame({ item, active, viewport, artwork, onFocus, onMove, onMoved, onRe
     data-store-app={item.store ? windowGroup(item.id).slice('web-store:'.length) : undefined}
     style={{ '--window-x': `${left}px`, '--window-y': `${top}px`, '--window-width': `${windowWidth}px`,
       '--window-height': `${visibleHeight}px`, zIndex: item.z, width: contentWidth === undefined ? item.shellSize?.width : contentWidth + chrome.width,
-      height: contentHeight === undefined ? item.shellSize?.height : contentHeight + chrome.height } as CSSProperties} onPointerDown={onFocus}
-    data-native-width={item.native?.width} data-native-height={item.native?.height} data-resizable={item.app === 'settings' ? false : item.native?.resizable}>
+      height: contentHeight === undefined ? item.shellSize?.height : contentHeight + chrome.height } as CSSProperties} onPointerDown={(event: PointerEvent<HTMLElement>) => {
+        if (event.currentTarget.contains(event.target as Node)) onFocus();
+      }}
+    data-native-width={item.native?.width} data-native-height={item.native?.height} data-resizable={!locked}>
     <TitleBar className={`title-bar ${Cursor.Move}`} active={active} title={title} icon={<Icon name={item.icon} source={artwork} size={17}/>}
       onContextMenu={(event: React.MouseEvent) => { event.preventDefault(); onWindowMenu(event.clientX, event.clientY); }}
       onPointerDown={beginDrag} onPointerMove={event => {
@@ -466,7 +463,7 @@ function Desktop({ user, signOut, lock, locked, setSaverVisible, initialLayout, 
       (app === 'native' || app === 'terminal' || app === 'web') && !restored[app]);
     const open = new Map<string, OpenWindow>(pending);
     for (const { id, app, x, y, z, hidden, maximized, restore, shellSize, playback, location, runtime } of windows) {
-      if (app === 'starting' || app === 'debugger') continue;
+      if (app === 'starting' || app === 'debugger' || app === 'properties' || app === 'uninstall') continue;
       open.set(id, { app, x, y, z, hidden, maximized, restore, shellSize, playback, location, runtime });
     }
     const value = JSON.stringify(Object.fromEntries(open));
@@ -673,7 +670,7 @@ function Desktop({ user, signOut, lock, locked, setSaverVisible, initialLayout, 
     id = target?.id ?? id;
     if (target?.hidden && target.native) void rpc('window', { id: target.native.id, action: 'restore' }).catch(error => notify(errorText(error)));
     setWindows(current => current.map(item => item.id === id ? { ...item,
-      hidden: false, z: item.id === top?.id ? item.z : ++order.current } : item));
+      hidden: false, z: item.z === order.current ? item.z : ++order.current } : item));
   }
   function control(item: DesktopWindow, action: 'minimize' | 'maximize' | 'close') {
     if (action === 'maximize' && !canResizeWindow(item)) return;
@@ -747,19 +744,31 @@ function Desktop({ user, signOut, lock, locked, setSaverVisible, initialLayout, 
       if (dismissedLaunches.current.delete(launchId)) void rpc('launch-status', { id: launchId }).catch(() => {});
     }
   }
-  function launch(app: InstalledApp, playback?: DefaultPlayback) {
+  function launch(app: InstalledApp, playback?: DefaultPlayback, documentPath?: string) {
     if (!app.url) { void startNative(app.name, applicationIcon(app), { id: app.id }, app.icon); return; }
     const group = `web-${app.id}`;
     setWindows(current => {
       const player = playback && current.find(win => win.positionGroup === group && win.playback && !win.playback.manual);
       if (player) return current.map(win => win.id === player.id ? { ...win, url: app.url, playback, hidden: false, z: ++order.current } : win);
       return [...current, { ...makeWindow(current, windowId(current, group), app.name, applicationIcon(app), 'web', group),
-        url: app.url, store: app.store, artwork: app.icon, playback }];
+        url: app.url, store: app.store, artwork: app.icon, playback, documentPath }];
     });
   }
-  async function openFile(path: string) {
+  async function openFile(path: string, explicit?: InstalledApp) {
     const attempt = ++mediaAttempt.current;
-    const target = await rpc<{ app: InstalledApp; file: MediaFile } | null>('media', { action: 'default', path }).catch(() => null);
+    const id = explicit?.id ?? await rpc<string | null>('associations', { action: 'resolve', path }).catch(() => null);
+    const handler = explicit ?? apps.find(app => app.id === id);
+    if (handler && !handler.url) {
+      await startNative(handler.name, applicationIcon(handler), { path, id: handler.id }, handler.icon);
+      return;
+    }
+    if (handler?.store && handler.permissions?.includes('documents') && !handler.mediaHandler) {
+      launch(handler, undefined, path);
+      return;
+    }
+    const target = handler?.mediaHandler
+      ? await rpc<MediaFile>('media', { action: 'open', path }).then(file => ({ app: handler, file }), () => null)
+      : await rpc<{ app: InstalledApp; file: MediaFile } | null>('media', { action: 'default', path }).catch(() => null);
     if (target && await supportsMedia(target.file)) {
       if (attempt === mediaAttempt.current) {
         await rpc('media', { action: 'retain', id: target.file.token });
@@ -770,6 +779,7 @@ function Desktop({ user, signOut, lock, locked, setSaverVisible, initialLayout, 
       return;
     }
     if (target) void rpc('media', { action: 'release', id: target.file.token }).catch(() => {});
+    if (handler?.mediaHandler) { notify(t('Неподдерживаемый формат')); return; }
     await startNative(path.split('/').at(-1) || path, fileIcon(path), { path });
   }
   function useSystemPlayer(playback: DefaultPlayback) {
@@ -941,7 +951,7 @@ function Desktop({ user, signOut, lock, locked, setSaverVisible, initialLayout, 
     const taskTitle = folder ? `${folder.split('/').filter(Boolean).at(-1) ?? '/'} — ${title}` : title;
     const image = <Icon name={item.icon} source={artwork(item)} size={16}/>;
     const target = app ? { kind: 'program' as const, target: app.id, label: app.name } :
-      item.app !== 'native' && item.app !== 'starting' && item.app !== 'web' && item.app !== 'winver' && item.app !== 'debugger' ? shellPin(item.app) : undefined;
+      item.app !== 'native' && item.app !== 'starting' && item.app !== 'web' && item.app !== 'winver' && item.app !== 'debugger' && item.app !== 'properties' && item.app !== 'uninstall' ? shellPin(item.app) : undefined;
     const wmClass = identity.native?.wmClass.filter(Boolean).at(-1);
     const id = target ? shortcutId(target) : identity.app === 'web' ? windowGroup(identity.id) :
       wmClass ? `native:${wmClass.toLowerCase()}` : identity.native?.pid ? `native:pid:${identity.native.pid}` : identity.id;
@@ -977,7 +987,12 @@ function Desktop({ user, signOut, lock, locked, setSaverVisible, initialLayout, 
       confirmText: 'Закрыть', confirm: () => void rpc('window', { id, action: 'force-close' }).catch(error => setProblem(errorText(error))) });
   }
   const widgets = monitors.items.length > 0 ? <MonitorWidgets layout={monitors} viewport={viewport}/> : undefined;
-  return <main ref={desktopRef} className={`desktop ${Cursor.Auto}`}
+  return <DialogStack.Provider value={order}><PropertyLauncher.Provider value={entry => {
+    setWindows(items => [...items, {
+      ...makeWindow(items, windowId(items, 'properties'), t('Свойства') + ' · ' + entry.name, 'properties', 'properties', 'properties'),
+      property: entry,
+    }]);
+  }}><main ref={desktopRef} className={`desktop ${Cursor.Auto}`}
     onContextMenu={event => {
       if (event.target !== event.currentTarget && !(event.target as Element).classList.contains('desktop-icons')) return;
       event.preventDefault();
@@ -1031,12 +1046,22 @@ function Desktop({ user, signOut, lock, locked, setSaverVisible, initialLayout, 
       onShellResize={resizeShell}
       onResize={size => void rpc('window', { id: item.native?.id, action: 'resize', ...size }).catch(error => notify(errorText(error)))}
       onAction={action => control(item, action)}>
+      {item.property && <FileProperties entry={item.property} close={() => control(item, 'close')}
+        refresh={() => window.dispatchEvent(new CustomEvent('cld-explorer-files-changed', {
+          detail: [item.property!.path.slice(0, item.property!.path.lastIndexOf('/')) || '/'],
+        }))}/>}
       {item.app === 'files' && <Files home={user.home} location={item.location} onShortcut={addShortcuts} onOpen={openFile}
         onOpenWith={setOpenWith} instance={item.runtime} onOpenFolder={path => void open('files', path)}
         clipboard={explorerClipboard} setClipboard={setExplorerClipboard}
         onWallpaper={setWallpaper} onNavigate={path => setWindows(current => current.map(window =>
           window.id === item.id ? { ...window, location: { path } } : window))}/>}
-      {item.app === 'apps' && <Applications apps={apps} onLaunch={launch} onRefresh={refreshApps} onSudo={launchSudo} instance={item.runtime}
+      {item.removal && <RemovalPane app={item.removal} onRefresh={refreshApps} close={() => control(item, 'close')}/>}
+      {item.app === 'apps' && <Applications apps={apps} onRemove={app => {
+        const id = 'uninstall-' + app.id;
+        setWindows(items => items.some(win => win.id === id)
+          ? items.map(win => win.id === id ? { ...win, hidden: false, z: ++order.current } : win)
+          : [...items, { ...makeWindow(items, id, t('Удалить') + ' · ' + app.name, 'remove', 'uninstall'), removal: app }]);
+      }} onLaunch={launch} onRefresh={refreshApps} onSudo={launchSudo} instance={item.runtime}
         onShortcut={target => addShortcuts([target])}/>}
       {item.app === 'terminal' && item.terminal && <TerminalPane id={item.terminal} account={`${user.host}:${user.username}`}/>}
       {item.app === 'system' && <SystemPane user={{ ...user, ...profile }} instance={item.runtime} onProfile={setProfile}/>}
@@ -1073,7 +1098,7 @@ function Desktop({ user, signOut, lock, locked, setSaverVisible, initialLayout, 
           : /^winver(?:\.exe)?$/i.test(command.trim()) ? open('winver') : rpc<void>('run', { command })}/>}
       {item.url && item.runtime && item.store && <StoreFrame key={item.url} instance={item.runtime} appId={windowGroup(item.id).slice(4)} url={item.url}
         title={t(item.title)} home={user.home} visible={!item.hidden} active={item.id === top?.id} maximized={!!item.maximized}
-        playback={item.playback} displayName={profile.displayName}
+        documentPath={item.documentPath} playback={item.playback} displayName={profile.displayName}
         onPlayback={file => useMediaFile(item, file)} onUnsupported={useSystemPlayer}/>}
       {item.url && item.runtime && !item.store && <WebSessionFrame instance={item.runtime} url={item.url} title={item.title}
         active={item.id === top?.id} maximized={!!item.maximized}/>}
@@ -1099,8 +1124,10 @@ function Desktop({ user, signOut, lock, locked, setSaverVisible, initialLayout, 
     <DesktopTaskbar user={{ ...user, ...profile }} compact={viewport.compact} editProfile={() => setEditingProfile(true)}
       lockSession={() => void lockWorkspace()} active={top?.id}
       groups={[...taskGroups.values()]} windowOrder={windows.map(item => item.id)} onPin={pinPrograms}
-      shortcuts={(['apps', 'store', 'studio', 'files', 'terminal', 'system', 'settings', 'service', 'run', 'power'] as const)
-        .filter(key => key !== 'service' || user.admin).map(key => ({
+      apps={apps} launch={launch}
+      shortcuts={preferences.startOrder
+        .filter(key => !preferences.startHidden.includes(key) && (key !== 'service' || user.admin)).map(key => ({
+        key,
         label: t(shortcuts[key][0]), image: <Icon name={shortcuts[key][1]} size={24}/>, action: () => void open(key),
       }))}
       restore={id => focus(id)} minimize={id => {
@@ -1112,7 +1139,7 @@ function Desktop({ user, signOut, lock, locked, setSaverVisible, initialLayout, 
     <DesktopDialog request={dialog} close={() => setDialog(undefined)}/>
     {openWith && <OpenWithDialog key={openWith} path={openWith} close={() => setOpenWith(undefined)} choose={app => {
       setOpenWith(undefined);
-      void startNative(app.name, applicationIcon(app), { path: openWith, id: app.id }, app.icon);
+      void openFile(openWith, app);
     }}/>}
     {problem && <ErrorAlert message={problem} close={() => setProblem('')}/>}
     {(shortcutPicker === 'program' || shortcutPicker === 'pin') && <DesktopDialog close={() => setShortcutPicker(undefined)} request={{
@@ -1143,7 +1170,7 @@ function Desktop({ user, signOut, lock, locked, setSaverVisible, initialLayout, 
       } }}/>}
     {saver && <Screensaver {...saver} text={saver.preset === 'text-3d' ? preferences.screensaver.text3d : preferences.screensaver.text}
       dismiss={() => void dismissSaver()} onError={() => { void dismissSaver(); notify('Не удалось запустить заставку'); }}/>}
-  </main>;
+  </main></PropertyLauncher.Provider></DialogStack.Provider>;
 }
 
 function App() {

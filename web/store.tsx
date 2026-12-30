@@ -6,6 +6,8 @@ import { errorText, request, rpc, toBase64 } from './api';
 import type { AppAuthor, InstalledApp } from './api';
 import { FilePicker } from './explorer';
 import { Icon, applicationIcon } from './icons';
+import { activeLayout } from './keyboard-layout';
+import { association } from './associations';
 import { useUi } from './preferences';
 import { useAudioLevel } from './audio-level';
 import { useApplicationState, WebSessionFrame } from './workspace-state';
@@ -133,7 +135,7 @@ type StoreFrameProps = {
   onSystemCall?: (kind: string) => void;
   preview?: { js: string; css: string; module?: boolean; documents: boolean };
   instance: string;
-  appId: string; url: string; title: string; home: string; visible: boolean; playback?: DefaultPlayback;
+  documentPath?: string; appId: string; url: string; title: string; home: string; visible: boolean; playback?: DefaultPlayback;
   active: boolean; maximized: boolean;
   displayName: string;
   onPlayback: (file: DefaultPlayback) => void;
@@ -148,12 +150,13 @@ export function StoreFrame(props: StoreFrameProps) {
   return <StoreFrameAttempt key={attempt} {...props} markMedia={setMedia} onRetry={() => setAttempt(value => value + 1)}/>;
 }
 
-function StoreFrameAttempt({ markMedia, onSystemCall, preview, instance, appId, url, title, home, visible, active: foreground, maximized, playback, displayName,
+function StoreFrameAttempt({ documentPath, markMedia, onSystemCall, preview, instance, appId, url, title, home, visible, active: foreground, maximized, playback, displayName,
   onPlayback, onUnsupported, onRetry }: StoreFrameProps & { markMedia: (active: boolean) => void; onRetry: () => void }) {
   const { preferences, t } = useUi();
   const audio = useAudioLevel();
   const iframe = useRef<HTMLIFrameElement>(null);
   const [delivery] = useState(() => new FrameMedia());
+  const initialDocument = useRef(documentPath);
   const streamSupport = useRef(false);
   useLayoutEffect(() => () => delivery.cancel(), [delivery]);
   const [instanceKey] = useState(() => crypto.randomUUID());
@@ -313,7 +316,7 @@ function StoreFrameAttempt({ markMedia, onSystemCall, preview, instance, appId, 
         if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id) || !['search', 'get', 'set'].includes(action)) return;
         const reply = (result: object) =>
           port.postMessage({ kind: 'cld:associations-result', id, ...result });
-        void rpc('associations', { action, query, mime, desktopId }).then(value => reply({ value }),
+        void (action === 'search' ? rpc('associations', { action, query }) : association({ action, mime, desktopId })).then(value => reply({ value }),
           error => reply({ error: t(errorText(error)) }));
       }
       if (appId === 'store:yandex-music-95' && event.data?.kind === 'cld:yandex-music') {
@@ -355,6 +358,17 @@ function StoreFrameAttempt({ markMedia, onSystemCall, preview, instance, appId, 
         if (format === 'media' && !streamSupport.current) return reject('Update the app SDK to open media');
         if (!documentAccess || !visible) return reject('Приложению недоступен выбор файлов');
         if (pendingDocument.current) return reject('Диалог выбора файла уже открыт');
+        if (initialDocument.current && action === 'open' && format === undefined) {
+          const path = initialDocument.current;
+          initialDocument.current = undefined;
+          pendingDocument.current = id;
+          void rpc<string>('files', { action: 'read', path }).then(data => {
+            const contents = Uint8Array.from(atob(data), char => char.charCodeAt(0)).buffer;
+            port.postMessage({ kind: 'cld:document-result', id, contents, name: path.split('/').pop(),
+              ...(binaryEditor && { path }) }, [contents]);
+          }).catch(error => reject(errorText(error))).finally(() => { pendingDocument.current = undefined; });
+          return;
+        }
         let next: DocumentRequest;
         if (action === 'open' && (format === undefined || format === 'media')) {
           next = { id, action, format, stream: event.data.stream === true };
@@ -373,13 +387,17 @@ function StoreFrameAttempt({ markMedia, onSystemCall, preview, instance, appId, 
     }
     function sendSettings() {
       const player = ratingId ? { id: ratingId, name: displayName } : ratingId;
-      port.postMessage({ kind: 'cld:settings', language, theme, text, icons, audio, documentFormats: documentAccess && streamSupport.current ? ['media'] : [],
+      port.postMessage({ kind: 'cld:settings', keyboardLayout: activeLayout(), launchDocument: documentAccess && !!initialDocument.current, language, theme, text, icons, audio, documentFormats: documentAccess && streamSupport.current ? ['media'] : [],
         ...(rankedGame && { player }) });
     }
     port.addEventListener('message', receive);
     port.start();
     sendSettings();
-    return () => port.removeEventListener('message', receive);
+    window.addEventListener('cld:layout-override', sendSettings);
+    return () => {
+      window.removeEventListener('cld:layout-override', sendSettings);
+      port.removeEventListener('message', receive);
+    };
   }, [onSystemCall, channel, language, theme, text, icons, audio, visible, documentAccess, binaryEditor, appId, rankedGame, ratingId, displayName, t]);
 
   useEffect(() => {

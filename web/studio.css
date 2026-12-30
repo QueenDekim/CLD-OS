@@ -135,7 +135,7 @@
 .studio-debug .control-strip b { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .studio-debug .control-strip button { flex-shrink: 0; }
 .studio-console[hidden] { display: none; }
-.studio-terminal { position: absolute; inset: calc(var(--studio-tab-height) + 6px) 4px 4px; visibility: hidden; }
+.studio-terminal { display: flex; overflow: hidden; position: absolute; inset: calc(var(--studio-tab-height) + 6px) 4px 4px; visibility: hidden; }
 .studio-console:has(.studio-terminal-slot) .studio-terminal { visibility: visible; }
 .studio-log-view { height: 100%; position: relative; min-height: 0; }
 .studio-log-view > button { position: absolute; right: 20px; bottom: 4px; }

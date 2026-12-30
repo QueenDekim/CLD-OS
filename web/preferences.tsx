@@ -26,7 +26,13 @@ function normalizeStreamQuality(quality: StreamQuality): StreamQuality {
   return { ...quality, bitrate: Math.max(minimumStreamBitrate(quality.adaptive), quality.bitrate) };
 }
 
+export const startKeys = ['system', 'apps', 'files', 'terminal', 'store', 'studio', 'settings', 'service', 'run', 'power'] as const;
+export type StartKey = typeof startKeys[number];
 export type Preferences = {
+  startOrder: StartKey[];
+  startHidden: StartKey[];
+  programsMenu: boolean;
+  accent: Record<'light' | 'dark', string>;
   language: 'ru' | 'en'; theme: 'light' | 'dark'; text: number; icons: number;
   wallpaper: 'default' | 'teal' | 'navy' | 'custom'; picture: string; wallpaperId?: string; explorer: 'icons' | 'details'; explorerPreview: boolean;
   streamDebug: boolean;
@@ -39,6 +45,8 @@ export type Preferences = {
 };
 
 export const defaults: Preferences = {
+  startOrder: [...startKeys], startHidden: [], programsMenu: true,
+  accent: { light: '#000080', dark: '#273d75' },
   language: 'ru', theme: 'light', text: 100, icons: 100, wallpaper: 'default', picture: '', explorer: 'icons', explorerPreview: false, streamDebug: false,
   streamQuality: { fps: 30, depth: 24, bitrate: 6000, adaptive: false },
   taskbarIconsOnly: false, taskbarHeight: null,
@@ -53,6 +61,9 @@ function read(key: string): Preferences {
   try {
     const saved = JSON.parse(localStorage.getItem(key) || '{}');
     return { ...defaults, ...saved,
+      startOrder: [...new Set<StartKey>([...(saved.startOrder ?? []).filter((id: StartKey) => startKeys.includes(id)), ...startKeys])],
+      startHidden: startKeys.filter(id => saved.startHidden?.includes(id)),
+      accent: { ...defaults.accent, ...saved.accent },
       widgets: { ...defaults.widgets, ...saved.widgets },
       probes: { ...defaults.probes, ...(typeof saved.probeTarget === 'string'
         ? { [saved.probeType === 'icmp' ? 'icmp' : 'http']: saved.probeTarget } : {}), ...saved.probes },
@@ -103,6 +114,12 @@ export function UiProvider({ account, children }: { account?: string; children: 
       if (preferences.theme === 'dark') style.setProperty(name, value);
       else style.removeProperty(name);
     }
-  }, [preferences.theme]);
+    const color = preferences.accent[preferences.theme];
+    if (/^#[0-9a-f]{6}$/i.test(color)) {
+      style.setProperty('--cld-accent', color);
+      const [r, g, b] = color.slice(1).match(/../g)!.map(x => parseInt(x, 16));
+      style.setProperty('--cld-caption', r * 299 + g * 587 + b * 114 > 144000 ? '#000' : '#fff');
+    }
+  }, [preferences.theme, preferences.accent]);
   return <Ui.Provider value={{ preferences, update, t: text => translate(preferences.language, text) }}>{children}</Ui.Provider>;
 }

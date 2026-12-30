@@ -14,7 +14,9 @@ import { useUi } from './preferences';
 import { escapeKeyboard } from './pointer-lock';
 import { watchKeyboardLayout } from './keyboard-layout';
 import type { KeyboardLayout } from './keyboard-layout';
-import type { Identity } from './api';
+import { programGroups } from './program-groups';
+import { Icon, applicationIcon } from './icons';
+import type { Identity, InstalledApp } from './api';
 import { beginShortcutDrag, draggedShortcuts, shortcutMime } from './desktop-shortcuts';
 import type { ShortcutTarget } from './desktop-shortcuts';
 import { TaskPreview } from './taskbar-preview';
@@ -24,11 +26,11 @@ import { taskbarHeight } from './viewport';
 export type TaskWindow = { id: string; title: string; image: ReactElement };
 export type TaskGroup = { id: string; title: string; image: ReactElement; windows: TaskWindow[]; pinned?: boolean;
   shortcut?: ShortcutTarget; launch?: () => void };
-type Start = { label: string; image: ReactElement; action: () => void };
+type Start = { key: string; label: string; image: ReactElement; action: () => void };
 type Popup = { id: string; anchor: HTMLElement; hold: boolean };
 
-export function DesktopTaskbar({ user, groups, windowOrder, active, shortcuts, restore, minimize, context, panelContext, editProfile, lockSession, onError, compact, onPin }: {
-  user: Identity; groups: TaskGroup[]; windowOrder: string[]; active?: string; shortcuts: Start[];
+export function DesktopTaskbar({ apps, launch, user, groups, windowOrder, active, shortcuts, restore, minimize, context, panelContext, editProfile, lockSession, onError, compact, onPin }: {
+  apps: InstalledApp[]; launch: (app: InstalledApp) => void; user: Identity; groups: TaskGroup[]; windowOrder: string[]; active?: string; shortcuts: Start[];
   restore: (id: string) => void; minimize: (id: string) => void;
   context: (group: TaskGroup, x: number, y: number, windowId?: string) => void; editProfile: () => void;
   lockSession: () => void;
@@ -145,16 +147,14 @@ export function DesktopTaskbar({ user, groups, windowOrder, active, shortcuts, r
     };
   }, [compact, trayOpen]);
 
-  useEffect(() => {
-    const stop = watchKeyboardLayout(setLayout);
-    const frameLayout = (event: Event) => setLayout((event as CustomEvent<KeyboardLayout | null>).detail);
-    window.addEventListener('cld:keyboard-layout', frameLayout);
-    return () => { window.removeEventListener('cld:keyboard-layout', frameLayout); stop(); };
-  }, []);
+  useEffect(() => watchKeyboardLayout(setLayout), []);
 
   useEffect(() => {
     const keyboard = escapeKeyboard();
+    let startPending = false;
+    const cancelStart = () => { startPending = false; };
     const sync = () => {
+      cancelStart();
       if (document.fullscreenElement) {
         void keyboard?.lock(['Escape', 'MetaLeft', 'MetaRight', 'AltLeft', 'AltRight', 'Tab']).catch(() => {});
       } else keyboard?.unlock();
@@ -162,14 +162,23 @@ export function DesktopTaskbar({ user, groups, windowOrder, active, shortcuts, r
     const shortcut = (event: KeyboardEvent) => {
       if (!document.fullscreenElement) return;
       const start = event.key === 'Meta' || event.code === 'MetaLeft' || event.code === 'MetaRight';
-      if (!start && !(event.altKey && event.code === 'Tab')) return;
+      // A modifier chord must not toggle Start when Meta is released.
+      if (start) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.type === 'keydown') {
+          if (!event.repeat) startPending = !event.altKey && !event.ctrlKey && !event.shiftKey;
+        } else {
+          if (startPending) bar.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')?.click();
+          cancelStart();
+        }
+        return;
+      }
+      cancelStart();
+      if (!(event.altKey && event.code === 'Tab')) return;
       event.preventDefault();
       event.stopPropagation();
       if (event.type !== 'keydown' || event.repeat) return;
-      if (start) {
-        bar.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')?.click();
-        return;
-      }
       const { windowOrder, active, restore } = current.current;
       if (windowOrder.length) {
         const index = windowOrder.indexOf(active ?? '');
@@ -177,12 +186,14 @@ export function DesktopTaskbar({ user, groups, windowOrder, active, shortcuts, r
         restore(windowOrder[next]);
       }
     };
+    window.addEventListener('blur', cancelStart);
     document.addEventListener('fullscreenchange', sync);
     document.addEventListener('keydown', shortcut, true);
     document.addEventListener('keyup', shortcut, true);
     sync();
     return () => {
       keyboard?.unlock();
+      window.removeEventListener('blur', cancelStart);
       document.removeEventListener('fullscreenchange', sync);
       document.removeEventListener('keydown', shortcut, true);
       document.removeEventListener('keyup', shortcut, true);
@@ -260,10 +271,7 @@ export function DesktopTaskbar({ user, groups, windowOrder, active, shortcuts, r
             lockSession();
           }}><Lock variant="16x16_4" aria-hidden="true"/></Button>
         </Tooltip></Frame>
-        <List className="desktop-start-list" aria-label={t('Пуск')}>
-      {shortcuts.map(({ label, image, action }) => <List.Item key={label} className={Cursor.Pointer} icon={image} onClick={action}>
-        {label}</List.Item>)}
-        </List>
+        <StartItems shortcuts={shortcuts} apps={apps} launch={launch}/>
       </Frame>
     </Frame>}/>
     {slot && createPortal(<Frame className="taskbar-buttons" aria-label={t('Панель задач')}>
@@ -329,4 +337,55 @@ export function DesktopTaskbar({ user, groups, windowOrder, active, shortcuts, r
         title={t(layout ? 'Раскладка клавиатуры' : 'Раскладка появится после нажатия буквы')}>{layout ?? '—'}</span>
     </Frame>
   </Frame>;
+}
+
+function StartItems({ shortcuts, apps, launch }: { shortcuts: Start[]; apps: InstalledApp[]; launch: (app: InstalledApp) => void }) {
+  const { t, preferences } = useUi();
+  const [branch, setBranch] = useState<string>();
+  const [anchor, setAnchor] = useState(0);
+  const [category, setCategory] = useState(0);
+  const groups = branch ? programGroups(apps) : [];
+  const group = groups.find(item => item.id === branch);
+  const narrow = innerWidth < 740;
+  function show(event: MouseEvent, id?: string) {
+    event.stopPropagation();
+    setBranch(id);
+  }
+  function position(top: number) {
+    return (node: HTMLUListElement | null) => {
+      if (!node || narrow || !top) return;
+      node.style.bottom = 'auto';
+      node.style.top = Math.max(0, Math.min(top - 2, innerHeight - node.offsetHeight - 36)) + 'px';
+    };
+  }
+  return <>
+    <List className="desktop-start-list" aria-label={t('Пуск')}>
+      {shortcuts.map(({ key, label, image, action }) => {
+        const submenu = key === 'apps' && preferences.programsMenu;
+        return <List.Item key={key} className={Cursor.Pointer} icon={image}
+          onMouseEnter={(event: MouseEvent) => {
+            setAnchor(event.currentTarget.getBoundingClientRect().top);
+            setBranch(submenu ? 'groups' : undefined);
+          }}
+          onClick={(event: MouseEvent) => submenu ? show(event, 'groups') : action()}>{label}{submenu && <span className="start-arrow">▸</span>}</List.Item>;
+      })}
+    </List>
+    {branch && <List ref={position(anchor)} className="start-cascade" aria-label={t('Программы')}>
+      {narrow && <List.Item onClick={(event: MouseEvent) => show(event)}>{t('Назад')}</List.Item>}
+      {groups.map(item => <List.Item key={item.id} icon={<Icon name="folder" size={16}/>}
+        onMouseEnter={(event: MouseEvent) => {
+          setCategory(event.currentTarget.getBoundingClientRect().top);
+          setBranch(item.id);
+        }} onClick={(event: MouseEvent) => show(event, item.id)}>
+        {t(item.label)}<span className="start-arrow">▸</span></List.Item>)}
+      <List.Divider/>
+      <List.Item icon={<Icon name="apps" size={16}/>} onClick={shortcuts.find(item => item.key === 'apps')?.action}>{t('Открыть в новом окне')}</List.Item>
+    </List>}
+    {group && <List key={group.id} ref={position(category)} className="start-cascade start-programs" aria-label={t(group.label)}>
+      {narrow && <List.Item onClick={(event: MouseEvent) => show(event, 'groups')}>{t('Назад')}</List.Item>}
+      {group.entries.map(app => <List.Item key={app.id} title={app.name}
+        icon={<Icon name={applicationIcon(app)} source={app.icon} size={16}/>} onClick={() => launch(app)}>
+        <span className="start-program-name">{app.name}</span></List.Item>)}
+    </List>}
+  </>;
 }
