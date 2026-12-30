@@ -59,6 +59,23 @@ def station_library(root, uid, username, data):
         db.execute('CREATE TABLE IF NOT EXISTS profiles (uid INTEGER, login TEXT, PRIMARY KEY(uid, login))')
         db.execute('CREATE TABLE IF NOT EXISTS stations (uid INTEGER, login TEXT, name TEXT, url TEXT, '
                    'PRIMARY KEY(uid, login, url))')
+        db.execute('CREATE TABLE IF NOT EXISTS favourites (uid INTEGER, login TEXT, url TEXT, '
+                   'PRIMARY KEY(uid, login, url))')
+        if data.get('collection') == 'favourites':
+            if action in ('radio-add', 'radio-remove'):
+                url = data['url']
+                address(url)
+                if action == 'radio-add':
+                    if db.execute('SELECT count(*) FROM favourites WHERE uid=? AND login=?', owner).fetchone()[0] >= 1000:
+                        raise ValueError
+                    db.execute('INSERT OR IGNORE INTO favourites VALUES(?,?,?)', (*owner, url))
+                else:
+                    db.execute('DELETE FROM favourites WHERE uid=? AND login=? AND url=?', (*owner, url))
+            elif action != 'radio-list':
+                raise ValueError
+            return {'urls': [row[0] for row in db.execute(
+                'SELECT url FROM favourites WHERE uid=? AND login=? ORDER BY rowid', owner)]}
+
         def add(station):
             name = station['name']
             url = station['url']
@@ -80,7 +97,8 @@ def station_library(root, uid, username, data):
         elif action == 'radio-remove':
             if not isinstance(data['url'], str):
                 raise ValueError
-            db.execute('DELETE FROM stations WHERE uid=? AND login=? AND url=?', (*owner, data['url']))
+            if db.execute('DELETE FROM stations WHERE uid=? AND login=? AND url=?', (*owner, data['url'])).rowcount:
+                db.execute('DELETE FROM favourites WHERE uid=? AND login=? AND url=?', (*owner, data['url']))
         else:
             raise ValueError
         return [{'name': name, 'url': url} for name, url in db.execute(

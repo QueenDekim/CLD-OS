@@ -12,6 +12,23 @@ import radio_stream as radio
 
 
 class RadioTests(unittest.IsolatedAsyncioTestCase):
+    def test_favourites(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            url = 'http://example.org:8000/radio'
+            def favourites(action, uid=1):
+                return radio.station_library(root, uid, 'user', {
+                    'action': 'radio-' + action, 'collection': 'favourites', 'url': url})['urls']
+            self.assertEqual(favourites('add'), [url])
+            self.assertEqual(favourites('add'), [url])
+            self.assertEqual(favourites('list', 2), [])
+            self.assertEqual(favourites('list'), [url])
+            self.assertEqual(favourites('remove'), [])
+            radio.station_library(root, 1, 'user', dict(action='radio-add', url=url, name='Test'))
+            favourites('add')
+            radio.station_library(root, 1, 'user', dict(action='radio-remove', url=url))
+            self.assertEqual(favourites('list'), [])
+
     def test_library_is_per_account(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
