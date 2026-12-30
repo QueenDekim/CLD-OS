@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSCloseCode, WSMsgType, web
 import store_packages as packages
 import studio
+import radio_stream
 from web_library import media_type
 from stream_quality import AdaptiveBitrate, StreamQuality
 from uploads import UPLOAD_CHUNK, UPLOAD_ID
@@ -53,6 +54,7 @@ class Session:
     streams: dict = field(default_factory=dict)
     subscriptions: int = 0
     media_handles: set = field(default_factory=set)
+    radio: radio_stream.RadioStreams = field(default_factory=radio_stream.RadioStreams)
     music: MusicSession = field(default_factory=MusicSession)
     probes: dict = field(default_factory=dict)
     probe_slots: dict = field(default_factory=lambda: {kind: asyncio.Semaphore(4) for kind in ('http', 'icmp')})
@@ -257,6 +259,7 @@ async def lock_session(request):
     if not session.locked:
         async def lock():
             await session.call({'operation': 'lock-session'}, cleanup=True)
+            session.radio.urls.clear()
             async def close_stream(socket):
                 with contextlib.suppress(TimeoutError, ConnectionError, RuntimeError):
                     async with asyncio.timeout(2):
@@ -600,6 +603,36 @@ async def yandex_music_audio(request):
             return await relay_audio(request, url, session.music.audio_slots,
                                      lambda: not session.locked and not session.writer.is_closing()
                                      and session.music.audio_url(key) == url)
+    raise web.HTTPNotFound()
+
+
+async def radio_open(request):
+    session = await session_for(request)
+    try:
+        data = await request.json()
+        if data['action'] != 'radio-stream':
+            account = getpwnam(session.user['username'])
+            stations = await asyncio.to_thread(radio_stream.station_library, packages.PACKAGES,
+                                               account.pw_uid, account.pw_name, data)
+            return web.json_response(stations)
+        url = radio_stream.address(data['url'])
+        if url.scheme != 'http':
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        raise web.HTTPBadRequest(text='Invalid radio request') from None
+    return web.json_response({'path': session.radio.grant(url)})
+
+
+async def radio_audio(request):
+    key = request.match_info['key']
+    if not re.fullmatch(r'[A-Za-z0-9_-]{32}', key):
+        raise web.HTTPNotFound()
+    for session in SESSIONS.values():
+        if session.locked or session.writer.is_closing():
+            continue
+        if url := session.radio.lookup(key):
+            return await session.radio.relay(request, url, lambda: not session.locked
+                                             and not session.writer.is_closing() and key in session.radio.urls)
     raise web.HTTPNotFound()
 
 
@@ -1250,6 +1283,8 @@ if __name__ == '__main__':
                     web.static('/store-apps/_studio/', DIST / 'studio', follow_symlinks=False),
                     web.get('/api/store/icon/{id}/{version}', store_icon),
                     web.get('/api/store/run/{id}', run_store_app),
+                    web.post('/api/store/radio', radio_open),
+                    web.get(radio_stream.PATH + '{key}', radio_audio, allow_head=False),
                     web.post('/api/store/yandex-music', yandex_music_command),
                     web.get(AUDIO_PATH + '{key}', yandex_music_audio, allow_head=False),
                     web.get('/store-apps/{id}/{version}/{filename:.+}', store_asset),

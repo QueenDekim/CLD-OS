@@ -303,6 +303,15 @@ function StoreFrameAttempt({ documentPath, markMedia, onSystemCall, preview, ins
         const reply = (result: object) => port.postMessage({ kind: 'cld:disassembly', id, ...result });
         void rpc('binary-tools', operation).then(value => reply({ value }), error => reply({ error: t(errorText(error)) }));
       }
+      if (appId === 'store:internet-radio' && event.data?.kind === 'cld:host-admin') {
+        const { id, payload } = event.data;
+        if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)
+          || !['radio-list', 'radio-add', 'radio-remove', 'radio-stream'].includes(payload?.action)
+          || (!visible && payload.action !== 'radio-list')) return;
+        const reply = (result: object) => port.postMessage({ kind: 'cld:host-admin-result', id, ...result });
+        void request('/api/store/radio', payload).then(value => reply({ value }),
+          error => reply({ error: errorText(error) }));
+      }
       if (adminSections[appId] && event.data?.kind === 'cld:host-admin') {
         const { id, payload } = event.data;
         if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id) || !payload || typeof payload !== 'object') return;
