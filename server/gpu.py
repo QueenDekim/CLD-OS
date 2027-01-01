@@ -18,7 +18,7 @@ class EncoderConfig:
 
 
 NVENC = EncoderConfig((), ('-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p', '-c:v', 'h264_nvenc',
-                          '-preset', 'p1', '-tune', 'ull', '-rc', 'vbr', '-zerolatency', '1', '-delay', '0'))
+                          '-preset', 'p1', '-tune', 'ull', '-zerolatency', '1', '-delay', '0'))
 SOFTWARE = EncoderConfig((), ('-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p', '-c:v', 'libx264',
                              '-preset', 'ultrafast', '-tune', 'zerolatency', '-crf', '24', '-threads', '2',
                              '-x264-params', 'repeat-headers=1'))
@@ -58,8 +58,21 @@ def candidates():
         yield EncoderConfig((), ('-vf', pad, '-c:v', codec))
 
 
+def rate_control(config, bitrate):
+    codec = config.outputs[config.outputs.index('-c:v') + 1]
+    if bitrate is None:
+        return {
+            'h264_nvenc': ('-rc', 'constqp', '-qp', '24'),
+            'h264_vaapi': ('-qp', '24'),
+            'h264_qsv': ('-global_quality', '24'),
+            'h264_amf': ('-rc', 'cqp', '-qp_i', '24', '-qp_p', '24'),
+        }.get(codec, ())
+    mode = ('-rc', 'vbr') if codec == 'h264_nvenc' else ()
+    return (*mode, '-b:v', f'{bitrate}k', '-maxrate', f'{bitrate}k', '-bufsize', f'{max(64, bitrate // 4)}k')
+
+
 class VideoEncoder:
-    def __init__(self, config, size, fps=StreamQuality.fps, bitrate=StreamQuality.bitrate, *, probe=False):
+    def __init__(self, config, size, fps=StreamQuality.fps, bitrate=None, *, probe=False):
         self.size = size
         self.config = config
         self.rate = fps, bitrate
@@ -69,8 +82,8 @@ class VideoEncoder:
             self.process = subprocess.Popen([
                 'ffmpeg', '-nostdin', '-loglevel', 'error', *config.inputs, '-probesize', '32', '-analyzeduration', '0',
                 '-f', 'rawvideo', '-pixel_format', 'bgr0', '-video_size', f'{size[0]}x{size[1]}', '-framerate', str(fps),
-                '-i', 'pipe:0', '-map', '0:v:0', *config.outputs, '-b:v', f'{bitrate}k', '-maxrate', f'{bitrate}k',
-                '-bufsize', f'{max(64, bitrate // 4)}k', '-g', '1', '-bf', '0', '-flush_packets', '1',
+                '-i', 'pipe:0', '-map', '0:v:0', *config.outputs, *rate_control(config, bitrate),
+                '-g', '1', '-bf', '0', '-flush_packets', '1',
                 '-f', 'tee', f'[f=framecrc:flush_packets=1]pipe:{sender}|[f=h264:flush_packets=1]pipe:1',
             ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE if probe else subprocess.DEVNULL,
                 bufsize=0, pass_fds=(sender,))

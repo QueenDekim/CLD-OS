@@ -33,7 +33,7 @@ class StreamQuality:
 
     @property
     def frame_bytes(self):
-        return self.bitrate * 125 // self.fps
+        return self.bitrate * 125 // self.fps if self.adaptive else None
 
 
 class AdaptiveBitrate:

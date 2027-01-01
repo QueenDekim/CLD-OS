@@ -96,12 +96,12 @@ async def main():
                             await stream.send_json({'action': 'ack', 'sequence': sequence, 'painted': sequence})
                 return samples, rates, h264
 
-            await configure(6000)
+            await configure(6000, adaptive=True)
             high, _, high_h264 = await collect(24)
             fps = (len(high) - 5) / (high[-1][0] - high[4][0])
             assert high_h264 >= 12 and 8 <= fps <= 12.4, (high_h264, fps)
 
-            await configure(1000)
+            await configure(1000, adaptive=True)
             low, _, low_h264 = await collect(20)
             assert low_h264 >= 12, low_h264
             ratio = median(size for _, size in low[4:]) / median(size for _, size in high[4:])

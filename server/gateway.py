@@ -868,7 +868,8 @@ async def stream(request):
             if operation == 'terminal':
                 sample['offset'] = terminal_offset
             else:
-                sample['quality'] = {'fps': fps, 'depth': quality.quality.depth, 'bitrate': quality.bitrate}
+                sample['quality'] = {'fps': fps, 'depth': quality.quality.depth, 'bitrate': quality.bitrate,
+                                     'adaptive': quality.quality.adaptive}
             if debug and frame_start - cursor_sample >= .1:
                 cursor_sample = frame_start
                 sample['debugPointer'] = True

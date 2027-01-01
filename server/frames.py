@@ -94,7 +94,7 @@ class Frames:
         cached = self.frames.get(xid)
         if quality.depth != 24:
             raw = self.image(size, raw).point(PALETTES[quality.depth]).tobytes('raw', 'BGRX')
-        rate = quality.fps, quality.bitrate
+        rate = quality.fps, quality.bitrate if quality.adaptive else None
         encoder_key = video, size, rate
         budget = quality.frame_bytes
         if video is None:
@@ -120,7 +120,8 @@ class Frames:
                         cached.patch = budget, struct.pack('!4sHH', b'CLD1', *box[:2]) + compressed
         # A paused scene can retain a heavily quantized video frame or a
         # mosaic of patches. Also refine keyframes requested during idle.
-        if (known is None or (known == cached.version and not cached.refined)) and time.monotonic() - cached.changed_at >= .6:
+        if (quality.adaptive and (known is None or (known == cached.version and not cached.refined))
+                and time.monotonic() - cached.changed_at >= .6):
             still = self.encode(self.image(size, raw), min(384 * 1024, quality.bitrate * 32), still=True)
             cached.refined = True
             return cached.version, still
@@ -154,7 +155,7 @@ class Frames:
         if prefer_png:
             output = io.BytesIO()
             image.save(output, 'PNG', compress_level=1)
-            if output.tell() <= budget:
+            if budget is None or output.tell() <= budget:
                 return output.getvalue()
         quality = 72 if image.width * image.height > 480000 else 78
         if still:
@@ -162,7 +163,7 @@ class Frames:
         for attempt in range(3):
             output = io.BytesIO()
             image.save(output, 'JPEG', quality=quality, subsampling=0 if still else 2)
-            if output.tell() <= budget or quality == 8 or attempt == 2:
+            if budget is None or output.tell() <= budget or quality == 8 or attempt == 2:
                 break
             quality = max(8, min(quality - 1, int(quality * budget / output.tell())))
         return output.getvalue()

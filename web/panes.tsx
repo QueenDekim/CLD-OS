@@ -820,7 +820,7 @@ export function NativePane({ window, active, visible, trackDesktopPointer, onGeo
     {visible && preferences.streamDebug && <Frame className="native-debug" aria-label={t('Отладка стриминга')}>
       {frameRate} FPS · X {debugCursor?.x ?? '—'} · Y {debugCursor?.y ?? '—'}
       {` · ${receivedBitrate} ${t('кбит/с')}`}
-      {debugBitrate !== undefined && ` · ${t('Цель')}: ${debugBitrate} ${t('кбит/с')}`}
+      {preferences.streamQuality.adaptive && debugBitrate !== undefined && ` · ${t('Цель')}: ${debugBitrate} ${t('кбит/с')}`}
       {idle && ` · ${t('Простой')}`}
     </Frame>}
     {active && !status && !touchMode && (lock.locked || window.pointerGrab) && <Frame className="native-pointer-lock">

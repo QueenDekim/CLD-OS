@@ -303,7 +303,7 @@ export function SettingsPane({ home, instance, compact, personalizationRequest, 
           <Dropdown id="stream-fps" options={Array.from({ length: 56 }, (_, index) => String(5 + index))}
             value={String(quality.fps)} onChange={event => updateQuality({ fps: Number(event.currentTarget.value) })}/>
           <label htmlFor="stream-bitrate">{t('Битрейт (кбит/с)')}</label>
-          <TextInput id="stream-bitrate" type="number" min={minimumBitrate} max={24000} value={bitrate}
+          <TextInput id="stream-bitrate" type="number" min={minimumBitrate} max={24000} value={bitrate} disabled={!quality.adaptive}
             onChange={event => setBitrate(event.currentTarget.value)} onBlur={saveBitrate}
             onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }}/>
         </Frame>
