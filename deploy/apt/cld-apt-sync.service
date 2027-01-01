@@ -1,0 +1,14 @@
+[Unit]
+Description=Sign and publish CLD/OS release packages
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/cld-os-apt/sync.py
+ProtectSystem=strict
+ReadWritePaths=/var/lib/cld-os-apt
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+TimeoutStartSec=10min

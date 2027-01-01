@@ -25,16 +25,41 @@ SOFTWARE = EncoderConfig((), ('-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv42
 
 
 def candidates():
-    if any(Path('/dev').glob('nvidia[0-9]*')):
+    # Device names alone miss WSL2 (/dev/dxg) and vendor-specific drivers.
+    # Only advertise an encoder after it produces a frame in our stream pipeline.
+    try:
+        listing = subprocess.check_output(
+            ['ffmpeg', '-hide_banner', '-encoders'], stderr=subprocess.DEVNULL,
+            timeout=3, text=True, errors='replace')
+    except (OSError, subprocess.SubprocessError):
+        return
+    codecs = {parts[1] for line in listing.splitlines() if len(parts := line.split()) >= 2
+              and parts[0].startswith('V') and parts[1].startswith('h264_')}
+    devices = [str(d) for d in sorted(Path('/dev/dri').glob('renderD*'))
+               if os.access(d, os.R_OK | os.W_OK)]
+    if not devices:
+        devices = [str(d) for d in sorted(Path('/dev/dri').glob('card[0-9]*'))
+                   if os.access(d, os.R_OK | os.W_OK)]
+    if 'h264_nvenc' in codecs:
         yield NVENC
-    for device in sorted(Path('/dev/dri').glob('renderD*')):
-        if os.access(device, os.R_OK | os.W_OK):
-            yield EncoderConfig(('-vaapi_device', str(device)), ('-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2,format=nv12,hwupload',
-                                                                 '-c:v', 'h264_vaapi', '-async_depth', '1'))
+    pad = 'pad=ceil(iw/2)*2:ceil(ih/2)*2,format=nv12'
+    if 'h264_vaapi' in codecs:
+        for device in devices or [None]:
+            inputs = ('-vaapi_device', device) if device else ('-init_hw_device', 'vaapi')
+            yield EncoderConfig(inputs, ('-vf', pad + ',hwupload', '-c:v', 'h264_vaapi', '-async_depth', '1'))
+    if 'h264_qsv' in codecs:
+        for device in [*devices, None]:
+            inputs = ('-qsv_device', device) if device else ()
+            yield EncoderConfig(inputs, ('-vf', pad, '-c:v', 'h264_qsv', '-async_depth', '1', '-look_ahead', '0'))
+    if 'h264_amf' in codecs:
+        yield EncoderConfig((), ('-vf', pad, '-c:v', 'h264_amf', '-usage', 'ultralowlatency'))
+    # Also try vendor builds (e.g. V4L2 M2M and Rockchip MPP) with system-memory input.
+    for codec in sorted(codecs - {'h264_vaapi', 'h264_qsv', 'h264_nvenc', 'h264_amf'}):
+        yield EncoderConfig((), ('-vf', pad, '-c:v', codec))
 
 
 class VideoEncoder:
-    def __init__(self, config, size, fps=StreamQuality.fps, bitrate=StreamQuality.bitrate):
+    def __init__(self, config, size, fps=StreamQuality.fps, bitrate=StreamQuality.bitrate, *, probe=False):
         self.size = size
         self.config = config
         self.rate = fps, bitrate
@@ -47,7 +72,8 @@ class VideoEncoder:
                 '-i', 'pipe:0', '-map', '0:v:0', *config.outputs, '-b:v', f'{bitrate}k', '-maxrate', f'{bitrate}k',
                 '-bufsize', f'{max(64, bitrate // 4)}k', '-g', '1', '-bf', '0', '-flush_packets', '1',
                 '-f', 'tee', f'[f=framecrc:flush_packets=1]pipe:{sender}|[f=h264:flush_packets=1]pipe:1',
-            ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0, pass_fds=(sender,))
+            ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE if probe else subprocess.DEVNULL,
+                bufsize=0, pass_fds=(sender,))
         except OSError:
             os.close(self.records)
             raise
@@ -55,9 +81,16 @@ class VideoEncoder:
             os.close(sender)
         os.set_blocking(self.process.stdin.fileno(), False)
 
-    @staticmethod
-    def read(descriptor, length, deadline):
-        if not select.select([descriptor], [], [], max(0, deadline - time.monotonic()))[0]:
+    def read(self, descriptor, length, deadline):
+        # Some FFmpeg versions report a failed hardware init but keep waiting
+        # for more stdin. Stop the probe as soon as the error is available.
+        readers = [descriptor]
+        if self.process.stderr is not None:
+            readers.append(self.process.stderr)
+        ready = select.select(readers, [], [], max(0, deadline - time.monotonic()))[0]
+        if self.process.stderr in ready:
+            raise OSError('H.264 encoder initialization failed')
+        if not ready:
             raise TimeoutError('H.264 encoder did not produce a frame')
         block = os.read(descriptor, length)
         if not block:
@@ -92,6 +125,8 @@ class VideoEncoder:
             self.process.wait()
         self.process.stdin.close()
         self.process.stdout.close()
+        if self.process.stderr is not None:
+            self.process.stderr.close()
         os.close(self.records)
 
 
@@ -108,7 +143,7 @@ class StreamSettings:
         self.checked = True
         for config in candidates():
             try:
-                encoder = VideoEncoder(config, (320, 240))
+                encoder = VideoEncoder(config, (320, 240), probe=True)
                 try:
                     encoder.encode(bytes(320 * 240 * 4), timeout=3)
                 finally:

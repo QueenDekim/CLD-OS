@@ -32,7 +32,7 @@ export function DesktopIcons({ items, viewport, account, onDropShortcuts, onDele
   const motion = useRef<{ id: string; ids: string[]; start: Position; moved: boolean }>();
   const suppressClick = useRef<string>();
   const lastDrag = useRef(-Infinity);
-  const stride = viewport.compact ? { x: 83, y: 76 } : { x: 100, y: 84 };
+  const stride = viewport.compact ? { x: 73, y: 76 } : { x: 80, y: 84 };
   const margin = viewport.compact ? { x: 7, y: 8 } : { x: 12, y: 14 };
   const point = (cell: Cell): Position => ({ x: margin.x + cell.column * stride.x, y: margin.y + cell.row * stride.y });
   const columns = Math.max(1, Math.floor((viewport.width - margin.x) / stride.x));

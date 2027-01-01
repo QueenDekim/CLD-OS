@@ -29,7 +29,7 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
 .desktop-icons { position: absolute; inset: 0 0 var(--taskbar-height); }
 .selection-box { position: fixed; pointer-events: none; z-index: 2; border: 1px dotted #fff;
   outline: 1px dotted #000; background: transparent; box-shadow: none; }
-.desktop-icon { border: 1px solid transparent; background: transparent; color: #f4faf4; width: 94px; height: 80px;
+.desktop-icon { border: 1px solid transparent; background: transparent; color: #f4faf4; width: 74px; height: 80px;
   display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 48px minmax(0, 1fr); justify-items: center;
   align-items: center; gap: 2px; padding: 2px 3px; box-shadow: none; text-shadow: 1px 1px #153043;
   position: absolute; pointer-events: auto; user-select: none; touch-action: none; }
@@ -423,7 +423,7 @@ button:focus-visible, canvas:focus-visible { outline: 1px dotted currentColor; o
   .desktop-brand .brand { font-size: 43px; }
   .desktop-brand svg { width: 40px; height: 40px; }
   .desktop-icons { overflow-y: auto; overflow-x: hidden; touch-action: pan-y; }
-  .desktop-icon { width: 78px; height: 72px; grid-template-rows: 36px minmax(0, 1fr); }
+  .desktop-icon { width: 68px; height: 72px; grid-template-rows: 36px minmax(0, 1fr); }
   .desktop-icon .desktop-icon-label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
     white-space: normal; overflow-wrap: anywhere; line-height: 1.05; }
   .caption-controls button { min-width: 24px; width: 24px; height: 24px; }

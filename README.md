@@ -66,7 +66,7 @@ In fullscreen mode, the Windows or Super key opens Start, and Alt+Tab switches w
 
 On touchscreens, tapping a native text field can open the device keyboard when the app reports its focus through AT-SPI and the browser supports programmatic keyboard display. The **Keyboard** button opens it directly for other apps and browsers.
 
-The package depends on FFmpeg. For supported streams, H.264 uses NVENC or VA-API when **WebGUI Settings → Streaming → GPU acceleration for streaming** is enabled, and uses `libx264` for software encoding. The GPU option defaults to enabled when a working hardware encoder is detected. JPEG and changed-region updates cover cases where video encoding or WebCodecs decoding is unavailable and small or localized updates suit still-frame capture. A browser decoder failure switches the active connection to image frames.
+The package depends on FFmpeg. For supported streams, H.264 uses the first working low-latency FFmpeg hardware encoder (including NVENC on WSL2, VA-API, Quick Sync and AMF) when **WebGUI Settings → Streaming → GPU acceleration for streaming** is enabled, and uses `libx264` for software encoding. The GPU option defaults to enabled when a working hardware encoder is detected. JPEG and changed-region updates cover cases where video encoding or WebCodecs decoding is unavailable and small or localized updates suit still-frame capture. A browser decoder failure switches the active connection to image frames.
 
 ## Desktop tools
 

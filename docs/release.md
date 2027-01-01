@@ -63,11 +63,21 @@ git push origin "$version"
 
 ## APT archive
 
-Publish to APT by running the signing script on the archive host. The host needs `apt-utils`, `dpkg-dev`, `gnupg`, and Docker Compose. The first run creates a signing key, exports the public key, and signs the package index when given a package.
+The archive host checks the latest stable GitHub release every ten minutes. It requires a successful tag build initiated and triggered by QueenDekim, checks the GitHub Actions uploader and asset digests, verifies both packages against `SHA256SUMS` and their Debian metadata, and signs a single index. An older release is rejected. The signing key stays on the archive host.
+
+For initial setup or manual publication, the host needs `apt-utils`, `dpkg-dev`, `gnupg`, and Docker Compose. The first run creates a signing key, exports the public key, and signs the package index when given packages.
 
 ```sh
-sudo sh deploy/apt/publish.sh /path/to/cld-os_VERSION_amd64.deb
-sudo sh deploy/apt/publish.sh /path/to/cld-os-wayland_VERSION_amd64.deb
+sudo sh deploy/apt/publish.sh /path/to/cld-os_VERSION_amd64.deb /path/to/cld-os-wayland_VERSION_amd64.deb
+
+# After both packages are published, install the timer (also requires Python 3 and curl).
+sudo install -d /usr/local/lib/cld-os-apt
+sudo install -m 644 deploy/apt/publish.sh deploy/apt/sync.py /usr/local/lib/cld-os-apt/
+sudo install -m 644 deploy/apt/cld-apt-sync.* /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now cld-apt-sync.timer
+sudo systemctl start cld-apt-sync.service
+sudo journalctl -u cld-apt-sync.service -n 20
 ```
 
 The Compose service serves `/var/lib/cld-os-apt/public` from a read-only mount. Start it on the existing `npm-network` Docker network and point the APT proxy host in Nginx Proxy Manager to `http://cld-os-apt:8080`.

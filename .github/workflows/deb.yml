@@ -36,6 +36,7 @@ jobs:
           echo "CLD_VERSION=$version" >> "$GITHUB_ENV"
           echo "VITE_CLD_VERSION=$version" >> "$GITHUB_ENV"
           echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
+      - run: python3 tests/gpu-detection.py
       - run: npm ci
       - run: npm run build
       - name: Build amd64 package on Debian 12

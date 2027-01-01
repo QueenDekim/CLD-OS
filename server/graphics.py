@@ -29,6 +29,20 @@ TOUCH_PHASE = {'begin': 1, 'update': 2, 'end': 3, 'cancel': 3}
 TOUCH_AXIS_MAX = 65535
 
 
+def xorg_socket_options():
+    # WSLg owns a read-only X11 socket directory. Use Linux abstract
+    # sockets and avoid display numbers whose filesystem path leads to WSLg.
+    directory = Path('/tmp/.X11-unix')
+    if not directory.is_dir() or not os.statvfs(directory).f_flag & os.ST_RDONLY:
+        return []
+    start = int.from_bytes(os.urandom(2), 'big') % 1000
+    for offset in range(1000):
+        number = 100 + (start + offset) % 1000
+        if not (directory / f'X{number}').exists() and not Path(f'/tmp/.X{number}-lock').exists():
+            return [f':{number}', '-nolisten', 'unix']
+    raise RuntimeError('Нет свободных номеров виртуального дисплея')
+
+
 class Graphics:
     def __init__(self, runtime):
         self.runtime = runtime
@@ -76,7 +90,7 @@ class Graphics:
                 self.touch_socket.settimeout(.03)
                 with driver_socket:
                     process = subprocess.Popen(
-                        ['/usr/lib/xorg/Xorg', '-seat', 'cld', '-config', 'cld-headless.conf', '-displayfd',
+                        ['/usr/lib/xorg/Xorg', *xorg_socket_options(), '-seat', 'cld', '-config', 'cld-headless.conf', '-displayfd',
                          str(writer), '-auth', str(authority), '-nolisten', 'tcp', '-noreset'],
                         env={**os.environ, 'CLD_TOUCH_FD': str(driver_socket.fileno())},
                         pass_fds=(writer, driver_socket.fileno()), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -86,7 +100,10 @@ class Graphics:
                 os.close(writer)
             if not select.select([reader], [], [], 8)[0]:
                 raise RuntimeError('Виртуальный дисплей не запустился')
-            number = int(os.read(reader, 32).strip())
+            reply = os.read(reader, 32).strip()
+            if not reply.isdigit():
+                raise RuntimeError('Xorg не запустился. Проверьте журнал в ~/.local/share/xorg/')
+            number = int(reply)
             fields[1] = str(number).encode()
             authority.write_bytes(b'\x01\x00' + b''.join(struct.pack('!H', len(value)) + value for value in fields))
             os.environ.update(DISPLAY=f':{number}', XAUTHORITY=str(authority), XDG_SESSION_TYPE='x11',
