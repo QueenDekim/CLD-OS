@@ -51,6 +51,7 @@ class AdaptiveBitrate:
 
     def reset_sample(self, now):
         self.started = now
+        self.idle = False
         self.sent = self.acked = self.painted = 0
 
     def acknowledge(self, acked, painted, delay):
@@ -60,9 +61,11 @@ class AdaptiveBitrate:
             self.minimum_delay = delay
 
     def adjust(self, now, fps, pending, age):
+        """Return True when the client needs a new, higher-quality full frame."""
         elapsed = now - self.started
         if not self.quality.adaptive or elapsed < .5:
-            return
+            return False
+        previous = self.bitrate
         baseline = min(self.minimum_delay or 0, .5)
         congested = pending > 0 and age > baseline + max(.16, 3 / fps)
         dropped = self.acked >= 3 and self.painted < self.acked * .8
@@ -76,7 +79,8 @@ class AdaptiveBitrate:
         else:
             self.congested_intervals = 0
             # The app may itself render below the requested cap. Delivery can still be healthy.
-            if pending <= 2 and self.acked and self.painted >= self.acked * .9:
+            drained_idle = self.idle and not self.sent and not pending and self.minimum_delay is not None
+            if drained_idle or (pending <= 2 and self.acked and self.painted >= self.acked * .9):
                 self.healthy_intervals += 1
                 if self.healthy_intervals >= 4:
                     self.bitrate = min(self.ceiling, self.bitrate + max(64, self.bitrate // 5))
@@ -84,3 +88,4 @@ class AdaptiveBitrate:
             else:
                 self.healthy_intervals = 0
         self.reset_sample(now)
+        return self.bitrate > previous

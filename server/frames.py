@@ -1,9 +1,10 @@
 """Read and encode window frames outside the session's input queue."""
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import io
 import struct
+import time
 
 from PIL import Image, ImageChops
 from Xlib import X, display, error
@@ -30,6 +31,8 @@ class FrameSample:
     jpeg: tuple | None = None
     patch: tuple | None = None
     video: tuple | None = None
+    changed_at: float = field(default_factory=time.monotonic)
+    refined: bool = False
 
 
 class Frames:
@@ -115,6 +118,12 @@ class Frames:
                         region = image.crop(box)
                         compressed = self.encode(region, budget, prefer_png=area <= 65536)
                         cached.patch = budget, struct.pack('!4sHH', b'CLD1', *box[:2]) + compressed
+        # A paused scene can retain a heavily quantized video frame or a
+        # mosaic of patches. Also refine keyframes requested during idle.
+        if (known is None or (known == cached.version and not cached.refined)) and time.monotonic() - cached.changed_at >= .6:
+            still = self.encode(self.image(size, raw), min(384 * 1024, quality.bitrate * 32), still=True)
+            cached.refined = True
+            return cached.version, still
         if known == cached.version:
             return known, None
         if ((not use_video or video is SOFTWARE) and patches and known == cached.version - 1
@@ -141,16 +150,18 @@ class Frames:
         return Image.frombytes('RGB', size, raw, 'raw', 'BGRX')
 
     @staticmethod
-    def encode(image, budget, prefer_png=False):
+    def encode(image, budget, prefer_png=False, still=False):
         if prefer_png:
             output = io.BytesIO()
             image.save(output, 'PNG', compress_level=1)
             if output.tell() <= budget:
                 return output.getvalue()
         quality = 72 if image.width * image.height > 480000 else 78
+        if still:
+            quality = 92
         for attempt in range(3):
             output = io.BytesIO()
-            image.save(output, 'JPEG', quality=quality)
+            image.save(output, 'JPEG', quality=quality, subsampling=0 if still else 2)
             if output.tell() <= budget or quality == 8 or attempt == 2:
                 break
             quality = max(8, min(quality - 1, int(quality * budget / output.tell())))

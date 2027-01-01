@@ -844,7 +844,8 @@ async def stream(request):
             if operation == 'frame':
                 fps = quality.quality.fps
                 age = frame_start - in_flight[0][2] if in_flight else 0
-                quality.adjust(frame_start, fps, len(in_flight), age)
+                if quality.adjust(frame_start, fps, len(in_flight), age):
+                    keyframe = True
             if in_flight and frame_start - in_flight[0][2] >= frame_timeout:
                 close_code = WSCloseCode.TRY_AGAIN_LATER
                 break
@@ -923,6 +924,7 @@ async def stream(request):
                     async with asyncio.timeout(frame_timeout):
                         await ws.send_bytes(frame)
                 elif idle:
+                    quality.idle = True
                     heartbeat = last_frame
                     async with asyncio.timeout(frame_timeout):
                         await ws.send_json({'idle': True})

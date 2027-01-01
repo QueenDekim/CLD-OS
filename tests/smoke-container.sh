@@ -279,6 +279,7 @@ PY
 }
 
 start 0 0 file
+docker exec -i -w /usr/lib/cld-os "$name" python3 -B - < tests/frame-recovery.py
 docker exec -i "$name" sh -ec '
     useradd --create-home --shell /bin/bash profile-peer
     chmod 0700 /home/profile-peer
