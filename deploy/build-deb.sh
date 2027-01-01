@@ -70,7 +70,7 @@ printf '%s\n' /etc/cld-os/cld-os.env /etc/cld-os/web-apps.json /etc/pam.d/cld-os
 printf '%s\n' "Package: $package" "Version: $version" "Architecture: $arch" \
     'Maintainer: CLD/OS' 'Section: x11' 'Priority: optional' \
     "Conflicts: $alternative" "Replaces: $alternative" \
-    "Depends: adduser, openssl, passwd, systemd, python3 (>= 3.11), python3-aiohttp, python3-smbc, python3-gi, gir1.2-glib-2.0, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, gir1.2-atspi-2.0, at-spi2-core, librsvg2-common, python3-pil, python3-xlib, libpam0g, libx11-6, dbus-bin, xterm, iproute2, procps, util-linux, xfonts-base, pulseaudio, pulseaudio-utils, libopus0, ffmpeg, fontconfig, python3-fonttools, python3-fontforge, xdg-desktop-portal, $toolkit, $graphical" \
+    "Depends: adduser, openssl, passwd, systemd, python3 (>= 3.11), python3-aiohttp, python3-smbc, python3-gi, gir1.2-glib-2.0, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, gir1.2-atspi-2.0, at-spi2-core, librsvg2-common, python3-pil, python3-xlib, libpam0g, policykit-1-gnome, libx11-6, libgl1:i386, libdrm2:i386, libglx-mesa0:i386, libgl1-mesa-dri:i386, dbus-bin, xterm, iproute2, procps, util-linux, xfonts-base, pulseaudio, pulseaudio-utils, libopus0, ffmpeg, fontconfig, python3-fonttools, python3-fontforge, xdg-desktop-portal, $toolkit, $graphical" \
     'Recommends: sudo, avahi-utils, gvfs-backends, gvfs-fuse, packagekit, iputils-ping, libgl1-mesa-dri, mangohud, qt5-xdgdesktopportal-platformtheme, qt6-xdgdesktopportal-platformtheme, xdg-desktop-portal-gtk' \
     "Description: Web desktop for Linux $description" > "$stage/DEBIAN/control"
 dpkg-deb --root-owner-group --build "$stage" "build/${package}_${version}_${arch}.deb"

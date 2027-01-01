@@ -23,6 +23,8 @@ Verify the files in `build/` before installing or publishing the release.
 ```sh
 (cd build && sha256sum --check SHA256SUMS)
 dpkg-deb -f "build/cld-os_${CLD_VERSION}_amd64.deb" Package Version Architecture
+sudo dpkg --add-architecture i386
+sudo apt update
 sudo apt install "./build/cld-os_${CLD_VERSION}_amd64.deb"
 ```
 

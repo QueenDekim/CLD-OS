@@ -12,7 +12,7 @@ It uses the [React95](https://github.com/React95/React95) Win95 theme and icons 
 
 ## Install and administer
 
-Install the `amd64` package on Debian-based distributions from the signed APT archive or a standalone `.deb`. The package includes the WebGUI and the `cld-os` administration command. [Installation and configuration guide](docs/install.md)
+Enable `i386` for the required 32-bit graphics libraries and install the `amd64` package on Debian-based distributions from the signed APT archive or a standalone `.deb`. The package includes the WebGUI and the `cld-os` administration command. [Installation and configuration guide](docs/install.md)
 
 You can run the Debian 12 image from `ghcr.io/queendekim/cld-os` with Docker Compose. The `latest` tag runs Xorg and the `wayland` tag runs Sway with XWayland. The container account has `sudo` by default. [Docker deployment](docs/install.md#run-with-docker)
 
@@ -32,7 +32,7 @@ Click the account name or avatar in **Start** to open the profile. CLD/OS uses t
 
 ## Applications
 
-**Programs** discovers user and system freedesktop entries through GIO, including Flatpak and Snap launchers. It groups apps by their desktop-entry categories and uses their installed icons when available. Refresh the list after installing or removing host apps. Use **Start → Run** for executables without a launcher. The **Run with sudo** action follows the host's sudo policy.
+**Programs** discovers user and system freedesktop entries through GIO, including Flatpak and Snap launchers. It groups apps by their desktop-entry categories and uses their installed icons when available. Refresh the list after installing or removing host apps. Use **Start → Run** for executables without a launcher. The **Run with sudo** action follows the host's sudo policy. On hosts with systemd-logind, CLD/OS registers a remote session and starts a graphical PolicyKit agent for application authorization prompts.
 
 CLD/OS streams individual application windows over WebSocket. The Wayland package runs Sway with virtual outputs and connects GTK and Qt apps to Wayland when their toolkit supports it. X11 clients in that session connect to XWayland. Windows that start maximised or fullscreen are returned to windowed mode during startup. Maximising a window in WebGUI fills the workspace up to the taskbar.
 

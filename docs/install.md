@@ -11,9 +11,10 @@ Install one package per host. APT removes the other variant when switching. Both
 
 ## Install from the APT repository
 
-Install the tools for downloading and verifying the public key.
+Enable i386 before installing either amd64 package. APT needs the 32-bit OpenGL, GLX, Mesa DRI and DRM libraries for applications with 32-bit components. Docker images already include them.
 
 ```sh
+sudo dpkg --add-architecture i386
 sudo apt update
 sudo apt install ca-certificates curl gnupg
 ```
@@ -53,6 +54,8 @@ For Wayland, install `sudo apt install cld-os-wayland` from the same signed arch
 
 ```sh
 curl -fsSLo cld-os_amd64.deb https://cld-apt.dekimdev.ru/cld-os_amd64.deb
+sudo dpkg --add-architecture i386
+sudo apt update
 sudo apt install ./cld-os_amd64.deb
 ```
 
@@ -166,6 +169,7 @@ In a trusted deployment, you can select `seccomp=unconfined` to run with the sys
 For an APT installation, refresh the index and upgrade CLD/OS.
 
 ```sh
+sudo dpkg --add-architecture i386
 sudo apt update
 sudo apt install --only-upgrade cld-os
 cld-os --version

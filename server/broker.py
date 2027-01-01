@@ -3,6 +3,7 @@
 import contextlib
 import grp
 import json
+import logging
 import os
 from pathlib import Path
 import pwd
@@ -40,6 +41,28 @@ def inhibit_idle():
         return None
 
 
+def register_session(uid, pid):
+    """Put the worker and its future children in a seatless remote login scope."""
+    if not Path('/run/systemd/system').is_dir():
+        return '', None
+    backend = 'wayland' if (BASE / 'cld-wayland-keyboard').is_file() else 'x11'
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        result, files = bus.call_with_unix_fd_list_sync(
+            'org.freedesktop.login1', '/org/freedesktop/login1', 'org.freedesktop.login1.Manager',
+            'CreateSession', GLib.Variant('(uusssssussbssa(sv))', (
+                uid, pid, 'cld-os', backend, 'user', 'CLD', '', 0, '', '', True, '', '', [],
+            )), GLib.VariantType.new('(soshusub)'), Gio.DBusCallFlags.NONE, 5000, None, None,
+        )
+        session, _, _, handle, owner, _, _, existing = result.unpack()
+        if existing or owner != uid:
+            raise RuntimeError('Unexpected logind session for CLD/OS worker')
+        return session, files.get(handle)
+    except GLib.Error as exc:
+        logging.warning('Cannot register CLD/OS session with logind: %s', exc)
+        return '', None
+
+
 class Workspace:
     def __init__(self, account, groups):
         self.token = secrets.token_urlsafe(32)
@@ -48,6 +71,7 @@ class Workspace:
         self.locked = False
         self.stopped = False
         self.inhibitor = inhibit_idle()
+        self.session_fd = None
         self.process = None
         self.worker, peer = socket.socketpair()
         try:
@@ -64,10 +88,13 @@ class Workspace:
                 if account.pw_uid == 0 and ALLOW_ROOT_LOGIN:
                     environment['CLD_ALLOW_ROOT_LOGIN'] = '1'
                 self.process = subprocess.Popen(
-                    ['/usr/bin/python3', '-E', '-s', str(BASE / 'worker.py')], stdin=peer, stdout=peer, cwd='/',
+                    ['/usr/bin/python3', '-E', '-s', str(BASE / 'worker.py'), '--session'],
+                    stdin=peer, stdout=peer, cwd='/',
                     env=environment, user=account.pw_uid, group=account.pw_gid, extra_groups=groups,
                     umask=0o077, start_new_session=True,
                 )
+            session, self.session_fd = register_session(self.uid, self.process.pid)
+            self.worker.sendall(session.encode('ascii') + b'\n')
             self.responses = self.worker.makefile('rb')
             self.worker.settimeout(8)
             identity = json.loads(self.responses.readline(LIMIT + 1))['ok']
@@ -88,6 +115,8 @@ class Workspace:
             self.responses.close()
         if self.inhibitor is not None:
             os.close(self.inhibitor)
+        if self.session_fd is not None:
+            os.close(self.session_fd)
 
 
 class Connection(socketserver.BaseRequestHandler):

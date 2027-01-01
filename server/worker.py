@@ -20,6 +20,7 @@ import socket
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import termios
 import time
@@ -215,6 +216,7 @@ class Session:
         self.audio = Audio(directory)
         self.fonts = Fonts(directory)
         self.dbus = None
+        self.policy_agent = None
         self.editable = None
         self.notifier = None
         self.chooser = None
@@ -299,6 +301,13 @@ class Session:
                         GLib.Variant('(a{ss})', ({**environment, **self.frame_pacing},)), None,
                         Gio.DBusCallFlags.NONE, 1000, None)
                 self.editable = EditableFocus()
+        if (os.environ.get('XDG_SESSION_ID') and os.getuid() != 0
+                and (self.policy_agent is None or self.policy_agent.poll() is not None)):
+            agent = '/usr/lib/policykit-1-gnome/polkit-gnome-authentication-agent-1'
+            if os.access(agent, os.X_OK):
+                self.policy_agent = subprocess.Popen(
+                    [agent], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    env={**os.environ, 'GTK_USE_PORTAL': '0'})
         if self.audio.service is None:
             with contextlib.suppress(OSError, RuntimeError):
                 self.audio.start()
@@ -1213,6 +1222,13 @@ class Session:
                 os.kill(pid, signal.SIGTERM)
         if self.editable:
             self.editable.close()
+        if self.policy_agent is not None and self.policy_agent.poll() is None:
+            self.policy_agent.terminate()
+            try:
+                self.policy_agent.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.policy_agent.kill()
+                self.policy_agent.wait()
         self.graphics.close()
         if self.dbus:
             if self.notifier:
@@ -1233,6 +1249,13 @@ if __name__ == '__main__':
     if os.getuid() == 0 and not (os.environ.get('USER') == 'root' and os.environ.get('CLD_ALLOW_ROOT_LOGIN') == '1'):
         raise SystemExit('Worker must run under the authenticated account')
     with os.fdopen(os.dup(1), 'wb') as output, os.fdopen(os.dup(0), 'rb') as requests:
+        if '--session' in sys.argv:
+            # Do not start D-Bus or any application before logind moves us.
+            session_id = requests.readline(128)
+            if not session_id.endswith(b'\n'):
+                raise SystemExit('Missing broker handshake')
+            if session_id != b'\n':
+                os.environ['XDG_SESSION_ID'] = session_id.rstrip().decode('ascii')
         with open(os.devnull, 'r+b') as null:
             os.dup2(null.fileno(), 0)
             os.dup2(null.fileno(), 1)
